@@ -1,9 +1,9 @@
-import { Network, RadioTower, Server, HardDrive, Wifi, Router, ArrowRight, Clock } from 'lucide-react'
+import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, ArrowRight, Clock } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { brandIconUrl } from '@/utils/nodeIcons'
 
-export type ImportSourceKey = 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada'
+export type ImportSourceKey = 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'tailscale'
 
 interface ImportSourceModalProps {
   open: boolean
@@ -92,6 +92,17 @@ const SOURCES: ImportSource[] = [
     description: 'Reads the Omada controller’s Open API, local or cloud, for adopted gear and online clients.',
     duration: '~10 s',
     imports: ['Gateways', 'Switches', 'APs', 'Clients'],
+  },
+  {
+    key: 'tailscale',
+    label: 'Tailscale',
+    // The light logo: the tile sits on the dark default surface.
+    brandSlug: 'tailscale-light',
+    fallbackIcon: Waypoints,
+    accent: '#0d9488',
+    description: 'Reads the Tailscale API for every device on the tailnet, with its tailnet address and routes.',
+    duration: '~2 s',
+    imports: ['Devices', 'Tailnet IPs', 'Routes'],
   },
 ]
 

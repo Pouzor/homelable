@@ -23,7 +23,7 @@ describe('ImportSourceModal', () => {
 
   it('lists every import source', () => {
     setup()
-    for (const label of ['Zigbee2MQTT', 'Z-Wave JS', 'Proxmox VE', 'UniFi', 'Omada']) {
+    for (const label of ['Zigbee2MQTT', 'Z-Wave JS', 'Proxmox VE', 'Unraid', 'UniFi', 'Omada', 'Tailscale']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
   })
@@ -49,6 +49,7 @@ describe('ImportSourceModal', () => {
     ['Proxmox VE', 'proxmox'],
     ['UniFi', 'unifi'],
     ['Omada', 'omada'],
+    ['Tailscale', 'tailscale'],
   ])('reports %s as the picked source', (label, key) => {
     const { onPick } = setup()
     fireEvent.click(screen.getByLabelText(`Import from ${label}`))

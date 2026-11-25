@@ -33,6 +33,7 @@ import { ProxmoxImportModal } from '@/components/proxmox/ProxmoxImportModal'
 import { UnraidImportModal } from '@/components/unraid/UnraidImportModal'
 import { UnifiImportModal } from '@/components/unifi/UnifiImportModal'
 import { OmadaImportModal } from '@/components/omada/OmadaImportModal'
+import { TailscaleImportModal } from '@/components/tailscale/TailscaleImportModal'
 import { ImportSourceModal, type ImportSourceKey } from '@/components/modals/ImportSourceModal'
 import { GroupRectModal, type GroupRectFormData } from '@/components/modals/GroupRectModal'
 import { TextModal, type TextFormData } from '@/components/modals/TextModal'
@@ -171,6 +172,7 @@ export default function App() {
   const [unraidImportOpen, setUnraidImportOpen] = useState(false)
   const [unifiImportOpen, setUnifiImportOpen] = useState(false)
   const [omadaImportOpen, setOmadaImportOpen] = useState(false)
+  const [tailscaleImportOpen, setTailscaleImportOpen] = useState(false)
   const [importPickerOpen, setImportPickerOpen] = useState(false)
 
   // Declare handleSave before the Ctrl+S effect so it is in scope.
@@ -384,6 +386,7 @@ export default function App() {
     else if (source === 'proxmox') setProxmoxImportOpen(true)
     else if (source === 'unraid') setUnraidImportOpen(true)
     else if (source === 'omada') setOmadaImportOpen(true)
+    else if (source === 'tailscale') setTailscaleImportOpen(true)
     else setUnifiImportOpen(true)
   }, [])
 
@@ -1474,6 +1477,15 @@ export default function App() {
             open={omadaImportOpen}
             onClose={() => setOmadaImportOpen(false)}
             // Synchronous like the UniFi import: land on what it just created.
+            onInventoryImported={() => openInventoryModal()}
+          />
+        )}
+
+        {!STANDALONE && (
+          <TailscaleImportModal
+            open={tailscaleImportOpen}
+            onClose={() => setTailscaleImportOpen(false)}
+            // Synchronous like UniFi: land the user on what it just created.
             onInventoryImported={() => openInventoryModal()}
           />
         )}
