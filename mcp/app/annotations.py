@@ -26,7 +26,7 @@ READ_ONLY = frozenset({
 WRITE = frozenset({
     "create_device", "update_device", "bulk_approve_devices", "bulk_hide_devices",
     "bulk_restore_devices",
-    "create_document", "update_document", "restore_document_revision",
+    "create_document", "edit_document", "update_document", "restore_document_revision",
     "create_node", "update_node", "create_edge", "update_edge",
     "approve_device", "hide_device", "restore_device",
     "create_zone", "add_to_zone", "remove_from_zone", "create_design",

@@ -259,18 +259,25 @@ never touches the database itself.
 |---|---|
 | `search_documentation` | Full-text search, one snippet per hit. The entry point. |
 | `list_documentation` | Summaries, filterable by `kind` / `parent_id` / `device_id` / `tag`, or `orphaned` for device/node/design documents whose subject was deleted. Never a body. |
-| `read_document` | One document in full. |
+| `read_document` | One document in full. The parsed `frontmatter` and `tags` are left out (the body's `---` block already holds them) unless `include_meta: true`. |
 | `list_document_revisions`, `read_document_revision` | The history, and the body one revision holds. |
 | `document_backlinks` | What links here. |
 | `create_document` | A new document, from a body or a template. |
-| `update_document` | An edit. The full replacement body, not a patch. |
+| `edit_document` | Exact find/replace edits to the body, applied in order. Each `old` must match exactly once, or nothing is applied. The cheap way to change a few lines. |
+| `update_document` | Change fields, or replace the whole body (not a patch). |
 | `restore_document_revision` | Put an earlier body back. |
 | `delete_document` | Delete a document and its history, for good. Refuses one with Library children unless `recursive: true`. |
 
 Resources: `homelable://documents` (summaries) and
 `homelable://documents/<id>` (one document, body included).
 
-**Every AI edit is historized.** `update_document` sends
+**Writes answer short.** `create_document`, `edit_document` and `update_document`
+return `{id, slug, title, kind, edited_at, drifted}` (plus `edits_applied` for an
+edit), not the document the caller just wrote; `return_body: true` gets the whole
+document back. `edit_document` reads the body and patches it server-side, so the
+full text never passes through the agent's context.
+
+**Every AI edit is historized.** `edit_document` and `update_document` send
 `revision_reason: "mcp"` whatever the client asks for — `DocumentUpdate` only
 accepts `edit`, `mcp` or `import`, so no caller can dress an edit up as a
 restore either. The replaced body is snapshotted like any other edit and the

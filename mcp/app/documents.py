@@ -46,6 +46,59 @@ DOC_TEMPLATES = [
 # argument: an AI client cannot sign its edits as a human's.
 _MCP_REASON = "mcp"
 
+# What a write answers with unless the caller sends return_body: enough to name
+# and link the document, never the body the caller already holds.
+_ACK_FIELDS = ("id", "slug", "title", "kind", "edited_at", "drifted")
+
+# Derived from the body's `---` block; read_document drops them unless asked.
+_DERIVED_META = ("frontmatter", "tags")
+
+_RETURN_BODY = {
+    "type": "boolean",
+    "default": False,
+    "description": "Answer with the whole document, body included, instead of the short acknowledgement.",
+}
+
+
+def _ack(doc: dict, return_body: Any) -> dict:
+    if return_body is True:
+        return doc
+    return {k: doc[k] for k in _ACK_FIELDS if k in doc}
+
+
+def _preview(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _apply_edits(body: str, edits: Any) -> str:
+    """Apply exact find/replace edits in order, or raise without applying any.
+
+    Each `old` is matched against the body as the edits before it left it, and
+    must occur exactly once: an ambiguous anchor would edit a line the caller
+    never looked at.
+    """
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("edits must be a non-empty list of {old, new} objects")
+    for i, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise ValueError(f"edits[{i}] must be an object with 'old' and 'new'")
+        old, new = edit.get("old"), edit.get("new")
+        if not isinstance(old, str) or not old:
+            raise ValueError(f"edits[{i}].old must be a non-empty string")
+        if not isinstance(new, str):
+            raise ValueError(f"edits[{i}].new must be a string (empty to delete)")
+        if old == new:
+            raise ValueError(f"edits[{i}] changes nothing: old and new are identical")
+        count = body.count(old)
+        if count != 1:
+            found = "not found" if count == 0 else f"found {count} times"
+            raise ValueError(
+                f"edits[{i}].old {found} in the document: {_preview(old)!r}. "
+                "It must match exactly once — include more surrounding text. Nothing was applied."
+            )
+        body = body.replace(old, new, 1)
+    return body
+
 DOC_TOOLS = [
     Tool(name="search_documentation", description="Full-text search across every document, returning a snippet per hit. The first thing to call when the question is 'what do we know about X' — cheaper than listing and reading documents. `engine` is 'fts5', or 'like' on a SQLite build without FTS5, where snippets are unhighlighted.", inputSchema={
         "type": "object",
@@ -65,10 +118,13 @@ DOC_TOOLS = [
             "orphaned": {"type": "boolean", "description": "Only device/node/design documents whose subject was deleted. Such documents keep their body but nothing links to them any more; review them, then delete_document the ones that are stale."},
         },
     }),
-    Tool(name="read_document", description="One document in full: its markdown body, frontmatter, tags, and the facts snapshot it was written against.", inputSchema={
+    Tool(name="read_document", description="One document in full: its markdown body and the facts snapshot it was written against. The frontmatter is the `---` block at the top of the body; the parsed copy and the tags derived from it are left out unless include_meta is true.", inputSchema={
         "type": "object",
         "required": ["id"],
-        "properties": {"id": {"type": "string", "description": "Document id. Call search_documentation or list_documentation to discover ids."}},
+        "properties": {
+            "id": {"type": "string", "description": "Document id. Call search_documentation or list_documentation to discover ids."},
+            "include_meta": {"type": "boolean", "default": False, "description": "Also return the parsed `frontmatter` object and `tags`, which repeat what the body's `---` block already says."},
+        },
     }),
     Tool(name="list_document_revisions", description="The edit history of one document, newest first: who caused each revision ('edit' a human in the editor, 'mcp' an AI client, 'restore', 'regenerate', 'scaffold', 'migrate') and how big the body was. Bodies are not included — read_document_revision fetches one.", inputSchema={
         "type": "object",
@@ -98,14 +154,36 @@ DOC_TOOLS = [
             "node_id": {"type": "string", "description": "Canvas node this document describes (kind 'node')."},
             "design_id": {"type": "string", "description": "Canvas this document describes (kind 'design')."},
             "template_id": {"type": "string", "enum": DOC_TEMPLATES, "description": "Scaffold the body from this template when no body is sent. 'device' is implied for a device document and is the only one that reads the live facts."},
+            "return_body": _RETURN_BODY,
         },
     }),
-    Tool(name="update_document", description="Edit a document. Only the fields sent are applied. Changing the body snapshots the previous one into the history first, tagged as an AI edit, so nothing written here is lost and a human can restore what was there before.", inputSchema={
+    Tool(name="edit_document", description="Change part of a document's body with exact find/replace edits, without sending the whole body. Each `old` must occur exactly once in the body as the edits before it left it; if any edit fails, none is applied. The previous body is snapshotted into the history as an AI edit, as with update_document. Prefer this to update_document for any change smaller than a rewrite.", inputSchema={
+        "type": "object",
+        "required": ["id", "edits"],
+        "properties": {
+            "id": {"type": "string"},
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Applied in order.",
+                "items": {
+                    "type": "object",
+                    "required": ["old", "new"],
+                    "properties": {
+                        "old": {"type": "string", "description": "Exact text to replace, unique in the body. Include surrounding text to make it unique."},
+                        "new": {"type": "string", "description": "Replacement text; empty deletes `old`."},
+                    },
+                },
+            },
+            "return_body": _RETURN_BODY,
+        },
+    }),
+    Tool(name="update_document", description="Edit a document's fields, or replace its whole body. Only the fields sent are applied. For a change to part of the body, use edit_document instead. Changing the body snapshots the previous one into the history first, tagged as an AI edit, so nothing written here is lost and a human can restore what was there before.", inputSchema={
         "type": "object",
         "required": ["id"],
         "properties": {
             "id": {"type": "string"},
-            "body": {"type": "string", "description": "The full replacement body — not a patch. Read the document first and send it back edited, or the rest of it is dropped."},
+            "body": {"type": "string", "description": "The full replacement body — not a patch. Read the document first and send it back edited, or the rest of it is dropped. To change a few lines, edit_document is cheaper."},
             "title": {"type": "string", "description": "Renames the document. A `title:` in the body's frontmatter does the same and is the way the UI does it."},
             "icon": {"type": "string"},
             "parent_id": {"type": "string", "description": "Refile a page or folder under another folder."},
@@ -113,6 +191,7 @@ DOC_TOOLS = [
             "starred": {"type": "boolean"},
             "reviewed": {"type": "boolean", "description": "Records 'I have re-read this and it is still true' at the server's clock."},
             "resync_facts": {"type": "boolean", "description": "Accept the device's current facts as documented, clearing the drift banner without touching the body."},
+            "return_body": _RETURN_BODY,
         },
     }),
     Tool(name="restore_document_revision", description="Put an earlier body back. The body being replaced becomes history too, so a restore is itself undoable.", inputSchema={
@@ -153,7 +232,12 @@ async def dispatch_document(name: str, args: dict) -> Any:
         return await backend.get(path)
 
     if name == "read_document":
-        return await backend.get(f"/api/v1/documents/{safe_id(args['id'], field='document id')}")
+        doc = await backend.get(f"/api/v1/documents/{safe_id(args['id'], field='document id')}")
+        if args.get("include_meta") is True:
+            return doc
+        # Both are parsed from the body's frontmatter block, which the body
+        # already carries verbatim: one copy is enough.
+        return {k: v for k, v in doc.items() if k not in _DERIVED_META}
 
     if name == "list_document_revisions":
         return await backend.get(f"/api/v1/documents/{safe_id(args['document_id'], field='document id')}/revisions")
@@ -165,15 +249,28 @@ async def dispatch_document(name: str, args: dict) -> Any:
         return await backend.get(f"/api/v1/documents/{safe_id(args['document_id'], field='document id')}/backlinks")
 
     if name == "create_document":
-        return await backend.post("/api/v1/documents", args)
+        payload = {k: v for k, v in args.items() if k != "return_body"}
+        return _ack(await backend.post("/api/v1/documents", payload), args.get("return_body"))
+
+    if name == "edit_document":
+        doc_id = safe_id(args["id"], field="document id")
+        current = await backend.get(f"/api/v1/documents/{doc_id}")
+        edited = _apply_edits(current.get("body") or "", args.get("edits"))
+        result = await backend.patch(
+            f"/api/v1/documents/{doc_id}", {"body": edited, "revision_reason": _MCP_REASON}
+        )
+        ack = _ack(result, args.get("return_body"))
+        ack["edits_applied"] = len(args["edits"])
+        return ack
 
     if name == "update_document":
-        body = {k: v for k, v in args.items() if k not in ("id", "revision_reason")}
+        body = {k: v for k, v in args.items() if k not in ("id", "revision_reason", "return_body")}
         # Every body this server writes is attributed to it, whatever the
         # client asked for. The backend ignores the reason when the body is
         # unchanged, so a starred flag still snapshots nothing.
         body["revision_reason"] = _MCP_REASON
-        return await backend.patch(f"/api/v1/documents/{safe_id(args['id'], field='document id')}", body)
+        result = await backend.patch(f"/api/v1/documents/{safe_id(args['id'], field='document id')}", body)
+        return _ack(result, args.get("return_body"))
 
     if name == "restore_document_revision":
         path = f"/api/v1/documents/{safe_id(args['document_id'], field='document id')}/revisions/{safe_id(args['revision_id'], field='revision id')}/restore"
