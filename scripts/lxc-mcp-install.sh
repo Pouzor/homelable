@@ -46,7 +46,7 @@ if [[ ! -d "$MCP_DIR" ]]; then
 fi
 [[ -f "$MCP_DIR/requirements.txt" ]] || fail "Missing $MCP_DIR/requirements.txt — repo layout unexpected."
 
-if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${MCP_PORT}$"; then
+if grep -qE "[:.]${MCP_PORT}$" < <(ss -ltn 2>/dev/null | awk '{print $4}'); then
   warn "Port $MCP_PORT already in use. If it's a previous $SERVICE_NAME instance this is fine; otherwise abort and free the port."
 fi
 

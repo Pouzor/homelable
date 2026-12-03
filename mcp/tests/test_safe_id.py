@@ -84,6 +84,8 @@ async def test_device_tools_refuse_hostile_ids(backends, tool):
     ("read_document_revision", {"revision_id": "../x"}),
     ("document_backlinks", {"document_id": "../x"}),
     ("restore_document_revision", {"document_id": "d1", "revision_id": "../x"}),
+    ("delete_document", {"id": "../x"}),
+    ("delete_document", {"id": "../x", "recursive": True}),
 ])
 async def test_document_tools_refuse_hostile_ids(backends, tool, args):
     with pytest.raises(ValueError, match="Invalid"):

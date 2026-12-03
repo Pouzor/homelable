@@ -62,6 +62,7 @@ DOC_TOOLS = [
             "parent_id": {"type": "string", "description": "Library children of this folder."},
             "device_id": {"type": "string", "description": "The document describing this inventory device."},
             "tag": {"type": "string", "description": "Documents carrying this frontmatter tag."},
+            "orphaned": {"type": "boolean", "description": "Only device/node/design documents whose subject was deleted. Such documents keep their body but nothing links to them any more; review them, then delete_document the ones that are stale."},
         },
     }),
     Tool(name="read_document", description="One document in full: its markdown body, frontmatter, tags, and the facts snapshot it was written against.", inputSchema={
@@ -122,6 +123,14 @@ DOC_TOOLS = [
             "revision_id": {"type": "string", "description": "From list_document_revisions."},
         },
     }),
+    Tool(name="delete_document", description="Delete a document for good. Its whole revision history goes with it, so this cannot be undone — not by restore_document_revision, not from the UI. A document with Library children is refused unless recursive is true, and then every descendant is deleted too. Read it first, and prefer update_document when the text is only out of date.", inputSchema={
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": {"type": "string", "description": "Document id. Call search_documentation or list_documentation to discover ids."},
+            "recursive": {"type": "boolean", "default": False, "description": "Also delete every page and folder filed under this one. Without it, a document with children is refused."},
+        },
+    }),
 ]
 
 DOC_TOOL_NAMES = {tool.name for tool in DOC_TOOLS}
@@ -136,6 +145,8 @@ async def dispatch_document(name: str, args: dict) -> Any:
 
     if name == "list_documentation":
         filters = {k: args[k] for k in _LIST_FILTERS if args.get(k)}
+        if args.get("orphaned") is True:
+            filters["orphaned"] = "true"
         path = "/api/v1/documents"
         if filters:
             path += f"?{urlencode(filters)}"
@@ -167,5 +178,22 @@ async def dispatch_document(name: str, args: dict) -> Any:
     if name == "restore_document_revision":
         path = f"/api/v1/documents/{safe_id(args['document_id'], field='document id')}/revisions/{safe_id(args['revision_id'], field='revision id')}/restore"
         return await backend.post(path, {})
+
+    if name == "delete_document":
+        doc_id = safe_id(args["id"], field="document id")
+        recursive = args.get("recursive") is True
+        # The route deletes the whole subtree; an AI caller has to ask for that
+        # by name rather than get it as the side effect of deleting one page.
+        if not recursive:
+            children = await backend.get(f"/api/v1/documents?{urlencode({'parent_id': doc_id})}")
+            if children:
+                titles = ", ".join(str(c.get("title")) for c in children[:5])
+                more = f" and {len(children) - 5} more" if len(children) > 5 else ""
+                raise ValueError(
+                    f"Document {doc_id} has {len(children)} child document(s) ({titles}{more}). "
+                    "Move or delete them first, or pass recursive: true to delete the whole subtree."
+                )
+        await backend.delete(f"/api/v1/documents/{doc_id}")
+        return {"deleted": doc_id, "recursive": recursive, "revisions_deleted": True}
 
     raise ValueError(f"Unknown documentation tool: {name}")

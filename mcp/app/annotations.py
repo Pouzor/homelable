@@ -36,6 +36,7 @@ WRITE = frozenset({
 
 DESTRUCTIVE = frozenset({
     "delete_device", "delete_node", "delete_edge", "delete_design", "delete_rack",
+    "delete_document",
     "unmount_device", "unpatch_cable", "set_device_faceplate", "update_scan_config",
 })
 

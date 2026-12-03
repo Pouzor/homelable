@@ -49,6 +49,18 @@ async def test_list_forwards_only_the_filters_the_backend_knows(mock_backend):
     assert _path(mock_backend) == "/api/v1/documents?kind=page&device_id=d1"
 
 
+@pytest.mark.anyio
+async def test_list_forwards_the_orphaned_filter(mock_backend):
+    await dispatch_document("list_documentation", {"orphaned": True})
+    assert _path(mock_backend) == "/api/v1/documents?orphaned=true"
+
+
+@pytest.mark.anyio
+async def test_list_drops_orphaned_false(mock_backend):
+    await dispatch_document("list_documentation", {"orphaned": False})
+    assert _path(mock_backend) == "/api/v1/documents"
+
+
 # ── read ────────────────────────────────────────────────────────────────────
 
 
@@ -125,10 +137,59 @@ async def test_restore_posts_to_the_document_that_owns_the_revision(mock_backend
     )
 
 
+# ── delete ──────────────────────────────────────────────────────────────────
+
+
+def test_delete_document_is_the_only_delete_tool_and_is_destructive():
+    """Clients must ask before an agent destroys documentation."""
+    from app.annotations import annotation_for
+
+    assert [name for name in DOC_TOOL_NAMES if "delete" in name] == ["delete_document"]
+    hints = annotation_for("delete_document")
+    assert hints.destructiveHint is True
+    assert hints.readOnlyHint is False
+
+
+def test_delete_document_says_it_cannot_be_undone():
+    tool = next(t for t in DOC_TOOLS if t.name == "delete_document")
+    assert "cannot be undone" in tool.description
+
+
 @pytest.mark.anyio
-async def test_there_is_no_delete_tool():
-    """Destroying documentation stays a human action."""
-    assert not [name for name in DOC_TOOL_NAMES if "delete" in name]
+async def test_delete_a_leaf_document(mock_backend):
+    mock_backend.get.return_value = []
+    result = await dispatch_document("delete_document", {"id": "doc-1"})
+    assert _path(mock_backend) == "/api/v1/documents?parent_id=doc-1"
+    mock_backend.delete.assert_called_once_with("/api/v1/documents/doc-1")
+    assert result == {"deleted": "doc-1", "recursive": False, "revisions_deleted": True}
+
+
+@pytest.mark.anyio
+async def test_delete_refuses_a_document_with_children(mock_backend):
+    mock_backend.get.return_value = [{"id": f"c{i}", "title": f"Child {i}"} for i in range(7)]
+    with pytest.raises(ValueError, match="7 child document") as err:
+        await dispatch_document("delete_document", {"id": "folder-1"})
+    assert "Child 0" in str(err.value)
+    assert "and 2 more" in str(err.value)
+    assert "recursive: true" in str(err.value)
+    mock_backend.delete.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_delete_recursive_skips_the_child_check(mock_backend):
+    result = await dispatch_document("delete_document", {"id": "folder-1", "recursive": True})
+    mock_backend.get.assert_not_called()
+    mock_backend.delete.assert_called_once_with("/api/v1/documents/folder-1")
+    assert result["recursive"] is True
+
+
+@pytest.mark.anyio
+async def test_delete_recursive_must_be_a_real_boolean(mock_backend):
+    """A truthy string from a sloppy client does not unlock the subtree delete."""
+    mock_backend.get.return_value = [{"id": "c1", "title": "Child"}]
+    with pytest.raises(ValueError, match="child document"):
+        await dispatch_document("delete_document", {"id": "folder-1", "recursive": "yes"})
+    mock_backend.delete.assert_not_called()
 
 
 # ── wiring ──────────────────────────────────────────────────────────────────
