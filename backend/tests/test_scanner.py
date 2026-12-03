@@ -596,7 +596,7 @@ async def test_mdns_discover_returns_devices():
 
     assert len(result) == 1
     assert result[0]["ip"] == "192.168.1.80"
-    assert result[0]["hostname"] == "shelly1.local."
+    assert result[0]["hostname"] == "shelly1.local"  # root dot dropped
 
 
 # ---------------------------------------------------------------------------
@@ -914,7 +914,7 @@ async def test_run_scan_mdns_fills_hostname_nmap_could_not_resolve(mem_db):
         "open_ports": [{"port": 22, "protocol": "tcp", "banner": "OpenSSH 9.0"}],
     }
     mdns_host = {
-        "ip": "192.168.1.10", "hostname": "shelly1.local.", "mac": None, "os": None,
+        "ip": "192.168.1.10", "hostname": "shelly1.local", "mac": None, "os": None,
         "open_ports": [{"port": 80, "protocol": "tcp", "banner": ""}],
     }
     await _scan_nmap_and_mdns(mem_db, [nmap_host], [mdns_host])
@@ -926,7 +926,7 @@ async def test_run_scan_mdns_fills_hostname_nmap_could_not_resolve(mem_db):
 
     assert len(devices) == 1
     row = devices[0]
-    assert row.hostname == "shelly1.local"  # trailing root dot dropped
+    assert row.hostname == "shelly1.local"
     assert row.discovery_sources == ["arp"]  # mDNS did not re-process the row
     assert [s["port"] for s in row.services] == [22]  # mDNS port not merged in
 
@@ -961,8 +961,8 @@ async def test_fill_missing_hostname_matches_ip_tokens_not_substrings(mem_db):
         await session.commit()
 
     async with mem_db() as session:
-        assert await fill_missing_hostname(session, "10.0.0.4", "router.local.") is True
-        assert await fill_missing_hostname(session, "10.0.0.4", ".") is False
+        assert await fill_missing_hostname(session, "10.0.0.4", "router.local") is True
+        assert await fill_missing_hostname(session, "10.0.0.4", "") is False
         assert await fill_missing_hostname(session, "10.0.0.4", None) is False
         await session.commit()
 

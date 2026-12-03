@@ -555,7 +555,9 @@ async def _mdns_discover(timeout: float = 4.0) -> list[dict[str, Any]]:
                         continue
                     discovered[ip] = {
                         "ip": ip,
-                        "hostname": info.server,
+                        # zeroconf returns the FQDN with its root dot
+                        # ("shelly1.local."); store the form a user types.
+                        "hostname": (info.server or "").rstrip(".") or None,
                         "mac": None,
                         "os": None,
                         "open_ports": (
@@ -726,8 +728,7 @@ async def fill_missing_hostname(db: AsyncSession, ip: str, hostname: str | None)
 
     Returns whether a row was changed. Does not commit.
     """
-    name = (hostname or "").rstrip(".")
-    if not name:
+    if not hostname:
         return False
     candidates = (await db.execute(
         select(InventoryDevice).where(
@@ -739,7 +740,7 @@ async def fill_missing_hostname(db: AsyncSession, ip: str, hostname: str | None)
     for row in candidates:
         # `contains` only narrows: "10.0.0.4" is a substring of "10.0.0.40".
         if ip in ip_tokens(row.ip) and not row.hostname:
-            row.hostname = name
+            row.hostname = hostname
             changed = True
     return changed
 
