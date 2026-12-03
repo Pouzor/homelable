@@ -123,7 +123,7 @@ fi
 [[ -f "$FRONTEND_DIR/package.json" ]]    || fail "Missing $FRONTEND_DIR/package.json — repo layout unexpected."
 
 for port in "$BACKEND_PORT" "$HTTP_PORT"; do
-  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$"; then
+  if grep -qE "[:.]${port}$" < <(ss -ltn 2>/dev/null | awk '{print $4}'); then
     warn "Port $port already in use. Fine if it's a previous Homelable instance; otherwise abort and free it."
   fi
 done
