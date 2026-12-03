@@ -12,6 +12,7 @@ in sync through `_try_migrate` forever.
 """
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -118,15 +119,63 @@ async def _delete_indexed(db: AsyncSession, doc_id: str) -> None:
     await db.execute(text("DELETE FROM documents_fts WHERE doc_id = :i"), {"i": doc_id})
 
 
+# A balanced "quoted phrase", or one whitespace-delimited word. A word that
+# merely contains a quote (`a"b`, an unbalanced `"foo`) falls to the second arm.
+_TOKEN = re.compile(r'"([^"]*)"|(\S+)')
+_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _quote(term: str) -> str:
+    return '"' + term.replace('"', '""') + '"'
+
+
 def build_match_query(raw: str) -> str:
     """Turn user input into an FTS5 MATCH expression.
 
-    Every term is quoted, so punctuation a user types (`192.168.1.1`, `nas-01`,
-    an unbalanced quote) is data rather than FTS5 syntax, and gets a prefix `*`
-    so typing half a word still matches.
+    The grammar is the subset the MCP tool advertises, and nothing more:
+
+    - a word is quoted, so punctuation (`192.168.1.1`, `nas-01`, a stray quote)
+      is data rather than FTS5 syntax, and gets a prefix `*` so half a word
+      still matches; a `*` the user typed is folded into that one;
+    - a balanced `"quoted phrase"` stays an exact phrase;
+    - bare uppercase `AND` / `OR` / `NOT` are operators (FTS5's are
+      case-sensitive, so a lowercase `or` is a word); adjacent terms are ANDed.
+
+    The result is always a valid expression: an operator with nothing on one
+    side is dropped, and of two in a row the last wins. A leading `NOT` takes
+    its operand with it — FTS5 has no unary NOT, and keeping the operand would
+    search for the very thing the user excluded. Parentheses, `NEAR` and column
+    filters are deliberately not supported; they are quoted as words.
     """
-    terms = [term.replace('"', '""') for term in raw.split() if term.strip()]
-    return " AND ".join(f'"{term}"*' for term in terms)
+    items: list[tuple[bool, str]] = []  # (is_operator, text)
+    for phrase, word in _TOKEN.findall(raw):
+        if word in _OPERATORS:
+            items.append((True, word))
+        elif word:
+            stem = word.rstrip("*")
+            if stem:
+                items.append((False, _quote(stem) + "*"))
+        elif phrase.strip():
+            items.append((False, _quote(phrase)))
+
+    out: list[str] = []
+    pending: str | None = None  # an operator waiting for its right operand
+    skip_operand = False
+    for is_op, part in items:
+        if is_op:
+            if out:
+                pending = part
+            elif part == "NOT":
+                skip_operand = True
+            continue
+        if skip_operand:
+            skip_operand = False
+            continue
+        if out:
+            out.append(pending or "AND")
+        out.append(part)
+        pending = None
+    return " ".join(out)
 
 
 async def search(db: AsyncSession, query: str, limit: int = 25) -> tuple[str, list[dict[str, Any]]]:

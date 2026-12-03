@@ -52,6 +52,52 @@ def test_match_query_of_whitespace_is_empty():
     assert doc_search.build_match_query("   ") == ""
 
 
+# #652: the MCP tool advertises AND / OR / "phrase" / prefix*; they were quoted
+# into literal terms and ANDed, so `a OR b` silently matched almost nothing.
+
+
+def test_match_query_passes_uppercase_operators_through():
+    assert doc_search.build_match_query("nas OR vlan") == '"nas"* OR "vlan"*'
+    assert doc_search.build_match_query("nas AND vlan") == '"nas"* AND "vlan"*'
+    assert doc_search.build_match_query("network NOT guest") == '"network"* NOT "guest"*'
+
+
+def test_match_query_treats_lowercase_operators_as_words():
+    assert doc_search.build_match_query("nas or vlan") == '"nas"* AND "or"* AND "vlan"*'
+
+
+def test_match_query_folds_a_typed_prefix_star():
+    assert doc_search.build_match_query("syn* OR opn**") == '"syn"* OR "opn"*'
+
+
+def test_match_query_drops_a_bare_star():
+    assert doc_search.build_match_query("nas *") == '"nas"*'
+
+
+def test_match_query_keeps_a_quoted_phrase_exact():
+    assert doc_search.build_match_query('"guest traffic" OR nas') == '"guest traffic" OR "nas"*'
+
+
+def test_match_query_quotes_an_operator_inside_a_phrase():
+    assert doc_search.build_match_query('"OR"') == '"OR"'
+
+
+def test_match_query_drops_dangling_operators():
+    assert doc_search.build_match_query("OR nas") == '"nas"*'
+    assert doc_search.build_match_query("nas AND") == '"nas"*'
+    assert doc_search.build_match_query("OR") == ""
+
+
+def test_match_query_keeps_the_last_of_two_operators_in_a_row():
+    assert doc_search.build_match_query("nas OR NOT vlan") == '"nas"* NOT "vlan"*'
+
+
+def test_match_query_drops_a_leading_not_with_its_operand():
+    # Keeping the operand would search for exactly what was excluded.
+    assert doc_search.build_match_query("NOT nas vlan") == '"vlan"*'
+    assert doc_search.build_match_query("NOT nas") == ""
+
+
 def test_tags_text_flattens_a_list():
     assert doc_search.tags_text(["a", "b"]) == "a b"
     assert doc_search.tags_text(None) == ""
@@ -96,6 +142,45 @@ async def test_search_ands_its_terms(db_session: AsyncSession):
     assert len(hits) == 1
     _, none = await doc_search.search(db_session, "guest Synology")
     assert none == []
+
+
+async def test_search_or_returns_the_union(db_session: AsyncSession):
+    """Regression for #652: `a OR b` used to need a, b *and* a word starting "or"."""
+    await _seed(db_session)
+    engine, hits = await doc_search.search(db_session, "Synology OR OPNsense")
+    assert engine == "fts5"
+    assert len(hits) == 2
+
+
+async def test_search_or_of_typed_prefixes_returns_the_union(db_session: AsyncSession):
+    """Regression for #652: `syn* OR opn*` became `"syn*"*` and matched nothing."""
+    await _seed(db_session)
+    engine, hits = await doc_search.search(db_session, "syn* OR opn* OR isol*")
+    assert engine == "fts5"
+    assert len(hits) == 3
+
+
+async def test_search_not_excludes(db_session: AsyncSession):
+    await _seed(db_session)
+    _, hits = await doc_search.search(db_session, "network NOT guest")
+    assert len(hits) == 1
+
+
+async def test_search_phrase_needs_the_words_in_order(db_session: AsyncSession):
+    await _seed(db_session)
+    _, hits = await doc_search.search(db_session, '"guest traffic"')
+    assert len(hits) == 1
+    _, none = await doc_search.search(db_session, '"traffic guest"')
+    assert none == []
+
+
+async def test_search_with_a_dangling_operator_stays_on_fts5(db_session: AsyncSession):
+    """A stray operator must not push the query onto LIKE, which would look for
+    the literal text "synology or" and silently find nothing."""
+    await _seed(db_session)
+    engine, hits = await doc_search.search(db_session, "Synology OR")
+    assert engine == "fts5"
+    assert len(hits) == 1
 
 
 async def test_search_of_an_empty_query_returns_nothing(db_session: AsyncSession):

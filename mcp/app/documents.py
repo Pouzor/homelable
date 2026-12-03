@@ -104,7 +104,7 @@ DOC_TOOLS = [
         "type": "object",
         "required": ["q"],
         "properties": {
-            "q": {"type": "string", "description": "Query text. FTS5 syntax (AND, OR, \"quoted phrase\", prefix*) when the engine is fts5."},
+            "q": {"type": "string", "description": "Query text. With engine fts5: words are prefix-matched (`back` finds `backup`) and ANDed; uppercase OR / AND / NOT combine them; \"quoted phrase\" matches exact word order. Parentheses and NEAR are not supported. With engine like, the whole query is one literal substring, so search one term at a time there."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
         },
     }),
