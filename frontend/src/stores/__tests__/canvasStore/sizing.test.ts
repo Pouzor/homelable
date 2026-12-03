@@ -140,7 +140,9 @@ describe('canvasStore — sizing & z-order', () => {
     }
   )
 
-  it('updateNode still resets height for a vm NOT in container mode when properties change', () => {
+  // #630: the stored height is a minimum, kept on every edit. BaseNode grows it
+  // when new content no longer fits; the store never clears it.
+  it('updateNode keeps the height of a vm NOT in container mode when properties change', () => {
     const leaf: Node<NodeData> = {
       id: 'v1',
       type: 'vm',
@@ -151,7 +153,38 @@ describe('canvasStore — sizing & z-order', () => {
     }
     useCanvasStore.setState({ nodes: [leaf], edges: [] })
     useCanvasStore.getState().updateNode('v1', { properties: [] })
-    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'v1')?.height).toBeUndefined()
+    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'v1')?.height).toBe(120)
+  })
+
+  it('updateNode keeps a manual height on a plain node when a property is added', () => {
+    useCanvasStore.setState({ nodes: [{ ...makeNode('c1', { type: 'docker_container' }), height: 300 }], edges: [] })
+    useCanvasStore.getState().updateNode('c1', {
+      label: 'renamed',
+      properties: [{ key: 'Port', value: '8080', icon: null, visible: true }],
+    })
+    const node = useCanvasStore.getState().nodes.find((n) => n.id === 'c1')
+    expect(node?.height).toBe(300)
+    expect(node?.data.label).toBe('renamed')
+  })
+
+  it('growNodeHeight raises the height without marking the canvas unsaved', () => {
+    useCanvasStore.setState({ nodes: [{ ...makeNode('g1'), height: 100 }], edges: [], hasUnsavedChanges: false })
+    useCanvasStore.getState().growNodeHeight('g1', 140.2)
+    expect(useCanvasStore.getState().nodes.find((n) => n.id === 'g1')?.height).toBe(141)
+    expect(useCanvasStore.getState().hasUnsavedChanges).toBe(false)
+  })
+
+  it('growNodeHeight never shrinks a node', () => {
+    useCanvasStore.setState({ nodes: [{ ...makeNode('g1'), height: 200 }], edges: [] })
+    const before = useCanvasStore.getState().nodes
+    useCanvasStore.getState().growNodeHeight('g1', 150)
+    expect(useCanvasStore.getState().nodes).toBe(before)
+  })
+
+  it('growNodeHeight leaves an auto-sized node alone', () => {
+    useCanvasStore.setState({ nodes: [makeNode('g1')], edges: [] })
+    useCanvasStore.getState().growNodeHeight('g1', 150)
+    expect(useCanvasStore.getState().nodes[0].height).toBeUndefined()
   })
 
   it('updateNode preserves height for a proxmox host when properties change', () => {
