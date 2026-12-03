@@ -715,6 +715,35 @@ async def _dedupe_pending_by_ip(db: AsyncSession) -> int:
     return deleted
 
 
+async def fill_missing_hostname(db: AsyncSession, ip: str, hostname: str | None) -> bool:
+    """Give a nameless inventory row at ``ip`` the hostname mDNS announced.
+
+    homelable#649: on routers without local PTR records the nmap/ARP pass finds
+    most hosts but names none of them, while mDNS knows the name. Only the
+    hostname is written, and only where the row has none — the type guess,
+    services and sources the richer nmap pass recorded stay untouched, and a
+    name the user or reverse DNS already set wins. Hidden rows are left alone.
+
+    Returns whether a row was changed. Does not commit.
+    """
+    name = (hostname or "").rstrip(".")
+    if not name:
+        return False
+    candidates = (await db.execute(
+        select(InventoryDevice).where(
+            InventoryDevice.ip.contains(ip),
+            InventoryDevice.status != "hidden",
+        )
+    )).scalars().all()
+    changed = False
+    for row in candidates:
+        # `contains` only narrows: "10.0.0.4" is a substring of "10.0.0.40".
+        if ip in ip_tokens(row.ip) and not row.hostname:
+            row.hostname = name
+            changed = True
+    return changed
+
+
 async def process_host(
     db: AsyncSession,
     host: dict[str, Any],
@@ -925,12 +954,21 @@ async def run_scan(
         if not _is_cancelled(run_id):
             mdns_hosts = await mdns_task
 
+            named = False
             for host in mdns_hosts:
                 if _is_cancelled(run_id):
                     break
                 if host["ip"] in nmap_ips:
-                    continue  # already processed with richer nmap data
+                    # Already processed with richer nmap data — keep all of it,
+                    # but let mDNS name a host reverse DNS could not (#649).
+                    if host["ip"] not in hidden_ips:
+                        named = await fill_missing_hostname(
+                            db, host["ip"], host.get("hostname"),
+                        ) or named
+                    continue
                 await _process_host(host, discovery_source="mdns")
+            if named:
+                await db.commit()
         else:
             mdns_task.cancel()
 
