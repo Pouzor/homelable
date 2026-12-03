@@ -596,7 +596,7 @@ async def test_mdns_discover_returns_devices():
 
     assert len(result) == 1
     assert result[0]["ip"] == "192.168.1.80"
-    assert result[0]["hostname"] == "shelly1.local."
+    assert result[0]["hostname"] == "shelly1.local"  # root dot dropped
 
 
 # ---------------------------------------------------------------------------
@@ -889,6 +889,87 @@ async def test_run_scan_mdns_skipped_if_already_in_nmap(mem_db):
         devices = result.scalars().all()
 
     assert len(devices) == 1  # not duplicated
+
+
+async def _scan_nmap_and_mdns(mem_db, nmap_hosts, mdns_hosts):
+    from app.services.scanner import run_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(_make_scan_run(run_id))
+        await session.commit()
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
+             patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=mdns_hosts), \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+            await run_scan(["192.168.1.0/24"], session, run_id)
+
+
+@pytest.mark.asyncio
+async def test_run_scan_mdns_fills_hostname_nmap_could_not_resolve(mem_db):
+    """homelable#649: nmap finds the host but reverse DNS names nothing — the
+    mDNS name fills the gap, and nothing else nmap recorded changes."""
+    nmap_host = {
+        "ip": "192.168.1.10", "hostname": None, "mac": "AA:BB:CC:DD:EE:01", "os": None,
+        "open_ports": [{"port": 22, "protocol": "tcp", "banner": "OpenSSH 9.0"}],
+    }
+    mdns_host = {
+        "ip": "192.168.1.10", "hostname": "shelly1.local", "mac": None, "os": None,
+        "open_ports": [{"port": 80, "protocol": "tcp", "banner": ""}],
+    }
+    await _scan_nmap_and_mdns(mem_db, [nmap_host], [mdns_host])
+
+    async with mem_db() as session:
+        devices = (await session.execute(
+            sa_select(InventoryDevice).where(InventoryDevice.ip == "192.168.1.10")
+        )).scalars().all()
+
+    assert len(devices) == 1
+    row = devices[0]
+    assert row.hostname == "shelly1.local"
+    assert row.discovery_sources == ["arp"]  # mDNS did not re-process the row
+    assert [s["port"] for s in row.services] == [22]  # mDNS port not merged in
+
+
+@pytest.mark.asyncio
+async def test_run_scan_mdns_does_not_overwrite_resolved_hostname(mem_db):
+    """A hostname reverse DNS already gave the row is kept over the mDNS one."""
+    nmap_host = {"ip": "192.168.1.11", "hostname": "nas.lan", "mac": None, "os": None, "open_ports": []}
+    mdns_host = {"ip": "192.168.1.11", "hostname": "nas-bonjour.local.", "mac": None, "os": None, "open_ports": []}
+    await _scan_nmap_and_mdns(mem_db, [nmap_host], [mdns_host])
+
+    async with mem_db() as session:
+        row = (await session.execute(
+            sa_select(InventoryDevice).where(InventoryDevice.ip == "192.168.1.11")
+        )).scalar_one()
+
+    assert row.hostname == "nas.lan"
+
+
+@pytest.mark.asyncio
+async def test_fill_missing_hostname_matches_ip_tokens_not_substrings(mem_db):
+    """A 10.0.0.4 mDNS answer must not name the 10.0.0.40 row; a multi-address
+    row is matched on any of its tokens; hidden rows are left alone."""
+    from app.services.scanner import fill_missing_hostname
+
+    async with mem_db() as session:
+        session.add_all([
+            InventoryDevice(id="d40", ip="10.0.0.40", status="pending"),
+            InventoryDevice(id="dmulti", ip="10.0.0.5, 10.0.0.4", status="approved"),
+            InventoryDevice(id="dhidden", ip="10.0.0.4", status="hidden"),
+        ])
+        await session.commit()
+
+    async with mem_db() as session:
+        assert await fill_missing_hostname(session, "10.0.0.4", "router.local") is True
+        assert await fill_missing_hostname(session, "10.0.0.4", "") is False
+        assert await fill_missing_hostname(session, "10.0.0.4", None) is False
+        await session.commit()
+
+    async with mem_db() as session:
+        assert (await session.get(InventoryDevice, "d40")).hostname is None
+        assert (await session.get(InventoryDevice, "dmulti")).hostname == "router.local"
+        assert (await session.get(InventoryDevice, "dhidden")).hostname is None
 
 
 @pytest.mark.asyncio
