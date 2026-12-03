@@ -84,7 +84,12 @@ describe('BaseNode stored height', () => {
     expect(growNodeHeight).toHaveBeenCalledWith('n1', 132)
   })
 
-  it('does not grow an auto-sized node', () => {
+  // Before React Flow's first measure the node has no height at all, so there
+  // is nothing to compare the content against. This is NOT what keeps an
+  // auto-sized node auto-sized: once measured, React Flow passes its measured
+  // height here too, and the store's growNodeHeight skips any node without a
+  // stored height (covered in canvasStore sizing.test.ts).
+  it('skips the measurement while the node has no height yet', () => {
     cardClient = 0
     contentHeight = 130
     renderNode(undefined)
