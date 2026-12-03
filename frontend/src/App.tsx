@@ -52,6 +52,7 @@ import { canvasApi, designsApi, liveviewApi, scanApi } from '@/api/client'
 import * as standaloneStorage from '@/utils/standaloneStorage'
 import { demoNodes, demoEdges } from '@/utils/demoData'
 import { decideCanvasLoad, isNewUserCanvas } from '@/utils/canvasLoadDecision'
+import { outgoingDesignDirty } from '@/utils/designSwitch'
 import { WalkthroughActionsProvider, type WalkthroughActionApi } from '@/walkthrough/actions'
 import { WalkthroughInvite } from '@/walkthrough/WalkthroughInvite'
 import { WalkthroughOverlay } from '@/walkthrough/WalkthroughOverlay'
@@ -474,7 +475,10 @@ export default function App() {
       // If the previous design was deleted (no longer in the list), don't try to
       // save into it — just load the newly-selected design.
       const oldStillExists = oldId ? useDesignStore.getState().designs.some((d) => d.id === oldId) : false
-      if (oldId && oldId !== activeDesignId && oldStillExists) {
+      // Save only a design with unsaved edits: a save replaces the server's copy,
+      // so saving one the tab only looked at would wipe MCP/API edits made since
+      // it loaded (#638).
+      if (oldId && oldId !== activeDesignId && oldStillExists && outgoingDesignDirty(designTypeOf(oldId))) {
         // Save current (old) canvas data under the old design ID before switching.
         // We call handleSave directly (not via ref) so it runs in this effect's
         // closure where activeDesignId is already the NEW value — the override
