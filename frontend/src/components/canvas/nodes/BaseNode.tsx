@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo } from 'react'
+import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NodeResizer, useUpdateNodeInternals, useViewport, type NodeProps, type Node } from '@xyflow/react'
 import { Cpu, MemoryStick, HardDrive, ExternalLink, type LucideIcon } from 'lucide-react'
 import type { NodeData } from '@/types'
@@ -34,6 +34,7 @@ export function BaseNode({ id, data, selected, icon: typeIcon, width, height }: 
   const activeTheme = useThemeStore((s) => s.activeTheme)
   const hideIp = useCanvasStore((s) => s.hideIp)
   const serviceStatuses = useCanvasStore((s) => s.serviceStatuses)
+  const growNodeHeight = useCanvasStore((s) => s.growNodeHeight)
   const theme = THEMES[activeTheme]
 
   const resolvedIcon = resolveNodeIcon(typeIcon, data.custom_icon)
@@ -57,8 +58,29 @@ export function BaseNode({ id, data, selected, icon: typeIcon, width, height }: 
   const leftCount = sideHandleCount(data, 'left')
   const rightCount = sideHandleCount(data, 'right')
 
+  // A stored height is a minimum (#630): keep it while the content fits, grow
+  // it just enough when the content no longer does, never shrink it. The
+  // content wrapper is shrink-0, so overflowing content spills past the card's
+  // padding box instead of being squashed, and the overflow is measurable.
+  // The same measure floors the resize handle, so a drag cannot pull the card
+  // under its content and then fight the grow on every step.
+  const cardRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [contentFit, setContentFit] = useState(0)
+  useLayoutEffect(() => {
+    const card = cardRef.current
+    const content = contentRef.current
+    if (!card || !content) return
+    const borders = card.offsetHeight - card.clientHeight
+    setContentFit(Math.ceil(content.offsetHeight + borders))
+    if (!height) return
+    const overflow = content.offsetHeight - card.clientHeight
+    if (overflow > 0) growNodeHeight(id, height + overflow)
+  }, [id, height, data, hideIp, growNodeHeight])
+
   return (
     <div
+      ref={cardRef}
       className="relative flex flex-col rounded-lg border transition-all duration-200"
       style={{
         background: colors.background,
@@ -82,7 +104,7 @@ export function BaseNode({ id, data, selected, icon: typeIcon, width, height }: 
       <NodeResizer
         isVisible={selected}
         minWidth={140}
-        minHeight={50}
+        minHeight={Math.max(50, contentFit)}
         lineStyle={{ borderColor: 'transparent' }}
         handleStyle={{ borderColor: colors.border, background: colors.border, width: 8, height: 8, borderRadius: 2 }}
       />
@@ -102,172 +124,174 @@ export function BaseNode({ id, data, selected, icon: typeIcon, width, height }: 
         title={data.status}
       />
 
-      {/* Main row */}
-      <div className="flex flex-row items-center gap-2.5 px-2.5 py-2 min-w-0 overflow-hidden">
-        {/* Icon */}
-        <div
-          className="flex items-center justify-center w-7 h-7 rounded-md shrink-0"
-          style={{
-            color: isOnline ? colors.icon : theme.colors.nodeSubtextColor,
-            background: theme.colors.nodeIconBackground,
-          }}
-        >
-          {isImageIconKey(data.custom_icon)
-            ? <NodeIcon typeIcon={typeIcon} customIconKey={data.custom_icon} size={15} />
-            : createElement(resolvedIcon, { size: 15 })}
-        </div>
-
-        {/* Label + IP */}
-        <div className="flex flex-col min-w-0">
+      <div ref={contentRef} className="flex flex-col shrink-0 min-w-0">
+        {/* Main row */}
+        <div className="flex flex-row items-center gap-2.5 px-2.5 py-2 min-w-0 overflow-hidden">
+          {/* Icon */}
           <div
-            className="text-xs font-medium leading-tight truncate"
-            style={{ color: theme.colors.nodeLabelColor }}
-            title={data.label}
+            className="flex items-center justify-center w-7 h-7 rounded-md shrink-0"
+            style={{
+              color: isOnline ? colors.icon : theme.colors.nodeSubtextColor,
+              background: theme.colors.nodeIconBackground,
+            }}
           >
-            {data.label}
+            {isImageIconKey(data.custom_icon)
+              ? <NodeIcon typeIcon={typeIcon} customIconKey={data.custom_icon} size={15} />
+              : createElement(resolvedIcon, { size: 15 })}
           </div>
-          {data.ip && splitIps(data.ip).map((ip) => (
+
+          {/* Label + IP */}
+          <div className="flex flex-col min-w-0">
             <div
-              key={ip}
-              className="font-mono text-[10px] truncate"
-              style={{ color: theme.colors.nodeSubtextColor }}
-              title={ip}
+              className="text-xs font-medium leading-tight truncate"
+              style={{ color: theme.colors.nodeLabelColor }}
+              title={data.label}
             >
-              {hideIp ? maskIp(ip) : ip}
+              {data.label}
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Properties section (new system) */}
-      {visibleProperties && visibleProperties.length > 0 && (
-        <>
-          <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
-          <div className="flex flex-col gap-1 px-2.5 py-1.5 overflow-hidden">
-            {visibleProperties.map((prop) => {
-              const Icon = resolvePropertyIcon(prop.icon)
-              const hasValue = Boolean(prop.value.trim())
-              return (
-                <div key={prop.key} className="flex items-center gap-1 font-mono text-[10px] min-w-0 overflow-hidden" style={{ color: theme.colors.nodeSubtextColor }}>
-                  {Icon && <Icon size={9} className="shrink-0" />}
-                  <span className={hasValue ? 'truncate max-w-15 shrink-0' : 'truncate min-w-0'} title={prop.key}>{prop.key}</span>
-                  {hasValue && (
-                    <span className="truncate min-w-0" title={prop.value}>· {prop.value}</span>
-                  )}
-                </div>
-              )
-            })}
+            {data.ip && splitIps(data.ip).map((ip) => (
+              <div
+                key={ip}
+                className="font-mono text-[10px] truncate"
+                style={{ color: theme.colors.nodeSubtextColor }}
+                title={ip}
+              >
+                {hideIp ? maskIp(ip) : ip}
+              </div>
+            ))}
           </div>
-        </>
-      )}
+        </div>
 
-      {showServices && services.length > 0 && (
-        <>
-          <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
-          <div className="flex flex-col gap-1 px-2.5 py-1.5 overflow-hidden">
-            {services.map((svc, idx) => {
-              const url = getServiceUrl(svc, serviceHost)
-              const svcOffline = serviceStatuses[serviceStatusKey(id, svc.port, svc.protocol, svc.host)] === 'offline'
-              const row = (
-                <div
-                  className="nodrag flex items-center justify-between gap-2 px-1.5 py-1 rounded text-[10px] min-w-0 overflow-hidden"
-                  style={{
-                    background: theme.colors.nodeIconBackground,
-                    color: theme.colors.nodeSubtextColor,
-                  }}
-                >
-                  
-                  <div className="flex items-center justify-between gap-2 w-full min-w-0">
-                    {/* LEFT: icon + service name */}
-                    <span className="flex items-center gap-1 min-w-0">
-                      <ServiceIcon iconKey={svc.icon} size={11} />
-                      <span
-                        className="font-medium truncate"
-                        style={{ minWidth: 0, color: svcOffline ? '#f85149' : undefined }}
-                        title={svc.service_name}
-                      >
-                        {svc.service_name}
-                      </span>
-                    </span>
+        {/* Properties section (new system) */}
+        {visibleProperties && visibleProperties.length > 0 && (
+          <>
+            <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
+            <div className="flex flex-col gap-1 px-2.5 py-1.5 overflow-hidden">
+              {visibleProperties.map((prop) => {
+                const Icon = resolvePropertyIcon(prop.icon)
+                const hasValue = Boolean(prop.value.trim())
+                return (
+                  <div key={prop.key} className="flex items-center gap-1 font-mono text-[10px] min-w-0 overflow-hidden" style={{ color: theme.colors.nodeSubtextColor }}>
+                    {Icon && <Icon size={9} className="shrink-0" />}
+                    <span className={hasValue ? 'truncate max-w-15 shrink-0' : 'truncate min-w-0'} title={prop.key}>{prop.key}</span>
+                    {hasValue && (
+                      <span className="truncate min-w-0" title={prop.value}>· {prop.value}</span>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        )}
 
-                    {/* RIGHT: path + port */}
-                    <div className="flex items-center gap-2 shrink-0 min-w-0">
-                      {svc.path && (
+        {showServices && services.length > 0 && (
+          <>
+            <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
+            <div className="flex flex-col gap-1 px-2.5 py-1.5 overflow-hidden">
+              {services.map((svc, idx) => {
+                const url = getServiceUrl(svc, serviceHost)
+                const svcOffline = serviceStatuses[serviceStatusKey(id, svc.port, svc.protocol, svc.host)] === 'offline'
+                const row = (
+                  <div
+                    className="nodrag flex items-center justify-between gap-2 px-1.5 py-1 rounded text-[10px] min-w-0 overflow-hidden"
+                    style={{
+                      background: theme.colors.nodeIconBackground,
+                      color: theme.colors.nodeSubtextColor,
+                    }}
+                  >
+                    
+                    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                      {/* LEFT: icon + service name */}
+                      <span className="flex items-center gap-1 min-w-0">
+                        <ServiceIcon iconKey={svc.icon} size={11} />
                         <span
-                          className="truncate text-[#8b949e] text-right max-w-[80px]"
-                          title={svc.path}
+                          className="font-medium truncate"
+                          style={{ minWidth: 0, color: svcOffline ? '#f85149' : undefined }}
+                          title={svc.service_name}
                         >
-                          {svc.path}
+                          {svc.service_name}
                         </span>
-                      )}
-
-                      <span className="font-mono opacity-80 flex items-center gap-1">
-                        <span>{svc.port}</span>
-                        <ExternalLink
-                          size={9}
-                          className={`shrink-0 ${url ? '' : 'opacity-0'}`}
-                        />
                       </span>
+
+                      {/* RIGHT: path + port */}
+                      <div className="flex items-center gap-2 shrink-0 min-w-0">
+                        {svc.path && (
+                          <span
+                            className="truncate text-[#8b949e] text-right max-w-[80px]"
+                            title={svc.path}
+                          >
+                            {svc.path}
+                          </span>
+                        )}
+
+                        <span className="font-mono opacity-80 flex items-center gap-1">
+                          <span>{svc.port}</span>
+                          <ExternalLink
+                            size={9}
+                            className={`shrink-0 ${url ? '' : 'opacity-0'}`}
+                          />
+                        </span>
+                      </div>
                     </div>
                   </div>
+                )
+
+                if (!url) return <div key={`${svc.port}-${svc.protocol}-${svc.service_name}-${idx}`}>{row}</div>
+
+                return (
+                  <a
+                    key={`${svc.port}-${svc.protocol}-${svc.service_name}-${idx}`}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block hover:opacity-85 transition-opacity"
+                    title={url}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {row}
+                  </a>
+                )
+              })}
+            </div>
+          </>
+        )}
+
+        {/* Legacy hardware section — fallback for nodes not yet migrated */}
+        {showLegacyHardware && (
+          <>
+            <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
+            <div className="flex flex-col gap-1 px-2.5 py-1.5">
+              {(data.cpu_model || data.cpu_count != null) && (
+                <div className="flex items-center gap-1 font-mono text-[10px]" style={{ color: theme.colors.nodeSubtextColor }}>
+                  <Cpu size={9} className="shrink-0" />
+                  {data.cpu_model && (
+                    <span className="truncate max-w-20" title={data.cpu_model}>{data.cpu_model}</span>
+                  )}
+                  {data.cpu_count != null && (
+                    <span className="shrink-0">{data.cpu_model ? `· ${data.cpu_count}c` : `${data.cpu_count} cores`}</span>
+                  )}
                 </div>
-              )
-
-              if (!url) return <div key={`${svc.port}-${svc.protocol}-${svc.service_name}-${idx}`}>{row}</div>
-
-              return (
-                <a
-                  key={`${svc.port}-${svc.protocol}-${svc.service_name}-${idx}`}
-                  href={url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block hover:opacity-85 transition-opacity"
-                  title={url}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {row}
-                </a>
-              )
-            })}
-          </div>
-        </>
-      )}
-
-      {/* Legacy hardware section — fallback for nodes not yet migrated */}
-      {showLegacyHardware && (
-        <>
-          <div style={{ height: 1, background: `${colors.border}44`, margin: '0 8px' }} />
-          <div className="flex flex-col gap-1 px-2.5 py-1.5">
-            {(data.cpu_model || data.cpu_count != null) && (
-              <div className="flex items-center gap-1 font-mono text-[10px]" style={{ color: theme.colors.nodeSubtextColor }}>
-                <Cpu size={9} className="shrink-0" />
-                {data.cpu_model && (
-                  <span className="truncate max-w-20" title={data.cpu_model}>{data.cpu_model}</span>
-                )}
-                {data.cpu_count != null && (
-                  <span className="shrink-0">{data.cpu_model ? `· ${data.cpu_count}c` : `${data.cpu_count} cores`}</span>
-                )}
-              </div>
-            )}
-            {(data.ram_gb != null || data.disk_gb != null) && (
-              <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: theme.colors.nodeSubtextColor }}>
-                {data.ram_gb != null && (
-                  <span className="flex items-center gap-0.5">
-                    <MemoryStick size={9} className="shrink-0" />
-                    {formatStorage(data.ram_gb)}
-                  </span>
-                )}
-                {data.disk_gb != null && (
-                  <span className="flex items-center gap-0.5">
-                    <HardDrive size={9} className="shrink-0" />
-                    {formatStorage(data.disk_gb)}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-        </>
-      )}
+              )}
+              {(data.ram_gb != null || data.disk_gb != null) && (
+                <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: theme.colors.nodeSubtextColor }}>
+                  {data.ram_gb != null && (
+                    <span className="flex items-center gap-0.5">
+                      <MemoryStick size={9} className="shrink-0" />
+                      {formatStorage(data.ram_gb)}
+                    </span>
+                  )}
+                  {data.disk_gb != null && (
+                    <span className="flex items-center gap-0.5">
+                      <HardDrive size={9} className="shrink-0" />
+                      {formatStorage(data.disk_gb)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
 
       <SideHandles
         data={data}

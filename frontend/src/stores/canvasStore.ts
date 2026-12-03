@@ -16,7 +16,6 @@ import { normalizeHandle, removedHandleIds, handleCountField, sideDefault, handl
 import { applyOpacity } from '@/utils/colorUtils'
 import { readHideIp, writeHideIp } from '@/utils/ipDisplay'
 import { isValidCidr, isZoneSubnetCandidate } from '@/utils/subnet'
-import { CONTAINER_MODE_TYPES } from '@/utils/virtualEdgeParent'
 import {
   changedFactFields,
   factsBaselineOf,
@@ -318,6 +317,13 @@ interface CanvasState {
   setProxmoxContainerMode: (proxmoxId: string, enabled: boolean) => void
   setNodeZIndex: (id: string, zIndex: number) => void
   setNodeSize: (id: string, size: { width?: number; height?: number }) => void
+  /**
+   * Raise a node's stored height so its content fits, never lower it (#630).
+   * Layout-driven, not a user edit: it does not mark the canvas unsaved, so a
+   * canvas that grows a card on load is not flagged dirty. An edit that caused
+   * the growth already dirtied it, and the next save persists the new height.
+   */
+  growNodeHeight: (id: string, height: number) => void
   /** Manual X/Y entry. Coordinates are React Flow's `position`: relative to the
    *  parent for a nested node, absolute otherwise. */
   setNodePosition: (id: string, position: { x?: number; y?: number }) => void
@@ -655,15 +661,9 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
         if (updated.data.port_labels) {
           updated.data = { ...updated.data, port_labels: prunePortLabels(updated.data) }
         }
-        // When properties change, clear stored height so the node auto-sizes to fit new content.
-        // A container-mode host (vm/lxc/docker_host) keeps a manually-set height: resetting it
-        // snaps the container back to auto-fit size and scrambles its nested children (#278).
-        // proxmox is always excluded (legacy behavior); the other container types are excluded
-        // only while actually in container mode.
-        const isContainerHost = CONTAINER_MODE_TYPES.has(n.data.type) && !!n.data.container_mode
-        if ('properties' in data && n.data.type !== 'proxmox' && n.data.type !== 'groupRect' && n.data.type !== 'group' && !isContainerHost) {
-          updated.height = undefined
-        }
+        // A stored height is kept on every edit (#630): it acts as a minimum,
+        // and BaseNode grows it through growNodeHeight when new content no
+        // longer fits. Clearing it here used to throw away a manual resize.
         if ('parent_id' in data) {
           const newParentId = data.parent_id ?? undefined
           if (!newParentId && n.parentId) {
@@ -877,6 +877,14 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       }),
       hasUnsavedChanges: true,
     })),
+
+  growNodeHeight: (id, height) =>
+    set((state) => {
+      const target = Math.ceil(height)
+      const node = state.nodes.find((n) => n.id === id)
+      if (!node || node.height == null || target <= node.height) return state
+      return { nodes: state.nodes.map((n) => n.id === id ? { ...n, height: target } : n) }
+    }),
 
   // Manual X/Y entry — places a node exactly, bypassing the drag snap grid.
   // No clamp: negative coordinates are valid on an infinite canvas.
