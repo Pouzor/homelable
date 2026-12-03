@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -419,10 +419,24 @@ async def list_documents(
     parent_id: str | None = Query(None, description="Library children of this folder"),
     device_id: str | None = Query(None, description="The document describing this device"),
     tag: str | None = Query(None, description="Documents carrying this frontmatter tag"),
+    orphaned: bool = Query(
+        False, description="Only device/node/design documents whose subject was deleted (link now null)"
+    ),
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> list[DocumentSummary]:
     query = select(Document)
+    if orphaned:
+        # Deleting a device, node or design nulls the link (ON DELETE SET NULL,
+        # or by hand in the purge paths) but keeps the document, with nothing
+        # left to reach it from: this is how a cleanup finds them.
+        query = query.where(
+            or_(
+                and_(Document.kind == "device", Document.device_id.is_(None)),
+                and_(Document.kind == "node", Document.node_id.is_(None)),
+                and_(Document.kind == "design", Document.design_id.is_(None)),
+            )
+        )
     if kind:
         query = query.where(Document.kind == kind)
     if parent_id:

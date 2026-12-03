@@ -258,13 +258,14 @@ never touches the database itself.
 | Tool | What |
 |---|---|
 | `search_documentation` | Full-text search, one snippet per hit. The entry point. |
-| `list_documentation` | Summaries, filterable by `kind` / `parent_id` / `device_id` / `tag`. Never a body. |
+| `list_documentation` | Summaries, filterable by `kind` / `parent_id` / `device_id` / `tag`, or `orphaned` for device/node/design documents whose subject was deleted. Never a body. |
 | `read_document` | One document in full. |
 | `list_document_revisions`, `read_document_revision` | The history, and the body one revision holds. |
 | `document_backlinks` | What links here. |
 | `create_document` | A new document, from a body or a template. |
 | `update_document` | An edit. The full replacement body, not a patch. |
 | `restore_document_revision` | Put an earlier body back. |
+| `delete_document` | Delete a document and its history, for good. Refuses one with Library children unless `recursive: true`. |
 
 Resources: `homelable://documents` (summaries) and
 `homelable://documents/<id>` (one document, body included).
@@ -274,8 +275,16 @@ Resources: `homelable://documents` (summaries) and
 accepts `edit`, `mcp` or `import`, so no caller can dress an edit up as a
 restore either. The replaced body is snapshotted like any other edit and the
 rail says *Saved by an AI client*; restoring it is one click, and that restore is
-itself undoable. There is no delete tool: destroying documentation stays a human
-action.
+itself undoable.
+
+**A delete is not.** `delete_document` goes through `DELETE /api/v1/documents/{id}`,
+which takes the revisions with it, so nothing restores it afterwards. It is
+annotated `destructiveHint`, so clients ask before an agent runs it, and it
+refuses a document that has Library children unless the caller passes
+`recursive: true` — the route deletes the whole subtree, which should never be
+the side effect of deleting one page. `list_documentation` with `orphaned: true`
+(`GET /api/v1/documents?orphaned=true`) finds the documents a deleted device, node
+or design left behind, which is what a cleanup usually starts from.
 
 ---
 

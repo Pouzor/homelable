@@ -776,6 +776,32 @@ async def test_deleting_a_device_orphans_its_document_but_keeps_the_body(client:
     assert "Holds the backups." in after["body"]
 
 
+async def test_listing_filters_orphaned_documents(client: AsyncClient, headers: dict):
+    gone = await _device(client, headers, label="old-nas", ip="192.168.1.21")
+    kept = await _device(client, headers, label="new-nas", ip="192.168.1.22")
+    orphan = await _create(client, headers, title="old-nas", kind="device", device_id=gone["id"])
+    await _create(client, headers, title="new-nas", kind="device", device_id=kept["id"])
+    await _create(client, headers, title="Loose page")
+    assert (await client.delete(f"/api/v1/scan/pending/{gone['id']}", headers=headers)).status_code == 200
+
+    hits = (await client.get("/api/v1/documents?orphaned=true", headers=headers)).json()
+    assert [d["id"] for d in hits] == [orphan["id"]]
+
+    everything = (await client.get("/api/v1/documents?orphaned=false", headers=headers)).json()
+    assert len(everything) == 3
+
+
+async def test_orphaned_filter_covers_node_and_design_documents(client: AsyncClient, headers: dict):
+    design_id = await _design(client, headers)
+    doomed = await _design(client, headers)
+    await _create(client, headers, title="Live canvas", kind="design", design_id=design_id)
+    dead = await _create(client, headers, title="Dead canvas", kind="design", design_id=doomed)
+    assert (await client.delete(f"/api/v1/designs/{doomed}", headers=headers)).status_code in (200, 204)
+
+    hits = (await client.get("/api/v1/documents?orphaned=true", headers=headers)).json()
+    assert [d["id"] for d in hits] == [dead["id"]]
+
+
 async def test_deleting_a_node_orphans_the_document_describing_it(client: AsyncClient, headers: dict):
     design_id = await _design(client, headers)
     zone = await client.post(
