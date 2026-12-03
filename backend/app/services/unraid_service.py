@@ -102,7 +102,14 @@ def _sanitize_unraid_error(exc: BaseException) -> str:
 
 
 def _graphql_errors(payload: dict[str, Any]) -> None:
-    """Raise for GraphQL-level errors. The API answers auth failures with HTTP 200."""
+    """Raise for GraphQL-level errors. The API answers auth failures with HTTP 200.
+
+    A field-level error comes with partial ``data``: GraphQL nulls the failing
+    field and answers the rest. Unraid does that for one container's computed
+    field (``lanIpPorts`` on a host-network container fails its own IP check,
+    #646), so such errors are logged and the partial data kept - one container
+    must not abort the whole import. Only an error with no data raises.
+    """
     errors = payload.get("errors")
     if not errors:
         return
@@ -111,6 +118,11 @@ def _graphql_errors(payload: dict[str, Any]) -> None:
         raise UnraidAuthError("Authentication failed - check the API key")
     if "FORBIDDEN" in codes:
         raise UnraidAuthError("The API key lacks permission - it needs read access to Docker, VMs and Info")
+    if isinstance(payload.get("data"), dict):
+        for err in errors:
+            if isinstance(err, dict):
+                logger.warning("Unraid API partial error at %s: %s", err.get("path"), err.get("message"))
+        return
     first = errors[0].get("message") if isinstance(errors[0], dict) else None
     raise ValueError(f"Unraid API error: {first or 'unknown'}")
 

@@ -309,3 +309,50 @@ async def test_connection_test_mentions_missing_vm_access(monkeypatch: pytest.Mo
     assert connected is True
     assert message.startswith("Connected to Pearl (Unraid 7.3.1)")
     assert "no read access to VMs" in message
+
+
+# #646: Unraid fails its own IP check on a host-network container's lanIpPorts.
+# GraphQL nulls that field and still answers the rest of the query.
+HOST_NET_ERROR = {
+    "message": "'IP:0.0.0.0' does not appear to be an IPv4 or IPv6 address",
+    "path": ["docker", "containers", 0, "lanIpPorts"],
+    "extensions": {"code": "INTERNAL_SERVER_ERROR"},
+}
+
+
+def test_field_error_with_partial_data_does_not_raise() -> None:
+    svc._graphql_errors({"errors": [HOST_NET_ERROR], "data": _payload([_container("plex", "host")])})
+
+
+def test_field_error_without_data_still_raises() -> None:
+    with pytest.raises(ValueError, match="IP:0.0.0.0"):
+        svc._graphql_errors({"errors": [HOST_NET_ERROR], "data": None})
+
+
+def test_auth_error_raises_even_with_partial_data() -> None:
+    payload = {"errors": [{"message": "Forbidden", "extensions": {"code": "FORBIDDEN"}}], "data": {"docker": None}}
+    with pytest.raises(svc.UnraidAuthError):
+        svc._graphql_errors(payload)
+
+
+@pytest.mark.asyncio
+async def test_host_network_field_error_still_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "vms" in request.read().decode():
+            return httpx.Response(200, json={"data": {"vms": {"domains": []}}})
+        data = _payload([_container("plex", "host"), _container("redis", "bridge", lanIpPorts=["10.1.1.231:6379"])])
+        return httpx.Response(200, json={"errors": [HOST_NET_ERROR], "data": data})
+
+    monkeypatch.setattr(
+        svc,
+        "_client",
+        lambda host, port, api_key, verify_tls, use_https: httpx.AsyncClient(
+            base_url=f"http://{host}:{port}", transport=httpx.MockTransport(handler)
+        ),
+    )
+    nodes, edges, _ = await svc.fetch_unraid_inventory("h", 80, "k")
+    by_label = {n["label"]: n for n in nodes}
+    assert set(by_label) == {"Pearl", "plex", "redis"}
+    assert by_label["plex"]["ip"] is None and by_label["plex"]["ports"] == []
+    assert by_label["redis"]["ports"] == ["10.1.1.231:6379"]
+    assert len(edges) == 2
