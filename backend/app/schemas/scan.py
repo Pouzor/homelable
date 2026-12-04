@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator
 
@@ -231,3 +231,26 @@ class ScanRunResponse(BaseModel):
     error: str | None
 
     model_config = {"from_attributes": True}
+
+
+# Why a bulk deep scan left a device out: gone, hidden, no valid IP to sweep,
+# or its address is already being scanned (by a running scan, or by a device
+# earlier in the same request).
+BulkRescanSkipReason = Literal["not_found", "hidden", "no_ip", "already_scanning"]
+
+
+class BulkRescanSkip(BaseModel):
+    """A device a bulk deep scan left out, and why."""
+
+    device_id: str
+    reason: BulkRescanSkipReason
+
+
+class BulkRescanResponse(BaseModel):
+    """The run a bulk deep scan started, the devices it queued and the rest."""
+
+    run: ScanRunResponse
+    # Each requested device lands in exactly one of the two: `queued` (device
+    # ids, in scan order) or `skipped`.
+    queued: list[str]
+    skipped: list[BulkRescanSkip]

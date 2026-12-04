@@ -1,11 +1,12 @@
 import ipaddress
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +25,9 @@ from app.db.models import (
 )
 from app.schemas.nodes import NodeCreate
 from app.schemas.scan import (
+    BulkRescanResponse,
+    BulkRescanSkip,
+    BulkRescanSkipReason,
     InventoryDeviceCreate,
     InventoryDeviceResponse,
     InventoryDeviceUpdate,
@@ -41,6 +45,7 @@ from app.services.scanner import (
     _valid_port_spec,
     request_cancel,
     run_device_scan,
+    run_devices_scan,
     run_scan,
 )
 from app.services.zigbee_service import (
@@ -182,6 +187,18 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+async def _fail_running_run(db: AsyncSession, run_id: str) -> None:
+    """Close a run its scan crashed out of, so it never stays ``running``."""
+    await db.rollback()
+    run = await db.get(ScanRun, run_id)
+    if run and run.status == "running":
+        # "error", the same word run_scan / run_device_scan write when
+        # they fail themselves — one condition, one name. Scan History
+        # filters and colours that one; "failed" showed up unlabelled.
+        run.status = "error"
+        await db.commit()
+
+
 async def _background_scan(
     run_id: str, ranges: list[str], deep_scan: DeepScanOptions | None = None
 ) -> None:
@@ -190,14 +207,7 @@ async def _background_scan(
             await run_scan(ranges, db, run_id, deep_scan=deep_scan or DeepScanOptions())
         except Exception:
             logger.exception("Scan run %s failed unexpectedly", run_id)
-            await db.rollback()
-            run = await db.get(ScanRun, run_id)
-            if run and run.status == "running":
-                # "error", the same word run_scan / run_device_scan write when
-                # they fail themselves — one condition, one name. Scan History
-                # filters and colours that one; "failed" showed up unlabelled.
-                run.status = "error"
-                await db.commit()
+            await _fail_running_run(db, run_id)
 
 
 async def _background_device_scan(
@@ -219,14 +229,29 @@ async def _background_device_scan(
             )
         except Exception:
             logger.exception("Device scan run %s failed unexpectedly", run_id)
-            await db.rollback()
-            run = await db.get(ScanRun, run_id)
-            if run and run.status == "running":
-                # "error", the same word run_scan / run_device_scan write when
-                # they fail themselves — one condition, one name. Scan History
-                # filters and colours that one; "failed" showed up unlabelled.
-                run.status = "error"
-                await db.commit()
+            await _fail_running_run(db, run_id)
+
+
+async def _background_devices_scan(
+    run_id: str,
+    device_ids: list[str],
+    deep_scan: DeepScanOptions | None = None,
+    full_ports: bool = True,
+    ports: str | None = None,
+) -> None:
+    async with AsyncSessionLocal() as db:
+        try:
+            await run_devices_scan(
+                device_ids,
+                db,
+                run_id,
+                deep_scan=deep_scan or DeepScanOptions(),
+                full_ports=full_ports,
+                ports=ports,
+            )
+        except Exception:
+            logger.exception("Bulk device scan run %s failed unexpectedly", run_id)
+            await _fail_running_run(db, run_id)
 
 
 def _resolve_deep_scan(payload: TriggerScanRequest | None) -> DeepScanOptions:
@@ -262,6 +287,28 @@ async def trigger_scan(
     await db.refresh(run)
     background_tasks.add_task(_background_scan, run.id, ranges, deep_scan)
     return run
+
+
+def _rescan_target(ip: str | None) -> str | None:
+    """The host a deep rescan of a row sweeps, as a ``/32``; None if it has none.
+
+    A row may retain multiple observed addresses. The deep-rescan operation
+    targets the first valid address, matching the scanner's single-host API.
+    """
+    for candidate in _ip_tokens(ip):
+        try:
+            return f"{ipaddress.ip_address(candidate)}/32"
+        except ValueError:
+            continue
+    return None
+
+
+async def _hosts_being_rescanned(db: AsyncSession) -> set[str]:
+    """Every host a running deep rescan covers, single-device or bulk."""
+    running = (await db.execute(
+        select(ScanRun).where(ScanRun.status == "running", ScanRun.kind == "device")
+    )).scalars().all()
+    return {target for r in running for target in (r.ranges or [])}
 
 
 class RescanDeviceRequest(BaseModel):
@@ -311,21 +358,10 @@ async def rescan_device(
     if device.status == "hidden":
         raise HTTPException(status_code=409, detail="Device is hidden")
 
-    device_ips = []
-    for candidate in _ip_tokens(device.ip):
-        try:
-            device_ips.append(str(ipaddress.ip_address(candidate)))
-        except ValueError:
-            continue
-    if not device_ips:
+    target = _rescan_target(device.ip)
+    if target is None:
         raise HTTPException(status_code=409, detail="Device has no valid IP address to scan")
-    # A row may retain multiple observed addresses. The deep-rescan operation
-    # targets the first valid address, matching the scanner's single-host API.
-    target = f"{device_ips[0]}/32"
-    running = (await db.execute(
-        select(ScanRun).where(ScanRun.status == "running", ScanRun.kind == "device")
-    )).scalars().all()
-    if any(target in (r.ranges or []) for r in running):
+    if target in await _hosts_being_rescanned(db):
         raise HTTPException(
             status_code=409, detail="A scan is already running for this device"
         )
@@ -344,6 +380,93 @@ async def rescan_device(
         _background_device_scan, run.id, device_id, deep_scan, p.full_ports, p.ports
     )
     return run
+
+
+class BulkRescanRequest(RescanDeviceRequest):
+    """Deep-rescan several devices; the port options apply to every one."""
+
+    device_ids: list[str] = Field(min_length=1)
+
+
+# How a 409 names each reason when nothing in the request could be scanned.
+_SKIP_WORDING: dict[BulkRescanSkipReason, str] = {
+    "not_found": "not in the inventory",
+    "hidden": "hidden",
+    "no_ip": "without an IP address",
+    "already_scanning": "already being scanned",
+}
+
+
+@router.post("/pending/bulk-rescan", response_model=BulkRescanResponse)
+async def bulk_rescan_devices(
+    payload: BulkRescanRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> BulkRescanResponse:
+    """Deep-rescan a picked list of devices under one run (issue #480).
+
+    The way to refresh the services of many known hosts without deep-scanning
+    the ranges they sit in, which takes far longer and loads the whole network.
+    The devices are swept one after another, as a single run Scan History
+    shows and one Stop ends.
+
+    A device that cannot be scanned is listed in ``skipped`` instead of failing
+    the request: unknown, hidden, without a valid IP, or already being scanned
+    (by a running scan, or as an address shared with a device queued before it
+    here). Only a request that leaves nothing to scan is refused, with a 409.
+    """
+    device_ids = list(dict.fromkeys(payload.device_ids))
+    rows = (await db.execute(
+        select(InventoryDevice).where(InventoryDevice.id.in_(device_ids))
+    )).scalars().all()
+    by_id = {d.id: d for d in rows}
+    busy = await _hosts_being_rescanned(db)
+
+    queued: list[str] = []
+    targets: list[str] = []
+    skipped: list[BulkRescanSkip] = []
+    for device_id in device_ids:
+        device = by_id.get(device_id)
+        target = _rescan_target(device.ip) if device else None
+        reason: BulkRescanSkipReason
+        if device is None:
+            reason = "not_found"
+        elif device.status == "hidden":
+            reason = "hidden"
+        elif target is None:
+            reason = "no_ip"
+        elif target in busy:
+            reason = "already_scanning"
+        else:
+            queued.append(device_id)
+            targets.append(target)
+            busy.add(target)
+            continue
+        skipped.append(BulkRescanSkip(device_id=device_id, reason=reason))
+
+    if not queued:
+        counts = Counter(s.reason for s in skipped)
+        why = ", ".join(f"{n} {_SKIP_WORDING[r]}" for r, n in counts.items())
+        raise HTTPException(
+            status_code=409, detail=f"None of the selected devices can be deep-scanned ({why})"
+        )
+
+    deep_scan = _resolve_deep_scan(
+        TriggerScanRequest(
+            http_probe_enabled=payload.http_probe_enabled, verify_tls=payload.verify_tls
+        )
+    )
+    run = ScanRun(status="running", kind="device", ranges=targets)
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+    background_tasks.add_task(
+        _background_devices_scan, run.id, queued, deep_scan, payload.full_ports, payload.ports
+    )
+    return BulkRescanResponse(
+        run=ScanRunResponse.model_validate(run), queued=queued, skipped=skipped
+    )
 
 
 @router.post("/{run_id}/stop", response_model=dict)

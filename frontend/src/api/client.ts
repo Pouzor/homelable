@@ -150,6 +150,17 @@ export interface ScanRunSummary {
   error: string | null
 }
 
+/** Why a bulk deep scan left a device out. */
+export type BulkRescanSkipReason = 'not_found' | 'hidden' | 'no_ip' | 'already_scanning'
+
+/** What `/scan/pending/bulk-rescan` started, and what it left out. */
+export interface BulkRescanResult {
+  run: ScanRunSummary
+  /** Device ids, in the order they are scanned. */
+  queued: string[]
+  skipped: { device_id: string; reason: BulkRescanSkipReason }[]
+}
+
 // A device the backend refused to place because an equivalent node already
 // exists on the target design (same ip/mac/ieee). `existing_node_id` points at
 // the node already there so the UI can link to it.
@@ -212,6 +223,13 @@ export const scanApi = {
    */
   rescanDevice: (id: string, opts?: { full_ports?: boolean; ports?: string; http_probe_enabled?: boolean; verify_tls?: boolean }) =>
     api.post<ScanRunSummary>(`/scan/pending/${id}/rescan`, opts ?? {}),
+  /**
+   * Deep-rescan several devices, one after another, under a single ScanRun
+   * (issue #480). Devices it cannot scan come back in `skipped`; 409 when that
+   * leaves nothing to scan.
+   */
+  bulkRescan: (ids: string[], opts?: { full_ports?: boolean; ports?: string; http_probe_enabled?: boolean; verify_tls?: boolean }) =>
+    api.post<BulkRescanResult>('/scan/pending/bulk-rescan', { ...opts, device_ids: ids }),
   hidden: () => api.get('/scan/hidden'),
   /**
    * Inventory rows for the guests a Proxmox host runs, resolved from the

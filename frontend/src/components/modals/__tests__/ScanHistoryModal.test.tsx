@@ -94,6 +94,17 @@ const UNIFI_RUN = {
   error: null,
 }
 
+const DEEP_SCAN_RUN = {
+  id: 'run-9',
+  status: 'done',
+  kind: 'device',
+  ranges: ['192.168.1.10/32', '192.168.1.11/32'],
+  devices_found: 0,
+  started_at: new Date().toISOString(),
+  finished_at: new Date().toISOString(),
+  error: null,
+}
+
 function renderModal() {
   return render(
     <TooltipProvider>
@@ -237,6 +248,21 @@ describe('ScanHistoryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'UniFi' }))
     expect(screen.getByText('12 found')).toBeDefined()
     expect(screen.queryByText('3 found')).toBeNull()
+  })
+
+  it('shows a deep scan of known devices under its own kind, not IP', async () => {
+    vi.mocked(scanApi.runs).mockResolvedValue({ data: [DONE_RUN, DEEP_SCAN_RUN] } as never)
+    renderModal()
+    await waitFor(() => expect(screen.getAllByText('done').length).toBe(2))
+    // Badge on the run plus the filter chip.
+    expect(screen.getAllByText('Deep scan').length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Deep scan' }))
+    expect(screen.getByText('192.168.1.10/32, 192.168.1.11/32')).toBeDefined()
+    expect(screen.queryByText('3 found')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'IP' }))
+    expect(screen.getByText('3 found')).toBeDefined()
+    expect(screen.queryByText('192.168.1.10/32, 192.168.1.11/32')).toBeNull()
   })
 
   it('keeps a unifi run out of the IP filter', async () => {

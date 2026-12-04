@@ -1520,6 +1520,224 @@ async def test_run_device_scan_keeps_what_it_found_when_the_budget_runs_out(mem_
     assert "1/8" in run.error
 
 
+@pytest.mark.asyncio
+async def test_run_device_scan_never_scans_a_hidden_device(mem_db):
+    """The merge never matches a hidden row, so a sweep would mint a new one."""
+    from app.services.scanner import run_device_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(id=run_id, status="running", kind="device", ranges=["192.168.1.9/32"]))
+        session.add(InventoryDevice(id="d1", ip="192.168.1.9", status="hidden", services=[]))
+        await session.commit()
+
+    single = MagicMock()
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", new=single), \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+            await run_device_scan("d1", session, run_id)
+
+    async with mem_db() as session:
+        rows = (await session.execute(sa_select(InventoryDevice))).scalars().all()
+        run = await session.get(ScanRun, run_id)
+
+    single.assert_not_called()
+    assert [r.id for r in rows] == ["d1"]
+    assert run is not None
+    assert run.status == "error"
+    assert run.error == "Device is hidden"
+
+
+# ---------------------------------------------------------------------------
+# run_devices_scan — deep rescan of a picked list of devices (issue #480)
+# ---------------------------------------------------------------------------
+
+def _ssh_on_every_host(scanned_ips: list[str]):
+    """An nmap stand-in that records each host it sweeps and finds port 22."""
+    def _scanned(host_dict, port_spec, bounded=False):
+        scanned_ips.append(host_dict["ip"])
+        host_dict["open_ports"] = [{"port": 22, "protocol": "tcp", "banner": "OpenSSH 9.2"}]
+        return host_dict
+    return _scanned
+
+
+@pytest.mark.asyncio
+async def test_run_devices_scan_sweeps_each_device_in_turn_under_one_run(mem_db):
+    from app.services.scanner import run_devices_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(
+            id=run_id, status="running", kind="device",
+            ranges=["192.168.1.10/32", "192.168.1.9/32"],
+        ))
+        session.add(InventoryDevice(id="d1", ip="192.168.1.9", status="approved", services=[]))
+        session.add(InventoryDevice(id="d2", ip="192.168.1.10", status="pending", services=[]))
+        await session.commit()
+
+    scanned_ips: list[str] = []
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", side_effect=_ssh_on_every_host(scanned_ips)), \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock) as broadcast:
+            await run_devices_scan(["d2", "d1"], session, run_id, ports="22")
+
+    async with mem_db() as session:
+        rows = (await session.execute(sa_select(InventoryDevice))).scalars().all()
+        run = await session.get(ScanRun, run_id)
+
+    # One host at a time, in the order asked.
+    assert scanned_ips == ["192.168.1.10", "192.168.1.9"]
+    # Each device's row refreshed; none duplicated, none re-statused.
+    assert {r.id: r.status for r in rows} == {"d1": "approved", "d2": "pending"}
+    for row in rows:
+        assert {s.get("port") for s in row.services} == {22}
+        assert row.last_scan is not None
+    # Every finished device tells the open inventory to refresh.
+    assert broadcast.await_count == 2
+    assert run is not None
+    assert run.status == "done"
+    assert run.error is None
+    assert run.devices_found == 0
+    assert run.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_run_devices_scan_skips_a_device_it_can_no_longer_scan(mem_db):
+    """A device that changed while it waited is noted, and never stops the rest."""
+    from app.services.scanner import run_devices_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(id=run_id, status="running", kind="device", ranges=["192.168.1.9/32"]))
+        session.add(InventoryDevice(id="cleared", hostname="printer", ip=None, status="pending", services=[]))
+        session.add(InventoryDevice(id="hidden", hostname="tv", ip="192.168.1.20", status="hidden", services=[]))
+        session.add(InventoryDevice(id="ok", hostname="nas", ip="192.168.1.9", status="pending", services=[]))
+        await session.commit()
+
+    scanned_ips: list[str] = []
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", side_effect=_ssh_on_every_host(scanned_ips)), \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+            await run_devices_scan(["cleared", "gone", "hidden", "ok"], session, run_id, ports="22")
+
+    async with mem_db() as session:
+        rows = (await session.execute(sa_select(InventoryDevice))).scalars().all()
+        run = await session.get(ScanRun, run_id)
+
+    assert scanned_ips == ["192.168.1.9"]
+    # The hidden device was not swept into a second, visible row.
+    assert sorted(r.id for r in rows) == ["cleared", "hidden", "ok"]
+    assert {s.get("port") for s in next(r for r in rows if r.id == "ok").services} == {22}
+    assert run is not None
+    # Something was scanned, so the run is done, with what it skipped.
+    assert run.status == "done"
+    assert run.error is not None
+    assert run.error.splitlines() == [
+        "printer: Device has no IP to scan",
+        "A device was removed from the inventory before its turn",
+        "tv: Device is hidden",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_run_devices_scan_is_an_error_when_no_device_could_be_scanned(mem_db):
+    from app.services.scanner import run_devices_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(id=run_id, status="running", kind="device", ranges=["192.168.1.9/32"]))
+        session.add(InventoryDevice(id="d1", hostname="printer", ip=None, status="pending", services=[]))
+        await session.commit()
+
+    single = MagicMock()
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", new=single), \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+            await run_devices_scan(["d1"], session, run_id)
+
+    async with mem_db() as session:
+        run = await session.get(ScanRun, run_id)
+
+    single.assert_not_called()
+    assert run is not None
+    assert run.status == "error"
+    assert run.error == "printer: Device has no IP to scan"
+
+
+@pytest.mark.asyncio
+async def test_run_devices_scan_stops_before_the_next_device(mem_db):
+    """Stop ends the run; the device already swept keeps what it found."""
+    from app.services.scanner import _cancelled_runs, request_cancel, run_devices_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(
+            id=run_id, status="running", kind="device",
+            ranges=["192.168.1.9/32", "192.168.1.10/32"],
+        ))
+        session.add(InventoryDevice(id="d1", ip="192.168.1.9", status="pending", services=[]))
+        session.add(InventoryDevice(id="d2", ip="192.168.1.10", status="pending", services=[]))
+        await session.commit()
+
+    async def _stop_after_first(**_kwargs):
+        request_cancel(run_id)
+
+    scanned_ips: list[str] = []
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", side_effect=_ssh_on_every_host(scanned_ips)), \
+             patch("app.api.routes.status.broadcast_scan_update", side_effect=_stop_after_first):
+            await run_devices_scan(["d1", "d2"], session, run_id, ports="22")
+
+    async with mem_db() as session:
+        first = await session.get(InventoryDevice, "d1")
+        second = await session.get(InventoryDevice, "d2")
+        run = await session.get(ScanRun, run_id)
+
+    assert scanned_ips == ["192.168.1.9"]
+    assert first is not None and {s.get("port") for s in first.services} == {22}
+    assert second is not None and second.services == []
+    assert run is not None
+    assert run.status == "cancelled"
+    assert run_id not in _cancelled_runs
+
+
+@pytest.mark.asyncio
+async def test_run_devices_scan_names_each_partial_sweep(mem_db):
+    """A spent budget is reported per device, so the advisory says which ones."""
+    from app.services.scanner import run_devices_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(ScanRun(
+            id=run_id, status="running", kind="device",
+            ranges=["192.168.1.9/32", "192.168.1.10/32"],
+        ))
+        session.add(InventoryDevice(id="d1", hostname="nas", ip="192.168.1.9", status="pending", services=[]))
+        session.add(InventoryDevice(id="d2", label="Router", ip="192.168.1.10", status="pending", services=[]))
+        await session.commit()
+
+    scanned_ips: list[str] = []
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan_single", side_effect=_ssh_on_every_host(scanned_ips)), \
+             patch("app.services.scanner.settings") as mock_settings, \
+             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+            mock_settings.scanner_deep_host_timeout = -1
+            await run_devices_scan(["d1", "d2"], session, run_id)
+
+    async with mem_db() as session:
+        run = await session.get(ScanRun, run_id)
+
+    # Each device gets its own budget: the first one running out costs only it.
+    assert scanned_ips == ["192.168.1.9", "192.168.1.10"]
+    assert run is not None
+    assert run.status == "done"
+    assert run.error is not None
+    lines = run.error.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith("nas: Scanned 1/8 port ranges")
+    assert lines[1].startswith("Router: Scanned 1/8 port ranges")
+
+
 # ---------------------------------------------------------------------------
 # Multi-IP devices — one row per device, not one per address (issue #373)
 # ---------------------------------------------------------------------------

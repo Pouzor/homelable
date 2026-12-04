@@ -174,6 +174,15 @@ SCANNER_HTTP_VERIFY_TLS=false     # verify TLS certs on the HTTP probe
 
 The listed ports are appended to nmap's `-p` spec. Invalid entries (out-of-range, malformed, or reversed ranges) are silently skipped.
 
+### Deep scan of known devices
+
+To refresh the services of devices already in the **Device Inventory** without rescanning whole ranges, deep-scan just those devices:
+
+- **One device**: open it in the inventory and click **Deep scan** in its *Services found* section.
+- **Several devices**: in the inventory's **Select mode**, select them (or **Select all visible**) and click **Deep scan (N)**.
+
+Both sweep every TCP port unless you type a narrower range (`1-1024`, `80,443,8000-9000`). A bulk scan goes one device at a time, as a single run that **Scan History** shows and **Stop** ends; the devices scanned before a stop keep what was found. Devices with no IP address, hidden ones and devices already being scanned are left out, and the start toast says how many. Each device gets its own time budget (`SCANNER_DEEP_HOST_TIMEOUT`, 45 minutes by default); a sweep that runs out of it keeps what it found and says so in Scan History.
+
 ### MAC addresses (Docker)
 
 The scan reports no MAC address when the backend runs on a Docker bridge

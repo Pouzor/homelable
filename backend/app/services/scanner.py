@@ -1004,6 +1004,125 @@ async def run_scan(
             _cancelled_runs.discard(run_id)
 
 
+async def _deep_scan_device(
+    device_id: str,
+    db: AsyncSession,
+    run_id: str,
+    deep_scan: DeepScanOptions,
+    full_ports: bool,
+    ports: str | None,
+) -> tuple[int, str | None]:
+    """Sweep one known device's ports and fold what it finds into its row.
+
+    The body of the deep rescan, shared by the single-device run and the bulk
+    one. Returns the number of inventory rows the sweep created (0 or 1) and,
+    when the time budget ran out before every port range, the advisory saying
+    so. Raises ``ValueError`` when the device cannot be scanned.
+
+    It never finishes the run: a bulk run outlives any one of its devices, so
+    marking the run done is the caller's job.
+    """
+    from app.api.routes.status import broadcast_scan_update
+
+    port_spec = (
+        ports if ports else _build_port_spec(deep_scan.http_ranges, full=full_ports)
+    )
+
+    device = await db.get(InventoryDevice, device_id)
+    if device is None or not device.ip:
+        raise ValueError("Device has no IP to scan")
+    # The routes refuse a hidden device upfront, but a device can be hidden
+    # while it waits its turn in a bulk run. The merge below never matches a
+    # hidden row, so scanning it anyway would mint a second, visible one.
+    if device.status == "hidden":
+        raise ValueError("Device is hidden")
+
+    device_ip = next(
+        (
+            normalized
+            for candidate in ip_tokens(device.ip)
+            if (normalized := _normalized_ip(candidate)) is not None
+        ),
+        None,
+    )
+    if device_ip is None:
+        raise ValueError("Device has no valid IP to scan")
+    host: dict[str, Any] = {
+        "ip": device_ip,
+        "mac": device.mac,
+        "hostname": device.hostname,
+        "os": device.os,
+        "open_ports": [],
+    }
+    # A rescan re-observes a device through the source it already has; it
+    # is not a network discovery. Hardcoding "arp" here would tell a
+    # Proxmox guest, a rack mount or a hand-added host that the network
+    # scanner found it, and it would then answer that source filter.
+    source = device.discovery_source or "arp"
+
+    # The full range goes out in slices so a stop request lands within one
+    # slice instead of at the end, and so a spent budget keeps the ports
+    # found so far. A curated port list is one call, as before.
+    if ports:
+        chunks = _port_chunks(ports)
+    elif full_ports:
+        chunks = _deep_port_chunks()
+    else:
+        chunks = [port_spec]
+    # Retry-free timing pays for itself over thousands of ports on a host
+    # that drops packets; over a handful it only costs accuracy.
+    total_ports = sum(end - start + 1 for start, end in _parse_port_spec(port_spec))
+    bounded = total_ports > _DEEP_CHUNK_SIZE
+    deadline = time.monotonic() + settings.scanner_deep_host_timeout
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    skipped = 0
+
+    for i, chunk in enumerate(chunks):
+        if _is_cancelled(run_id):
+            skipped = len(chunks) - i
+            break
+        if i and time.monotonic() > deadline:
+            skipped = len(chunks) - i
+            logger.warning(
+                "[Deep scan] %s — budget of %ds spent, %d port range(s) not scanned",
+                host["ip"], settings.scanner_deep_host_timeout, skipped,
+            )
+            break
+        # bounded: retry-free timing, for a host that drops packets.
+        scanned = await asyncio.to_thread(
+            _nmap_scan_single, dict(host), chunk, bounded
+        )
+        for port in scanned.get("open_ports") or []:
+            key = (port["protocol"], port["port"])
+            if key not in seen:
+                seen.add(key)
+                found.append(port)
+        host["mac"] = host["mac"] or scanned.get("mac")
+        host["os"] = scanned.get("os") or host["os"]
+
+    host["open_ports"] = found
+    # A partial sweep still says what it saw; the row unions it in.
+    partial = (
+        f"Scanned {len(chunks) - skipped}/{len(chunks)} port ranges "
+        f"({len(found)} open) — the rest was not reached"
+        if skipped
+        else None
+    )
+
+    devices_found = 0
+    if not _is_cancelled(run_id):
+        # The row is being rescanned on the user's request, so it is never
+        # "hidden" from itself — hidden devices were refused above.
+        outcome = await process_host(
+            db, host, hidden_ips=set(), deep_scan=deep_scan, discovery_source=source
+        )
+        if outcome == "created":
+            devices_found = 1
+        await broadcast_scan_update(run_id=run_id, devices_found=devices_found)
+    return devices_found, partial
+
+
 async def run_device_scan(
     device_id: str,
     db: AsyncSession,
@@ -1024,101 +1143,12 @@ async def run_device_scan(
     wins over ``full_ports`` — the dialog prefills the full range, so a caller
     that passes something else means it.
     """
-    from app.api.routes.status import broadcast_scan_update
-
     deep_scan = deep_scan or DeepScanOptions()
-    port_spec = (
-        ports if ports else _build_port_spec(deep_scan.http_ranges, full=full_ports)
-    )
 
     try:
-        device = await db.get(InventoryDevice, device_id)
-        if device is None or not device.ip:
-            raise ValueError("Device has no IP to scan")
-
-        device_ip = next(
-            (
-                normalized
-                for candidate in ip_tokens(device.ip)
-                if (normalized := _normalized_ip(candidate)) is not None
-            ),
-            None,
+        devices_found, partial = await _deep_scan_device(
+            device_id, db, run_id, deep_scan, full_ports, ports
         )
-        if device_ip is None:
-            raise ValueError("Device has no valid IP to scan")
-        host: dict[str, Any] = {
-            "ip": device_ip,
-            "mac": device.mac,
-            "hostname": device.hostname,
-            "os": device.os,
-            "open_ports": [],
-        }
-        # A rescan re-observes a device through the source it already has; it
-        # is not a network discovery. Hardcoding "arp" here would tell a
-        # Proxmox guest, a rack mount or a hand-added host that the network
-        # scanner found it, and it would then answer that source filter.
-        source = device.discovery_source or "arp"
-
-        # The full range goes out in slices so a stop request lands within one
-        # slice instead of at the end, and so a spent budget keeps the ports
-        # found so far. A curated port list is one call, as before.
-        if ports:
-            chunks = _port_chunks(ports)
-        elif full_ports:
-            chunks = _deep_port_chunks()
-        else:
-            chunks = [port_spec]
-        # Retry-free timing pays for itself over thousands of ports on a host
-        # that drops packets; over a handful it only costs accuracy.
-        total_ports = sum(end - start + 1 for start, end in _parse_port_spec(port_spec))
-        bounded = total_ports > _DEEP_CHUNK_SIZE
-        deadline = time.monotonic() + settings.scanner_deep_host_timeout
-        found: list[dict[str, Any]] = []
-        seen: set[tuple[str, int]] = set()
-        skipped = 0
-
-        for i, chunk in enumerate(chunks):
-            if _is_cancelled(run_id):
-                skipped = len(chunks) - i
-                break
-            if i and time.monotonic() > deadline:
-                skipped = len(chunks) - i
-                logger.warning(
-                    "[Deep scan] %s — budget of %ds spent, %d port range(s) not scanned",
-                    host["ip"], settings.scanner_deep_host_timeout, skipped,
-                )
-                break
-            # bounded: retry-free timing, for a host that drops packets.
-            scanned = await asyncio.to_thread(
-                _nmap_scan_single, dict(host), chunk, bounded
-            )
-            for port in scanned.get("open_ports") or []:
-                key = (port["protocol"], port["port"])
-                if key not in seen:
-                    seen.add(key)
-                    found.append(port)
-            host["mac"] = host["mac"] or scanned.get("mac")
-            host["os"] = scanned.get("os") or host["os"]
-
-        host["open_ports"] = found
-        # A partial sweep still says what it saw; the row unions it in.
-        partial = (
-            f"Scanned {len(chunks) - skipped}/{len(chunks)} port ranges "
-            f"({len(found)} open) — the rest was not reached"
-            if skipped
-            else None
-        )
-
-        devices_found = 0
-        if not _is_cancelled(run_id):
-            # The row is being rescanned on the user's request, so it is never
-            # "hidden" from itself — the route rejects hidden devices upfront.
-            outcome = await process_host(
-                db, host, hidden_ips=set(), deep_scan=deep_scan, discovery_source=source
-            )
-            if outcome == "created":
-                devices_found = 1
-            await broadcast_scan_update(run_id=run_id, devices_found=devices_found)
 
         run = await db.get(ScanRun, run_id)
         if run:
@@ -1134,6 +1164,86 @@ async def run_device_scan(
 
     except Exception as exc:
         logger.error("Device scan failed: %s", exc)
+        await db.rollback()
+        run = await db.get(ScanRun, run_id)
+        if run:
+            run.status = "error"
+            run.error = str(exc)
+            run.finished_at = datetime.now(timezone.utc)
+            await db.commit()
+    finally:
+        with _cancelled_lock:
+            _cancelled_runs.discard(run_id)
+
+
+async def run_devices_scan(
+    device_ids: list[str],
+    db: AsyncSession,
+    run_id: str,
+    deep_scan: DeepScanOptions | None = None,
+    full_ports: bool = True,
+    ports: str | None = None,
+) -> None:
+    """Deep-rescan several known devices under one run (issue #480).
+
+    The devices go one at a time, in the order given. A deep sweep is
+    thousands of probes per host, and the reason to pick devices instead of
+    deep-scanning a whole range is to keep that load off the network.
+
+    A device that can no longer be scanned when its turn comes (its IP was
+    cleared, it was hidden, or a merge folded it away) is noted and skipped;
+    it never costs the devices after it. Those notes, and any partial sweep,
+    end up as the done run's advisory. Only when no device could be scanned
+    at all is the run an error. Stop ends the run within the current port
+    slice, and what the devices before it found is kept.
+    """
+    deep_scan = deep_scan or DeepScanOptions()
+    devices_found = 0
+    scanned = 0
+    notes: list[str] = []
+
+    try:
+        for device_id in device_ids:
+            if _is_cancelled(run_id):
+                break
+            # Fresh from the database, not from this session's identity map:
+            # the device may have been edited, hidden or merged away while the
+            # devices before it were being scanned.
+            device = await db.get(InventoryDevice, device_id, populate_existing=True)
+            if device is None:
+                notes.append("A device was removed from the inventory before its turn")
+                continue
+            # Read before the scan: a failed one rolls back, which expires it.
+            name = device.label or device.friendly_name or device.hostname or device.ip or "device"
+            try:
+                found, partial = await _deep_scan_device(
+                    device_id, db, run_id, deep_scan, full_ports, ports
+                )
+            except Exception as exc:
+                logger.warning("[Deep scan] %s not scanned: %s", name, exc)
+                await db.rollback()
+                notes.append(f"{name}: {exc}")
+                continue
+            scanned += 1
+            devices_found += found
+            if partial:
+                notes.append(f"{name}: {partial}")
+
+        run = await db.get(ScanRun, run_id)
+        if run:
+            if _is_cancelled(run_id):
+                run.status = "cancelled"
+            else:
+                # An error only when nothing could be scanned at all; one
+                # device skipped among several is an advisory on a done run.
+                run.status = "error" if notes and not scanned else "done"
+                run.error = "\n".join(notes) or None
+            run.devices_found = devices_found
+            run.finished_at = datetime.now(timezone.utc)
+            await db.commit()
+
+    except Exception as exc:
+        logger.error("Bulk device scan failed: %s", exc)
         await db.rollback()
         run = await db.get(ScanRun, run_id)
         if run:

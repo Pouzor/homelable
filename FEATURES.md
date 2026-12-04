@@ -184,6 +184,7 @@ Nodes: `proxmox` (host) / `vm` / `lxc`, linked host→guest by a `virtual` edge.
 **Use:**
 - Sidebar → **Device Inventory**. Each entry shows IP, MAC, hostname, and any OS and services detected.
 - Per device: **Approve** to drop a typed node on the canvas, **Hide** to stash it (you can get it back), or **Ignore** to dismiss it.
+- **Deep scan** sweeps known devices for services on ports the network scan does not probe — every TCP port by default, or a range you type. **Deep scan** in a device's detail scans that one. In **Select mode** (`s`) it scans every selected device, one after another, as a single run you can follow and stop in **Scan History**. Found services are added to each device; nothing already recorded is removed.
 - **Hidden Devices** is the sidebar entry where you review and restore anything you've hidden.
 
 ---

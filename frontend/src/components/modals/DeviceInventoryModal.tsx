@@ -4,7 +4,7 @@ import {
   Search, RefreshCw, X, CheckCircle2, EyeOff, Trash2, Loader2, ServerCog, LayoutGrid, Table2,
 } from 'lucide-react'
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { scanApi, type DuplicateNodeConflict } from '@/api/client'
+import { scanApi, type BulkRescanSkipReason, type DuplicateNodeConflict, type ScanRunSummary } from '@/api/client'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useDesignStore } from '@/stores/designStore'
 import { useThemeStore } from '@/stores/themeStore'
@@ -27,6 +27,9 @@ import { isRackable } from '@/utils/rackable'
 import { isTypingTarget } from '@/utils/keyboard'
 import { ProxmoxApproveModal, type ProxmoxApproveChoice, type GuestHostSource } from '@/components/modals/ProxmoxApproveModal'
 import { MergeDevicesModal } from '@/components/modals/MergeDevicesModal'
+import { DeepScanModal } from '@/components/modals/DeepScanModal'
+import { countPorts } from '@/utils/portSpec'
+import { deviceFactsToNodeData } from '@/utils/deviceFacts'
 import { layoutProxmoxContainers, measureProxmoxContainers } from '@/utils/proxmoxContainerLayout'
 
 interface DeviceInventoryModalProps {
@@ -99,6 +102,20 @@ function readView(): InventoryView {
   } catch {
     return 'grid'
   }
+}
+
+const SKIP_WORDING: Record<BulkRescanSkipReason, string> = {
+  not_found: 'not in the inventory',
+  hidden: 'hidden',
+  no_ip: 'without an IP address',
+  already_scanning: 'already being scanned',
+}
+
+/** What a bulk deep scan left out, counted by reason: "2 without an IP address". */
+function describeSkipped(reasons: BulkRescanSkipReason[]): string {
+  const counts = new Map<BulkRescanSkipReason, number>()
+  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  return [...counts].map(([reason, n]) => `${n} ${SKIP_WORDING[reason]}`).join(', ')
 }
 
 /** The import whose host -> guest links this device heads, if any. */
@@ -199,6 +216,11 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
   // Set when the user asks to merge the selected rows — they pick the survivor.
   const [mergePrompt, setMergePrompt] = useState<InventoryEntry[] | null>(null)
   const [merging, setMerging] = useState(false)
+  // The port-range dialog of a bulk deep scan, then the run it started and the
+  // devices that run sweeps, until it ends.
+  const [deepScanOpen, setDeepScanOpen] = useState(false)
+  const [bulkScan, setBulkScan] = useState<{ runId: string; deviceIds: string[] } | null>(null)
+  const [bulkScanStarting, setBulkScanStarting] = useState(false)
 
   const load = useCallback(async () => {
     // Tour/demo mode: show injected devices, never touch the backend.
@@ -646,11 +668,80 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
     }
   }
 
+  const handleBulkDeepScan = async (ports: string) => {
+    const ids = [...selectedIds]
+    if (ids.length === 0 || bulkScan || bulkScanStarting) return
+    setBulkScanStarting(true)
+    try {
+      // Every selected id goes up: the backend says which ones it can scan,
+      // so the reasons a device is left out are worded in one place.
+      const { data } = await scanApi.bulkRescan(ids, { ports })
+      setBulkScan({ runId: data.run.id, deviceIds: data.queued })
+      setSelectedIds(new Set())
+      const n = data.queued.length
+      toast.info(
+        `Deep scan started — ${n} device${n !== 1 ? 's' : ''}, ${countPorts(ports).toLocaleString('en-US')} ports each`,
+        { description: 'Devices are scanned one at a time — follow the run in Scan History.' },
+      )
+      if (data.skipped.length > 0) {
+        toast.warning(
+          `${data.skipped.length} skipped — ${describeSkipped(data.skipped.map((s) => s.reason))}`,
+        )
+      }
+    } catch (err) {
+      const detail = (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
+      toast.error(detail ?? 'Could not start the deep scan')
+    } finally {
+      setBulkScanStarting(false)
+    }
+  }
+
+  const handleStopBulkScan = async () => {
+    if (!bulkScan) return
+    try {
+      await scanApi.stop(bulkScan.runId)
+    } catch {
+      toast.error('Could not stop the scan')
+    }
+  }
+
+  // Wait on a running bulk deep scan; it takes minutes per device, so the run
+  // is polled. Keyed on the run alone, not on `open`: the dialog stays mounted
+  // while closed, so the result still reaches the canvas and a toast.
+  useEffect(() => {
+    if (!bulkScan) return
+    let stopped = false
+    let settled = false
+    const timer = window.setInterval(async () => {
+      if (settled) return
+      try {
+        const { data: run } = await scanApi.run(bulkScan.runId)
+        if (stopped || settled || run.status === 'running') return
+        settled = true
+        window.clearInterval(timer)
+        try {
+          await reportBulkScan(run, bulkScan.deviceIds)
+        } finally {
+          if (!stopped) setBulkScan(null)
+        }
+      } catch {
+        // Transient failure: keep polling, the run is still on the server.
+      }
+    }, 3000)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [bulkScan])
+
   // Keyboard shortcuts: 's' select-mode, 'a' select-all-visible, Esc clears selection or closes, '/' focuses search
   const searchRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (!open) return
     const handler = (e: KeyboardEvent) => {
+      // The deep-scan dialog owns the keyboard while it is up: Enter on its
+      // Start button must not also approve the selection, nor Escape clear it.
+      if (deepScanOpen) return
       const inField = isTypingTarget(e)
       if (e.key === 'Escape') {
         if (selectMode && selectedIds.size > 0) { e.preventDefault(); setSelectedIds(new Set()) }
@@ -676,7 +767,7 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
     // statusFilter is included so Enter dispatches the correct bulk action
     // (approve vs restore) even if the device list doesn't change on switch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, selectMode, selectedIds, filtered, statusFilter, onPick])
+  }, [open, selectMode, selectedIds, filtered, statusFilter, onPick, deepScanOpen])
 
   return (
     <>
@@ -949,6 +1040,26 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
               </button>
               {statusFilter === 'pending' && (
                 <>
+                  {bulkScan ? (
+                    <button
+                      onClick={handleStopBulkScan}
+                      data-testid="bulk-rescan-stop"
+                      title="Stop the deep scan; devices already scanned keep what it found"
+                      className="text-xs px-3 py-1.5 rounded bg-destructive/20 text-destructive hover:bg-destructive/30 font-medium transition-colors"
+                    >
+                      Stop deep scan
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setDeepScanOpen(true)}
+                      disabled={selectedIds.size === 0 || bulkScanStarting}
+                      data-testid="bulk-rescan"
+                      title="Sweep the selected devices' ports for services, one device at a time"
+                      className="text-xs px-3 py-1.5 rounded bg-primary/20 text-primary hover:bg-primary/30 disabled:opacity-40 font-medium transition-colors"
+                    >
+                      Deep scan ({selectedIds.size})
+                    </button>
+                  )}
                   <button
                     onClick={handleBulkApprove}
                     disabled={selectedIds.size === 0}
@@ -1068,6 +1179,18 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
         }
       />
 
+      {/* Mounted only while open, so a narrow range typed for one scan never
+          becomes the next one's default. */}
+      {deepScanOpen && (
+        <DeepScanModal
+          open
+          target={`${selectedIds.size} device${selectedIds.size !== 1 ? 's' : ''}`}
+          deviceCount={selectedIds.size}
+          onClose={() => setDeepScanOpen(false)}
+          onStart={handleBulkDeepScan}
+        />
+      )}
+
       <MergeDevicesModal
         open={mergePrompt !== null}
         devices={mergePrompt ?? []}
@@ -1086,6 +1209,39 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
       />
     </>
   )
+}
+
+/**
+ * Close out a bulk deep scan once its run has ended: bring the scanned rows'
+ * facts onto every canvas node drawing them, then say how it went.
+ */
+async function reportBulkScan(run: ScanRunSummary, deviceIds: string[]) {
+  if (run.status === 'error' || run.status === 'failed') {
+    toast.error(`Deep scan failed: ${run.error ?? 'unknown error'}`)
+    return
+  }
+  // Done or stopped: either way the devices swept so far have fresh services.
+  try {
+    const { data: rows } = await scanApi.pending()
+    const scanned = new Set(deviceIds)
+    for (const row of rows as InventoryEntry[]) {
+      if (scanned.has(row.id)) useCanvasStore.getState().applyDeviceFacts(row.id, deviceFactsToNodeData(row))
+    }
+  } catch {
+    // The canvas catches up on its next load; the run itself is over.
+  }
+  useCanvasStore.getState().notifyScanDeviceFound()
+  const n = deviceIds.length
+  const summary = `${n} device${n !== 1 ? 's' : ''}`
+  if (run.status === 'cancelled') {
+    toast.info('Deep scan stopped', { description: 'Devices already scanned keep what it found.' })
+  } else if (run.error) {
+    // A done run carrying an advisory: a device it skipped, or a sweep that
+    // ran out of budget. Saying "done" flat would read as complete.
+    toast.warning(`Deep scan partial — ${summary}`, { description: run.error })
+  } else {
+    toast.success(`Deep scan done — ${summary}`)
+  }
 }
 
 interface DeviceCardProps {
