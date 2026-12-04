@@ -476,6 +476,43 @@ describe('NodeModal', () => {
     expect(screen.queryByText('Parent Container')).toBeNull()
   })
 
+  // A zone parents the nodes dropped into it (#629): an edit must not drop it.
+  it('keeps a zone parent_id on submit for a plain node', () => {
+    const { onSubmit } = renderModal({
+      initial: { ...BASE, type: 'server', parent_id: 'z1' },
+      parentCandidates: [{ id: 'z1', label: 'Rack room', type: 'groupRect' }],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect((onSubmit.mock.calls[0][0] as Partial<NodeData>).parent_id).toBe('z1')
+  })
+
+  it('keeps a zone parent_id when the type changes', () => {
+    const { onSubmit } = renderModal({
+      initial: { ...BASE, type: 'server', parent_id: 'z1' },
+      parentCandidates: [{ id: 'z1', label: 'Rack room', type: 'groupRect' }],
+    })
+    fireEvent.change(selects()[0], { target: { value: 'lxc' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    expect((onSubmit.mock.calls[0][0] as Partial<NodeData>).parent_id).toBe('z1')
+  })
+
+  it('offers a zone as a parent option for a plain node', () => {
+    renderModal({
+      initial: { ...BASE, type: 'server' },
+      parentCandidates: [{ id: 'z1', label: 'Rack room', type: 'groupRect' }],
+    })
+    const option = screen.getByRole('option', { name: 'Rack room' }) as HTMLOptionElement
+    expect(option.value).toBe('z1')
+  })
+
+  it('does not offer a zone as a parent for a group', () => {
+    renderModal({
+      initial: { ...BASE, type: 'group' },
+      parentCandidates: [{ id: 'z1', label: 'Rack room', type: 'groupRect' }],
+    })
+    expect(screen.queryByText('Parent Container')).toBeNull()
+  })
+
   // ── Appearance ────────────────────────────────────────────────────────
 
   it('renders 3 color swatch labels (border, background, icon)', () => {
