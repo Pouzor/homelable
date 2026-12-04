@@ -24,11 +24,13 @@ const PRESETS: Array<{ label: string; spec: string }> = [
 interface DeepScanModalProps {
   open: boolean
   target?: string | null
+  /** How many devices the scan sweeps, for the inventory's bulk deep scan. */
+  deviceCount?: number
   onClose: () => void
   onStart: (ports: string) => void
 }
 
-export function DeepScanModal({ open, target, onClose, onStart }: DeepScanModalProps) {
+export function DeepScanModal({ open, target, deviceCount = 1, onClose, onStart }: DeepScanModalProps) {
   // Prefilled with the full range. The caller mounts this only while it is
   // open, so a previous narrow spec never becomes the next scan's default.
   const [spec, setSpec] = useState(FULL_PORT_RANGE)
@@ -98,10 +100,17 @@ export function DeepScanModal({ open, target, onClose, onStart }: DeepScanModalP
             ))}
           </div>
 
-          <p className="text-[10px] text-muted-foreground">
-            Scanning runs in the background — the whole range takes several minutes. Found services are
-            merged into the device; nothing already recorded is removed.
-          </p>
+          {deviceCount > 1 ? (
+            <p className="text-[10px] text-muted-foreground">
+              Devices are scanned one at a time in the background — the whole range takes several minutes
+              each. Found services are merged into each device; nothing already recorded is removed.
+            </p>
+          ) : (
+            <p className="text-[10px] text-muted-foreground">
+              Scanning runs in the background — the whole range takes several minutes. Found services are
+              merged into the device; nothing already recorded is removed.
+            </p>
+          )}
 
           <div className="flex justify-end gap-2 pt-1">
             <Button
