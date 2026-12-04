@@ -354,39 +354,54 @@ export function InventoryDeviceModal({ device, onClose, onApprove, onHide, onIgn
   // scan keeps going and still shows under Scan History.
   useEffect(() => {
     if (!rescanRunId || !deviceId) return
+    // `stopped`: the modal moved to another device or closed, so a result that
+    // lands now belongs to nobody. `settled`: the run has ended and is being
+    // reported, so no later tick may report it again.
     let stopped = false
+    let settled = false
     const timer = window.setInterval(async () => {
       try {
         const { data: run } = await scanApi.run(rescanRunId)
-        if (stopped || run.status === 'running') return
-        setRescanRunId(null)
-        if (run.status === 'error' || run.status === 'failed') {
-          toast.error(`Scan failed: ${run.error ?? 'unknown error'}`)
-          return
-        }
-        if (run.status === 'cancelled') {
-          toast.info('Scan stopped')
-          return
-        }
-        const { data: rows } = await scanApi.pending()
-        const fresh = (rows as InventoryEntry[]).find((d) => d.id === deviceId)
-        if (!fresh || stopped) return
-        // Never clobber an edit in progress — the user's unsaved services win.
-        if (!editingRef.current) setServices(fresh.services ?? [])
-        useCanvasStore.getState().applyDeviceFacts(fresh.id, deviceFactsToNodeData(fresh))
-        useCanvasStore.getState().notifyScanDeviceFound()
-        onSavedRef.current?.(fresh)
-        const n = fresh.services?.length ?? 0
-        const summary = `${n} service${n !== 1 ? 's' : ''}`
-        // A done run can still carry an advisory: the sweep ran out of budget
-        // before every port range. Saying "done" flat would read as complete.
-        if (run.error) {
-          toast.warning(`Scan partial — ${summary}. ${run.error}`)
-        } else {
-          toast.success(`Scan done — ${summary}`)
+        if (stopped || settled || run.status === 'running') return
+        settled = true
+        window.clearInterval(timer)
+        // The run id is cleared last, once the result is in (#664). Clearing
+        // it first re-rendered and ran this effect's cleanup, which set
+        // `stopped` while the fresh row was still in flight, so the result
+        // was dropped: no services, no canvas update, no toast.
+        try {
+          if (run.status === 'error' || run.status === 'failed') {
+            toast.error(`Scan failed: ${run.error ?? 'unknown error'}`)
+            return
+          }
+          if (run.status === 'cancelled') {
+            toast.info('Scan stopped')
+            return
+          }
+          const { data: rows } = await scanApi.pending()
+          const fresh = (rows as InventoryEntry[]).find((d) => d.id === deviceId)
+          if (!fresh || stopped) return
+          // Never clobber an edit in progress — the user's unsaved services win.
+          if (!editingRef.current) setServices(fresh.services ?? [])
+          useCanvasStore.getState().applyDeviceFacts(fresh.id, deviceFactsToNodeData(fresh))
+          useCanvasStore.getState().notifyScanDeviceFound()
+          onSavedRef.current?.(fresh)
+          const n = fresh.services?.length ?? 0
+          const summary = `${n} service${n !== 1 ? 's' : ''}`
+          // A done run can still carry an advisory: the sweep ran out of budget
+          // before every port range. Saying "done" flat would read as complete.
+          if (run.error) {
+            toast.warning(`Scan partial — ${summary}. ${run.error}`)
+          } else {
+            toast.success(`Scan done — ${summary}`)
+          }
+        } finally {
+          if (!stopped) setRescanRunId(null)
         }
       } catch {
-        // Transient failure: keep polling, the run is still on the server.
+        // A failed status check is transient: the next tick asks again, the run
+        // is still on the server. A failed fetch of the result, once the run
+        // has ended, leaves the row as it was; Scan History still has the run.
       }
     }, 3000)
     return () => {
