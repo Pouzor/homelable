@@ -39,6 +39,7 @@ class _Credentials(NamedTuple):
     omada_id: str
     client_id: str
     client_secret: str
+    verify_tls: bool
 
 
 def _configured_modes() -> OmadaImportModes:
@@ -60,16 +61,19 @@ def _resolve_credentials(payload: OmadaConnectionRequest) -> _Credentials:
 
     The env secret is only ever sent to OMADA_URL: a request naming any other
     address must bring its own, or the secret could be posted to a host of the
-    caller's choosing.
+    caller's choosing. For the same reason a request using the env secret can
+    turn TLS verification on, never off when OMADA_VERIFY_TLS asks for it.
     """
     for_env_controller = bool(settings.omada_effective_url) and payload.url == settings.omada_effective_url
     omada_id = payload.omada_id or (settings.omada_id if for_env_controller else "")
+    verify_tls = payload.verify_tls
     if payload.client_secret:
         client_id = payload.client_id or (settings.omada_client_id if for_env_controller else "")
         client_secret = payload.client_secret
     elif for_env_controller:
         client_id = payload.client_id or settings.omada_client_id
         client_secret = settings.omada_client_secret
+        verify_tls = verify_tls or settings.omada_verify_tls
     else:
         raise HTTPException(
             status_code=400,
@@ -80,7 +84,7 @@ def _resolve_credentials(payload: OmadaConnectionRequest) -> _Credentials:
             status_code=400,
             detail="No Omada client ID/secret provided and none configured on the server.",
         )
-    return _Credentials(omada_id or "", client_id, client_secret)
+    return _Credentials(omada_id or "", client_id, client_secret, verify_tls)
 
 
 @router.post("/test-connection", response_model=OmadaTestConnectionResponse)
@@ -95,7 +99,7 @@ async def test_connection_endpoint(
         client_id=creds.client_id,
         client_secret=creds.client_secret,
         site=payload.site,
-        verify_tls=payload.verify_tls,
+        verify_tls=creds.verify_tls,
         clients=payload.modes.clients,
     )
     return OmadaTestConnectionResponse(connected=connected, message=message, counts=counts)
@@ -147,7 +151,7 @@ async def import_omada_pending(
             client_id=creds.client_id,
             client_secret=creds.client_secret,
             site=payload.site,
-            verify_tls=payload.verify_tls,
+            verify_tls=creds.verify_tls,
             infrastructure=payload.modes.infrastructure,
             clients=payload.modes.clients,
         )

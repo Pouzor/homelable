@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { omadaApi, type OmadaImportModes } from '@/api/client'
 import { toast } from 'sonner'
+import { isCloudControllerUrl } from '@/utils/omada'
 
 const ACCENT = '#21b6c4'
 
@@ -60,6 +61,8 @@ export function OmadaImportModal({ open, onClose, onInventoryImported }: OmadaIm
   const [importing, setImporting] = useState(false)
 
   const anyMode = modes.infrastructure || modes.clients
+  const cloud = isCloudControllerUrl(form.url)
+  const verifyTls = form.verify_tls || cloud
 
   const updateField = (field: Exclude<keyof ConnectionForm, 'verify_tls'>, value: string) =>
     setForm((f) => ({ ...f, [field]: value }))
@@ -75,7 +78,7 @@ export function OmadaImportModal({ open, onClose, onInventoryImported }: OmadaIm
     client_id: form.client_id.trim() || undefined,
     client_secret: form.client_secret || undefined,
     site: form.site.trim(),
-    verify_tls: form.verify_tls,
+    verify_tls: verifyTls,
     modes,
   })
 
@@ -192,16 +195,19 @@ export function OmadaImportModal({ open, onClose, onInventoryImported }: OmadaIm
                 controller. The Omada ID is shown there too; a cloud-based controller needs it.
               </p>
               <div className="col-span-2 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                <label className={`flex items-center gap-1.5 text-xs text-muted-foreground ${cloud ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                   <input
                     type="checkbox"
-                    checked={form.verify_tls}
+                    checked={verifyTls}
+                    disabled={cloud}
                     onChange={(e) => setForm((f) => ({ ...f, verify_tls: e.target.checked }))}
-                    className="w-3 h-3 cursor-pointer"
+                    className={`w-3 h-3 ${cloud ? 'cursor-not-allowed' : 'cursor-pointer'}`}
                     style={{ accentColor: ACCENT }}
                   />
                   Verify TLS certificate
-                  <span className="text-muted-foreground/50">(off for a self-signed controller)</span>
+                  <span className="text-muted-foreground/50">
+                    {cloud ? '(always on for a cloud-based controller)' : '(off for a self-signed controller)'}
+                  </span>
                 </label>
               </div>
             </div>

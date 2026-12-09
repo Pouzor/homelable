@@ -78,6 +78,27 @@ describe('OmadaImportModal', () => {
     })
   })
 
+  it('locks TLS verification on for a cloud-based controller and sends it', async () => {
+    render(<OmadaImportModal {...defaultProps} />)
+    const verify = screen.getByRole('checkbox', { name: /verify tls certificate/i })
+    expect(verify).not.toBeChecked()
+    expect(verify).toBeEnabled()
+
+    typeUrl('https://euw1-omada-northbound.tplinkcloud.com')
+    expect(verify).toBeChecked()
+    expect(verify).toBeDisabled()
+    expect(screen.getByText(/always on for a cloud-based controller/i)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /import to inventory/i }))
+    await waitFor(() => expect(omadaApi.importToPending).toHaveBeenCalled())
+    expect(vi.mocked(omadaApi.importToPending).mock.calls[0][0].verify_tls).toBe(true)
+
+    // Back to a local controller: the user's own choice (off) applies again.
+    typeUrl('https://192.168.0.2:8043')
+    expect(verify).not.toBeChecked()
+    expect(verify).toBeEnabled()
+  })
+
   it('blocks the import when every source is unticked', () => {
     render(<OmadaImportModal {...defaultProps} />)
     typeUrl()

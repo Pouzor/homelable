@@ -53,8 +53,11 @@ from the right panel.
      Integration.
 
    A local controller ships a self-signed certificate, so **Verify TLS
-   certificate** is off by default. Tick it for a trusted certificate, such as
-   a cloud-based controller's.
+   certificate** is off by default. Tick it for a trusted certificate. A
+   cloud-based controller (`*.tplinkcloud.com`) is always verified, whatever the
+   box or `OMADA_VERIFY_TLS` says: the client secret crosses the internet there.
+   An import that uses the server's secret can turn the check on, but never off
+   when `OMADA_VERIFY_TLS=true`.
 
 ---
 

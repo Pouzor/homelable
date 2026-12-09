@@ -477,6 +477,40 @@ async def test_connection_test_counts_each_source_asked_for() -> None:
     assert message == "Connected — 4 device(s) found in 2 site(s)"
 
 
+# ── TLS ─────────────────────────────────────────────────────────────────────
+
+class _VerifyRecorder(_TransportClient):
+    """Like _TransportClient, but remembers the ``verify`` each client got."""
+
+    def __init__(self, handler):
+        super().__init__(handler)
+        self.verify: list[Any] = []
+
+    def __call__(self, **kwargs):
+        self.verify.append(kwargs.get("verify"))
+        return super().__call__(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("url", "asked", "expected"),
+    [
+        ("https://omada.lan:8043", False, False),
+        ("https://omada.lan:8043", True, True),
+        ("https://euw1-omada-northbound.tplinkcloud.com", False, True),
+        ("https://aps1-omada-controller.TPLINKCLOUD.com", False, True),
+        ("https://tplinkcloud.com.attacker.example", False, False),
+        ("https://nottplinkcloud.com", False, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_cloud_controller_is_always_verified(url: str, asked: bool, expected: bool) -> None:
+    recorder = _VerifyRecorder(_Controller())
+    with patch("app.services.omada_service.httpx.AsyncClient", recorder):
+        await check_connection(url, _CID, "client", "secret", verify_tls=asked)
+        await _fetch(url=url, omada_id=_CID, verify_tls=asked)
+    assert recorder.verify == [expected, expected]
+
+
 # ── URL ─────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("raw", ["", "   ", "ftp://omada.lan", "https://", "https://omada.lan/?x=1"])

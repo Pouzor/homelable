@@ -106,6 +106,27 @@ def _is_adopted(d: dict[str, Any]) -> bool:
     return d.get("status") != _STATUS_PENDING
 
 
+# TP-Link's cloud-based controllers are served from this domain, always with a
+# publicly trusted certificate.
+_CLOUD_DOMAIN = "tplinkcloud.com"
+
+
+def is_cloud_controller(url: str) -> bool:
+    """True for a URL on TP-Link's cloud (``*.tplinkcloud.com``)."""
+    host = (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower()
+    return host == _CLOUD_DOMAIN or host.endswith(f".{_CLOUD_DOMAIN}")
+
+
+def effective_verify_tls(url: str, verify_tls: bool) -> bool:
+    """``verify_tls``, forced on for a cloud controller.
+
+    Only a local controller has a self-signed certificate; turning the check
+    off for the cloud would send the client secret over the internet to
+    whoever answers.
+    """
+    return verify_tls or is_cloud_controller(url)
+
+
 def omada_target(url: str) -> str:
     """The host[:port] of a controller URL, as Scan History lists a run."""
     return urlsplit(url).netloc or url
@@ -339,7 +360,7 @@ async def test_omada_connection(
     """
     counts: dict[str, int] = {}
     try:
-        async with httpx.AsyncClient(verify=verify_tls, timeout=10.0) as client:
+        async with httpx.AsyncClient(verify=effective_verify_tls(url, verify_tls), timeout=10.0) as client:
             session = await _open_session(client, url, omada_id, client_id, client_secret)
             sites = await _select_sites(session, site)
             counts["infrastructure"] = 0
@@ -378,7 +399,7 @@ async def fetch_omada_inventory(
     A MAC seen twice (a device also listed as a client, or a client roaming
     between sites) is merged once, infrastructure winning.
     """
-    async with httpx.AsyncClient(verify=verify_tls, timeout=15.0) as client:
+    async with httpx.AsyncClient(verify=effective_verify_tls(url, verify_tls), timeout=15.0) as client:
         session = await _open_session(client, url, omada_id, client_id, client_secret)
         sites = await _select_sites(session, site)
         merged: dict[str, dict[str, Any]] = {}

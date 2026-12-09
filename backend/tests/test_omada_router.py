@@ -179,6 +179,58 @@ async def test_env_secret_is_never_sent_to_another_controller(client: AsyncClien
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/v1/omada/import-pending", "/api/v1/omada/test-connection"])
+async def test_a_request_cannot_turn_off_tls_verification_for_the_env_secret(
+    client: AsyncClient, headers: dict, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    _configure_env()
+    monkeypatch.setattr(settings, "omada_verify_tls", True)
+    with (
+        patch(_FETCH, new_callable=AsyncMock, return_value=[]) as fetch,
+        patch(
+            "app.api.routes.omada.test_omada_connection",
+            new_callable=AsyncMock,
+            return_value=(True, "ok", {}),
+        ) as check,
+    ):
+        res = await client.post(path, json={"url": _ENV_URL, "verify_tls": False}, headers=headers)
+    assert res.status_code == 200
+    called = fetch if path.endswith("import-pending") else check
+    assert called.call_args.kwargs["client_secret"] == "env-secret"
+    assert called.call_args.kwargs["verify_tls"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_request_can_turn_on_tls_verification_for_the_env_secret(
+    client: AsyncClient, headers: dict,
+) -> None:
+    _configure_env()
+    with patch(_FETCH, new_callable=AsyncMock, return_value=[]) as fetch:
+        res = await client.post(
+            "/api/v1/omada/import-pending", json={"url": _ENV_URL, "verify_tls": True}, headers=headers,
+        )
+    assert res.status_code == 200
+    assert fetch.call_args.kwargs["verify_tls"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_request_with_its_own_secret_chooses_tls_verification(
+    client: AsyncClient, headers: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_env()
+    monkeypatch.setattr(settings, "omada_verify_tls", True)
+    with patch(_FETCH, new_callable=AsyncMock, return_value=[]) as fetch:
+        res = await client.post(
+            "/api/v1/omada/import-pending",
+            json={"url": _ENV_URL, "client_secret": "mine", "verify_tls": False},
+            headers=headers,
+        )
+    assert res.status_code == 200
+    assert fetch.call_args.kwargs["client_secret"] == "mine"
+    assert fetch.call_args.kwargs["verify_tls"] is False
+
+
+@pytest.mark.asyncio
 async def test_request_credentials_reach_any_controller(client: AsyncClient, headers: dict) -> None:
     with patch(_FETCH, new_callable=AsyncMock, return_value=[]) as fetch:
         res = await client.post(
