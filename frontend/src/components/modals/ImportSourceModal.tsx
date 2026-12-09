@@ -36,7 +36,9 @@ export function ImportSourceModal({ open, onClose, onPick }: ImportSourceModalPr
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto min-h-0 py-2">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* Four across on a wide screen: every source fits in two rows, with
+              no scrolling to find the last one. */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {IMPORTERS.map((importer) => (
               <ImportSourceTile key={importer.key} importer={importer} onPick={() => onPick(importer.key)} />
             ))}
