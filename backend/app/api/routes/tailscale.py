@@ -8,6 +8,7 @@ They are never persisted by the app and never returned by any endpoint.
 """
 
 import logging
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -136,23 +137,44 @@ async def import_tailscale_pending(
     """Fetch the tailnet's devices and upsert them into the pending inventory."""
     creds = _resolve_credentials(payload)
     tailnet = _tailnet(payload)
-    started_at = datetime.now(timezone.utc)
-    try:
-        devices = await fetch_tailscale_inventory(
+    return await _import_and_record(
+        db,
+        tailnet,
+        fetch_tailscale_inventory(
             api_key=creds.api_key,
             client_id=creds.client_id,
             client_secret=creds.client_secret,
             tailnet=tailnet,
             include_shared=payload.include_shared,
             tags=payload.tags,
-        )
+        ),
+    )
+
+
+_UNEXPECTED = "Unexpected error during Tailscale import"
+
+
+async def _import_and_record(
+    db: AsyncSession,
+    tailnet: str,
+    fetch: Coroutine[Any, Any, list[dict[str, Any]]],
+) -> TailscaleImportResponse:
+    """Await ``fetch``, persist its devices and log the run in Scan History.
+
+    A ``ConnectionError`` carries a message written for the user (it never holds
+    a credential), so it is shown as a 502. Anything else is logged and answered
+    with a generic 500: its text may hold internals the client must not see.
+    """
+    started_at = datetime.now(timezone.utc)
+    try:
+        devices = await fetch
     except ConnectionError as exc:
         await _record_run(db, tailnet, started_at, status="error", error=str(exc))
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
-        logger.exception("Unexpected error during Tailscale import")
-        await _record_run(db, tailnet, started_at, status="error", error="Unexpected error during Tailscale import")
-        raise HTTPException(status_code=500, detail="Unexpected error during Tailscale import") from exc
+        logger.exception(_UNEXPECTED)
+        await _record_run(db, tailnet, started_at, status="error", error=_UNEXPECTED)
+        raise HTTPException(status_code=500, detail=_UNEXPECTED) from exc
 
     result = await _persist_devices(db, devices)
     await _record_run(db, tailnet, started_at, status="done", devices_found=result.device_count)
@@ -170,17 +192,7 @@ async def sync_tailscale_now(
             status_code=400,
             detail="Cannot sync: no Tailscale credential configured on the server.",
         )
-    tailnet = _tailnet()
-    started_at = datetime.now(timezone.utc)
-    try:
-        devices = await _fetch_with_env()
-    except Exception as exc:
-        await _record_run(db, tailnet, started_at, status="error", error=str(exc))
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    result = await _persist_devices(db, devices)
-    await _record_run(db, tailnet, started_at, status="done", devices_found=result.device_count)
-    return result
+    return await _import_and_record(db, _tailnet(), _fetch_with_env())
 
 
 async def _fetch_with_env() -> list[dict[str, Any]]:

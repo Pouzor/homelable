@@ -707,4 +707,21 @@ describe('SettingsModal - Tailscale', () => {
       expect(toast.success).toHaveBeenCalledWith('Tailscale sync done — 7 device(s), 6 online')
     })
   })
+
+  it("shows the backend's reason when a manual re-sync fails", async () => {
+    vi.mocked(tailscaleApi.getConfig).mockResolvedValue(config() as never)
+    vi.mocked(tailscaleApi.syncNow).mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 502'), {
+        response: { status: 502, data: { detail: 'Tailscale rejected the credential — it is invalid or has expired' } },
+      }),
+    )
+    render(<SettingsModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-sync now' }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Failed to run Tailscale sync — Tailscale rejected the credential — it is invalid or has expired',
+      ),
+    )
+  })
 })

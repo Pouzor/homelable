@@ -363,8 +363,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       const res = await tailscaleApi.syncNow()
       const { device_count, online_count } = res.data
       toast.success(`Tailscale sync done — ${device_count} device(s), ${online_count} online`)
-    } catch {
-      toast.error('Failed to run Tailscale sync')
+    } catch (e) {
+      toast.error(`Failed to run Tailscale sync — ${apiErrorDetail(e, 'unknown error')}`)
     } finally {
       setTsSyncing(false)
     }

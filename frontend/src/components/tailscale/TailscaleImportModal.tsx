@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { tailscaleApi, type TailscaleConnection } from '@/api/client'
 import { SOURCE_META } from '@/utils/deviceSources'
+import { apiErrorDetail } from '@/utils/apiError'
 import { toast } from 'sonner'
 
 const TAILSCALE_ACCENT = SOURCE_META.tailscale.color
@@ -85,7 +86,7 @@ export function TailscaleImportModal({ open, onClose, onInventoryImported }: Tai
       setConnectionMsg(res.data.message)
     } catch (e) {
       setConnectionStatus('fail')
-      setConnectionMsg(e instanceof Error ? e.message : 'Connection failed')
+      setConnectionMsg(apiErrorDetail(e, 'Connection failed'))
     }
   }
 
@@ -102,7 +103,7 @@ export function TailscaleImportModal({ open, onClose, onInventoryImported }: Tai
       onInventoryImported?.()
       handleClose()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Tailscale import failed')
+      toast.error(apiErrorDetail(e, 'Tailscale import failed'))
     } finally {
       setImporting(false)
     }

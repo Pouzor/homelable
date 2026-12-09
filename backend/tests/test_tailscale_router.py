@@ -273,6 +273,42 @@ async def test_sync_now_uses_the_env_and_saved_filters(
     assert (run.kind, run.status) == ("tailscale", "done")
 
 
+@pytest.mark.asyncio
+async def test_sync_now_shows_a_tailscale_error_as_a_502(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, monkeypatch
+) -> None:
+    settings.tailscale_api_key = "tskey-api-env"
+
+    async def _fake_fetch(**_kwargs):
+        raise ConnectionError("Tailscale rejected the credential")
+
+    monkeypatch.setattr("app.api.routes.tailscale.fetch_tailscale_inventory", _fake_fetch)
+    res = await client.post("/api/v1/tailscale/sync-now", headers=headers)
+    assert res.status_code == 502
+    assert res.json()["detail"] == "Tailscale rejected the credential"
+    run = (await db_session.execute(select(ScanRun))).scalars().one()
+    assert (run.status, run.error) == ("error", "Tailscale rejected the credential")
+
+
+@pytest.mark.asyncio
+async def test_sync_now_hides_an_unexpected_error(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, monkeypatch
+) -> None:
+    """Regression: sync-now used to answer any exception's text as a 502."""
+    settings.tailscale_api_key = "tskey-api-env"
+
+    async def _fake_fetch(**_kwargs):
+        raise RuntimeError("tskey-api-leaked in a traceback")
+
+    monkeypatch.setattr("app.api.routes.tailscale.fetch_tailscale_inventory", _fake_fetch)
+    res = await client.post("/api/v1/tailscale/sync-now", headers=headers)
+    assert res.status_code == 500
+    assert "leaked" not in res.text
+    run = (await db_session.execute(select(ScanRun))).scalars().one()
+    assert run.status == "error"
+    assert "leaked" not in (run.error or "")
+
+
 # --- matching -------------------------------------------------------------------
 
 

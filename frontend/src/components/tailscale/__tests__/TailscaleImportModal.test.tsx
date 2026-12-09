@@ -22,6 +22,12 @@ const importResult = {
   data: { device_count: 7, pending_created: 5, pending_updated: 2, online_count: 6 },
 }
 
+/** What axios rejects with: its own generic message, the backend's reason in `detail`. */
+const apiError = (status: number, detail: string) =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    response: { status, data: { detail } },
+  })
+
 const importButton = () => screen.getByRole('button', { name: /import to inventory/i })
 
 describe('TailscaleImportModal', () => {
@@ -128,6 +134,33 @@ describe('TailscaleImportModal', () => {
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Tailscale rejected the credential'))
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("shows the backend's reason, not axios' status line, when the import fails", async () => {
+    vi.mocked(tailscaleApi.importToPending).mockRejectedValue(
+      apiError(502, "Tailnet 'example.com' not found — use '-' for the credential's own tailnet"),
+    )
+    render(<TailscaleImportModal {...defaultProps} />)
+    fireEvent.click(importButton())
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Tailnet 'example.com' not found — use '-' for the credential's own tailnet",
+      ),
+    )
+  })
+
+  it("shows the backend's reason when the connection test is refused", async () => {
+    vi.mocked(tailscaleApi.testConnection).mockRejectedValue(
+      apiError(400, 'No Tailscale credential provided and none configured on the server.'),
+    )
+    render(<TailscaleImportModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
+
+    expect(
+      await screen.findByText('No Tailscale credential provided and none configured on the server.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Request failed with status code/)).toBeNull()
   })
 
   it('keeps the actions in the body and Cancel alone in the footer', () => {
