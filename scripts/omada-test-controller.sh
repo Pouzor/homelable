@@ -41,7 +41,7 @@ wait_ready() {
 
 case "${1:-}" in
   up)
-    if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
+    if grep -qx "$NAME" < <(docker ps -a --format '{{.Names}}'); then
       docker start "$NAME" >/dev/null
     else
       docker run -d --name "$NAME" \
