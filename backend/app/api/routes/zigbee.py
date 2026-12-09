@@ -1,7 +1,6 @@
 """FastAPI router for Zigbee2MQTT import."""
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.core.scheduler import reschedule_zigbee_sync, set_zigbee_sync_enabled
 from app.db.database import AsyncSessionLocal, get_db
 from app.db.models import InventoryDevice, InventoryDeviceLink, Node, ScanRun
 from app.schemas.scan import ScanRunResponse
@@ -31,6 +29,7 @@ from app.schemas.zigbee import (
 )
 from app.services.discovery_sources import add_source
 from app.services.import_jobs import create_job, fail_job, finish_job, get_job
+from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
 from app.services.inventory_sync import attach_device_ids
 from app.services.node_dedupe import dedupe_nodes_by_device
 from app.services.zigbee_service import (
@@ -51,6 +50,13 @@ async def _is_drawn(db: AsyncSession, device_id: str) -> bool:
 
 
 router = APIRouter()
+
+IMPORTER = Importer(
+    kind="zigbee",
+    label="Zigbee",
+    ready=lambda: bool(settings.zigbee_mqtt_host),
+    missing="no Zigbee MQTT host configured",
+)
 
 
 def _import_error(exc: BaseException) -> tuple[int, str]:
@@ -168,14 +174,7 @@ async def import_zigbee_to_pending(
     modal and surface progress under Scan History (kind=zigbee). The
     actual MQTT fetch + pending upsert happens in the background.
     """
-    run = ScanRun(
-        status="running",
-        kind="zigbee",
-        ranges=[f"{payload.mqtt_host}:{payload.mqtt_port}"],
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    run = await open_run(db, "zigbee", f"{payload.mqtt_host}:{payload.mqtt_port}")
     background_tasks.add_task(_background_zigbee_import, run.id, payload)
     return run
 
@@ -212,53 +211,39 @@ async def sync_zigbee_now(
     from ``settings`` (env) rather than the request body — the manual
     counterpart to the scheduled auto-sync job. Requires the env host to be set.
     """
-    if not settings.zigbee_mqtt_host:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot sync: no Zigbee MQTT host configured on the server.",
-        )
+    IMPORTER.require_env()
     payload = env_import_request()
-    run = ScanRun(
-        status="running",
-        kind="zigbee",
-        ranges=[f"{payload.mqtt_host}:{payload.mqtt_port}"],
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    run = await open_run(db, "zigbee", f"{payload.mqtt_host}:{payload.mqtt_port}")
     background_tasks.add_task(_background_zigbee_import, run.id, payload)
     return run
 
 
+async def auto_sync() -> None:
+    """The scheduled sync, from the env config."""
+    if IMPORTER.auto_sync_ready():
+        payload = env_import_request()
+        await IMPORTER.sync_from_env(f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload))
+
+
+def _import_job(payload: ZigbeeImportRequest) -> Job:
+    async def job(db: AsyncSession) -> JobOutcome:
+        nodes_raw, edges_raw = await fetch_networkmap(
+            mqtt_host=payload.mqtt_host,
+            mqtt_port=payload.mqtt_port,
+            base_topic=payload.base_topic,
+            username=payload.mqtt_username,
+            password=payload.mqtt_password,
+            tls=payload.mqtt_tls,
+            tls_insecure=payload.mqtt_tls_insecure,
+            include_mesh_links=payload.include_mesh_links,
+        )
+        result = await _persist_pending_import(db, nodes_raw, edges_raw)
+        return JobOutcome(result.device_count)
+    return job
+
+
 async def _background_zigbee_import(run_id: str, payload: ZigbeeImportRequest) -> None:
-    async with AsyncSessionLocal() as db:
-        try:
-            nodes_raw, edges_raw = await fetch_networkmap(
-                mqtt_host=payload.mqtt_host,
-                mqtt_port=payload.mqtt_port,
-                base_topic=payload.base_topic,
-                username=payload.mqtt_username,
-                password=payload.mqtt_password,
-                tls=payload.mqtt_tls,
-                tls_insecure=payload.mqtt_tls_insecure,
-                include_mesh_links=payload.include_mesh_links,
-            )
-            result = await _persist_pending_import(db, nodes_raw, edges_raw)
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "done"
-                run.devices_found = result.device_count
-                run.finished_at = datetime.now(timezone.utc)
-                await db.commit()
-        except Exception as exc:
-            logger.exception("Zigbee import %s failed", run_id)
-            await db.rollback()
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "error"
-                run.error = str(exc)[:500]
-                run.finished_at = datetime.now(timezone.utc)
-                await db.commit()
+    await run_import_job(run_id, "Zigbee", _import_job(payload))
 
 
 async def _persist_pending_import(
@@ -447,22 +432,10 @@ async def save_zigbee_config(
     persisted here — enabling auto-sync requires the MQTT host already set in
     the server env, since the scheduled job reads it from there.
     """
-    if payload.sync_enabled and not settings.zigbee_mqtt_host:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot enable auto-sync: no Zigbee MQTT host configured in the server env.",
-        )
-    try:
-        settings.zigbee_sync_enabled = payload.sync_enabled
-        settings.zigbee_sync_interval = payload.sync_interval
-        settings.zigbee_sync_include_mesh_links = payload.include_mesh_links
-        settings.save_overrides()
-        set_zigbee_sync_enabled(payload.sync_enabled)
-        if payload.sync_enabled:
-            reschedule_zigbee_sync(payload.sync_interval)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    IMPORTER.save_sync(
+        enabled=payload.sync_enabled,
+        interval=payload.sync_interval,
+        zigbee_sync_include_mesh_links=payload.include_mesh_links,
+    )
 
     return await get_zigbee_config()

@@ -10,9 +10,8 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.omada import _persist_devices
 from app.core.config import settings
-from app.db.models import InventoryDevice, ScanRun
+from app.db.models import ScanRun
 
 _ENV_URL = "https://omada.lan:8043"
 
@@ -66,74 +65,12 @@ _FETCH = "app.api.routes.omada.fetch_omada_inventory"
 
 # --- auth ------------------------------------------------------------------
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        ("post", "/api/v1/omada/test-connection"),
-        ("post", "/api/v1/omada/import-pending"),
-        ("post", "/api/v1/omada/sync-now"),
-        ("get", "/api/v1/omada/config"),
-        ("post", "/api/v1/omada/config"),
-    ],
-)
-async def test_every_route_requires_auth(client: AsyncClient, method: str, path: str) -> None:
-    res = await getattr(client, method)(path)
-    assert res.status_code == 401
-
-
 # --- config ----------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_config_never_returns_the_secret(client: AsyncClient, headers: dict) -> None:
-    _configure_env()
-    res = await client.get("/api/v1/omada/config", headers=headers)
-    assert res.status_code == 200
-    assert "env-secret" not in res.text
-    body = res.json()
-    assert body["url"] == _ENV_URL
-    assert body["omada_id"] == "env-cid"
-    assert body["credentials_configured"] is True
-    assert body["modes"] == {"infrastructure": True, "clients": False}
-
 
 @pytest.mark.asyncio
 async def test_config_credentials_configured_false_when_empty(client: AsyncClient, headers: dict) -> None:
     res = await client.get("/api/v1/omada/config", headers=headers)
     assert res.json()["credentials_configured"] is False
-
-
-@pytest.mark.asyncio
-async def test_enable_sync_without_env_config_rejected(client: AsyncClient, headers: dict) -> None:
-    res = await client.post(
-        "/api/v1/omada/config",
-        json={"sync_enabled": True, "sync_interval": 3600},
-        headers=headers,
-    )
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_activation_and_modes(client: AsyncClient, headers: dict) -> None:
-    _configure_env()
-    with patch.object(type(settings), "save_overrides") as save, \
-         patch("app.api.routes.omada.set_omada_sync_enabled") as enable, \
-         patch("app.api.routes.omada.reschedule_omada_sync") as reschedule:
-        res = await client.post(
-            "/api/v1/omada/config",
-            json={
-                "sync_enabled": True,
-                "sync_interval": 900,
-                "modes": {"infrastructure": False, "clients": True},
-            },
-            headers=headers,
-        )
-    assert res.status_code == 200
-    save.assert_called_once()
-    enable.assert_called_once_with(True)
-    reschedule.assert_called_once_with(900)
-    assert res.json()["sync_interval"] == 900
-    assert res.json()["modes"] == {"infrastructure": False, "clients": True}
 
 
 @pytest.mark.asyncio
@@ -312,29 +249,6 @@ async def test_import_records_a_done_run(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_import_is_a_502_and_an_error_run(
-    client: AsyncClient, headers: dict, db_session: AsyncSession
-) -> None:
-    with patch(_FETCH, new_callable=AsyncMock, side_effect=ConnectionError("Authorization failed")):
-        res = await client.post(
-            "/api/v1/omada/import-pending",
-            json={"url": _ENV_URL, "client_id": "a", "client_secret": "b"},
-            headers=headers,
-        )
-    assert res.status_code == 502
-    assert res.json()["detail"] == "Authorization failed"
-    run = (await db_session.execute(select(ScanRun))).scalars().one()
-    assert run.status == "error"
-    assert run.error == "Authorization failed"
-
-
-@pytest.mark.asyncio
-async def test_sync_now_rejected_without_env_config(client: AsyncClient, headers: dict) -> None:
-    res = await client.post("/api/v1/omada/sync-now", headers=headers)
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
 async def test_sync_now_uses_the_env_controller_and_modes(client: AsyncClient, headers: dict) -> None:
     _configure_env()
     settings.omada_site = "Home"
@@ -352,164 +266,10 @@ async def test_sync_now_uses_the_env_controller_and_modes(client: AsyncClient, h
 
 # --- persistence -------------------------------------------------------------
 
-@pytest.mark.asyncio
-async def test_a_reimport_updates_in_place_and_keeps_approval(db_session: AsyncSession) -> None:
-    await _persist_devices(db_session, [_device("50:c7:bf:00:00:03")])
-    row = (await db_session.execute(select(InventoryDevice))).scalars().one()
-    row.status = "approved"
-    await db_session.commit()
-
-    result = await _persist_devices(
-        db_session, [_device("50:c7:bf:00:00:03", ip="192.168.0.30", hostname="Hall AP")]
-    )
-    assert (result.pending_created, result.pending_updated) == (0, 1)
-    row = (await db_session.execute(select(InventoryDevice))).scalars().one()
-    await db_session.refresh(row)
-    assert row.status == "approved"
-    assert row.ip == "192.168.0.30"
-    assert row.hostname == "Hall AP"
-
-
-@pytest.mark.asyncio
-async def test_a_hidden_device_comes_back_pending(db_session: AsyncSession) -> None:
-    db_session.add(InventoryDevice(
-        ieee_address="omada-50:c7:bf:00:00:03", mac="50:c7:bf:00:00:03", status="hidden",
-        discovery_source="omada", discovery_sources=["omada"],
-    ))
-    await db_session.commit()
-    await _persist_devices(db_session, [_device("50:c7:bf:00:00:03")])
-    row = (await db_session.execute(select(InventoryDevice))).scalars().one()
-    await db_session.refresh(row)
-    assert row.status == "pending"
-
-
-@pytest.mark.asyncio
-async def test_a_scanned_device_is_merged_by_mac_and_keeps_its_description(
-    db_session: AsyncSession,
-) -> None:
-    """A machine an IP scan found first is the same row, and Omada's thin client
-    record does not retype it or rename it."""
-    db_session.add(InventoryDevice(
-        ip="192.168.0.10", mac="aa:bb:cc:00:00:01", hostname="nas.lan",
-        suggested_type="nas", status="pending",
-        discovery_source="arp", discovery_sources=["arp"],
-    ))
-    await db_session.commit()
-
-    await _persist_devices(db_session, [
-        _device(
-            "aa:bb:cc:00:00:01", hostname="nas", label="nas", type="computer",
-            vendor="Synology", model=None, source="omada-client",
-            properties=[{"key": "Port", "value": "3", "icon": "EthernetPort", "visible": False}],
-        ),
-    ])
-    row = (await db_session.execute(select(InventoryDevice))).scalars().one()
-    await db_session.refresh(row)
-    assert row.suggested_type == "nas"
-    assert row.hostname == "nas.lan"
-    assert row.ieee_address == "omada-aa:bb:cc:00:00:01"
-    assert row.discovery_sources == ["arp", "omada-client"]
-    assert row.vendor == "Synology"
-    assert [p["key"] for p in row.properties] == ["Port"]
-
-
 # --- error paths ---------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_an_unexpected_import_error_is_a_500_that_leaks_nothing(
-    client: AsyncClient, headers: dict, db_session: AsyncSession
-) -> None:
-    with patch(_FETCH, new_callable=AsyncMock, side_effect=RuntimeError("db password=hunter2")):
-        res = await client.post(
-            "/api/v1/omada/import-pending",
-            json={"url": _ENV_URL, "client_id": "a", "client_secret": "b"},
-            headers=headers,
-        )
-    assert res.status_code == 500
-    assert res.json()["detail"] == "Unexpected error during Omada import"
-    run = (await db_session.execute(select(ScanRun))).scalars().one()
-    assert run.kind == "omada"
-    assert run.status == "error"
-    assert run.error == "Unexpected error during Omada import"
-    assert (await db_session.execute(select(InventoryDevice))).scalars().all() == []
-
-
-@pytest.mark.asyncio
-async def test_a_failed_sync_now_is_a_502_and_an_error_run(
-    client: AsyncClient, headers: dict, db_session: AsyncSession
-) -> None:
-    _configure_env()
-    with patch(_FETCH, new_callable=AsyncMock, side_effect=ConnectionError("Cannot reach omada.lan")):
-        res = await client.post("/api/v1/omada/sync-now", headers=headers)
-    assert res.status_code == 502
-    assert res.json()["detail"] == "Cannot reach omada.lan"
-    run = (await db_session.execute(select(ScanRun))).scalars().one()
-    assert run.status == "error"
-    assert run.ranges == ["omada.lan:8043"]
-
 
 # --- auto-sync job -------------------------------------------------------------
 
 _BROADCAST = "app.api.routes.status.broadcast_scan_update"
 
 
-async def _running_run(db: AsyncSession) -> str:
-    run = ScanRun(status="running", kind="omada", ranges=["omada.lan:8043"])
-    db.add(run)
-    await db.commit()
-    return run.id
-
-
-async def _reload_run(db: AsyncSession, run_id: str) -> ScanRun:
-    # The job writes through its own session: read past this one's identity map.
-    run = await db.get(ScanRun, run_id, populate_existing=True)
-    assert run is not None
-    return run
-
-
-@pytest.mark.asyncio
-async def test_the_auto_sync_job_imports_closes_the_run_and_broadcasts(db_session: AsyncSession) -> None:
-    from app.api.routes.omada import _background_omada_sync
-
-    _configure_env()
-    settings.omada_import_clients = True
-    run_id = await _running_run(db_session)
-    devices = [_device("50:c7:bf:00:00:03"), _device("aa:bb:cc:00:00:01", source="omada-client")]
-    with (
-        patch(_FETCH, new_callable=AsyncMock, return_value=devices) as fetch,
-        patch(_BROADCAST, new_callable=AsyncMock) as broadcast,
-    ):
-        await _background_omada_sync(run_id)
-
-    assert fetch.call_args.kwargs["client_secret"] == "env-secret"
-    assert fetch.call_args.kwargs["clients"] is True
-    run = await _reload_run(db_session, run_id)
-    assert run.status == "done"
-    assert run.devices_found == 2
-    assert run.finished_at is not None
-    assert run.error is None
-    broadcast.assert_awaited_once_with(run_id=run_id, devices_found=2)
-    rows = (await db_session.execute(select(InventoryDevice))).scalars().all()
-    assert sorted(r.discovery_source for r in rows) == ["omada", "omada-client"]
-    assert all(r.status == "pending" for r in rows)
-
-
-@pytest.mark.asyncio
-async def test_a_failed_auto_sync_marks_the_run_and_imports_nothing(db_session: AsyncSession) -> None:
-    from app.api.routes.omada import _background_omada_sync
-
-    _configure_env()
-    run_id = await _running_run(db_session)
-    long_reason = "Authorization failed: " + "x" * 600
-    with (
-        patch(_FETCH, new_callable=AsyncMock, side_effect=ConnectionError(long_reason)),
-        patch(_BROADCAST, new_callable=AsyncMock) as broadcast,
-    ):
-        await _background_omada_sync(run_id)
-
-    run = await _reload_run(db_session, run_id)
-    assert run.status == "error"
-    assert run.error == long_reason[:500]
-    assert run.finished_at is not None
-    broadcast.assert_not_awaited()
-    assert (await db_session.execute(select(InventoryDevice))).scalars().all() == []

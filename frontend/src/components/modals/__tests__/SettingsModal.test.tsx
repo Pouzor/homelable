@@ -179,36 +179,6 @@ describe('SettingsModal', () => {
     expect((screen.getByLabelText('Toggle per-service status checks') as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('persists only sync fields (not connection config) on Save', async () => {
-    vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
-      data: { host: 'pve', port: 8006, verify_tls: true, sync_enabled: true, sync_interval: 3600, token_configured: true },
-    } as never)
-    vi.mocked(proxmoxApi.saveConfig).mockResolvedValue({ data: {} } as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByDisplayValue('60')
-    // Wait for the async proxmox getConfig to hydrate the toggle before saving —
-    // otherwise Save can fire with the default sync_enabled=false under CI load.
-    await waitFor(() => expect(screen.getByLabelText('Toggle Proxmox auto-sync')).toBeChecked())
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => {
-      expect(proxmoxApi.saveConfig).toHaveBeenCalledWith({ sync_enabled: true, sync_interval: 3600 })
-    })
-  })
-
-  it('triggers an immediate Proxmox sync from the Re-sync now button', async () => {
-    vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
-      data: { host: 'pve', port: 8006, verify_tls: true, sync_enabled: false, sync_interval: 3600, token_configured: true },
-    } as never)
-    vi.mocked(proxmoxApi.syncNow).mockResolvedValue({ data: { status: 'running' } } as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    const btn = await screen.findByRole('button', { name: 'Re-sync now' })
-    fireEvent.click(btn)
-    await waitFor(() => {
-      expect(proxmoxApi.syncNow).toHaveBeenCalledOnce()
-      expect(toast.success).toHaveBeenCalledWith('Proxmox sync started')
-    })
-  })
-
   it('shows a PROXMOX_HOST hint instead of the button when host is unset', async () => {
     vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
       data: { host: '', port: 8006, verify_tls: true, sync_enabled: false, sync_interval: 3600, token_configured: true },
@@ -247,29 +217,6 @@ describe('SettingsModal', () => {
     expect(screen.queryByText(/to enable manual re-sync/)).toBeNull()
   })
 
-  it('hides Re-sync now when no Proxmox token is configured', async () => {
-    vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
-      data: { host: 'pve', port: 8006, verify_tls: true, sync_enabled: false, sync_interval: 3600, token_configured: false },
-    } as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByDisplayValue('60')
-    expect(screen.queryByRole('button', { name: 'Re-sync now' })).toBeNull()
-  })
-
-  it('persists only Zigbee sync fields (not connection config) on Save', async () => {
-    vi.mocked(zigbeeApi.getConfig).mockResolvedValue(zbConfig({ sync_enabled: true, sync_interval: 1800 }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByDisplayValue('60')
-    await screen.findByText('Zigbee auto-sync')
-    // Wait for the async zigbee getConfig to hydrate the toggle before saving —
-    // otherwise Save can fire with the default sync_enabled=false under CI load.
-    await waitFor(() => expect(screen.getByLabelText('Toggle Zigbee auto-sync')).toBeChecked())
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => {
-      expect(zigbeeApi.saveConfig).toHaveBeenCalledWith({ sync_enabled: true, sync_interval: 1800 })
-    })
-  })
-
   it('hydrates the Zigbee mesh-links opt-in and persists a change on Save', async () => {
     vi.mocked(zigbeeApi.getConfig).mockResolvedValue(zbConfig({ sync_enabled: true, sync_interval: 1800, include_mesh_links: false }) as never)
     render(<SettingsModal open onClose={vi.fn()} />)
@@ -297,25 +244,6 @@ describe('SettingsModal', () => {
     render(<SettingsModal open onClose={vi.fn()} />)
     await screen.findByText('Z-Wave auto-sync')
     expect(screen.queryByLabelText('Import Zigbee mesh links')).toBeNull()
-  })
-
-  it('triggers an immediate Z-Wave sync from its Re-sync now button', async () => {
-    vi.mocked(zwaveApi.getConfig).mockResolvedValue(zwConfig() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByText('Z-Wave auto-sync')
-    const btn = await screen.findByRole('button', { name: 'Re-sync now' })
-    fireEvent.click(btn)
-    await waitFor(() => {
-      expect(zwaveApi.syncNow).toHaveBeenCalledOnce()
-      expect(toast.success).toHaveBeenCalledWith('Z-Wave sync started')
-    })
-  })
-
-  it('shows an env-var hint instead of the section controls when mesh host is unset', async () => {
-    vi.mocked(zigbeeApi.getConfig).mockResolvedValue(zbConfig({ host_configured: false, mqtt_host: '' }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByText('ZIGBEE_MQTT_HOST')
-    expect(screen.queryByRole('button', { name: 'Re-sync now' })).toBeNull()
   })
 
   it('calls onClose on Cancel', async () => {
@@ -350,21 +278,6 @@ describe('SettingsModal — UniFi', () => {
       modes: { infrastructure: true, known_clients: false, active_clients: false },
       ...over,
     },
-  })
-
-  it('stays hidden when the controller is not configured', async () => {
-    vi.mocked(unifiApi.getConfig).mockRejectedValue(new Error('not configured'))
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(unifiApi.getConfig).toHaveBeenCalled())
-    expect(screen.queryByText('UniFi auto-sync')).not.toBeInTheDocument()
-  })
-
-  it('asks for credentials instead of the toggle when none are set', async () => {
-    vi.mocked(unifiApi.getConfig).mockResolvedValue(config({ credentials_configured: false }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('UniFi auto-sync')).toBeInTheDocument())
-    expect(screen.getByText(/UNIFI_USER/)).toBeInTheDocument()
-    expect(screen.queryByLabelText('Toggle UniFi auto-sync')).not.toBeInTheDocument()
   })
 
   it('offers an API key as the other way to configure credentials', async () => {
@@ -437,44 +350,6 @@ describe('SettingsModal — UniFi', () => {
     expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled()
   })
 
-  it('clamps a typed sync interval below the backend minimum', async () => {
-    vi.mocked(unifiApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('UniFi auto-sync')).toBeInTheDocument())
-
-    // min={300} on the input never stopped a typed value; the backend's
-    // sync_interval ge=300 would 422 and abort the whole save.
-    fireEvent.change(screen.getByLabelText('UniFi sync interval'), { target: { value: '100' } })
-    fireEvent.click(screen.getByRole('button', { name: /save/i }))
-
-    await waitFor(() => expect(unifiApi.saveConfig).toHaveBeenCalled())
-    expect(vi.mocked(unifiApi.saveConfig).mock.calls[0][0].sync_interval).toBe(300)
-  })
-
-  it('clamps a typed sync interval above the backend maximum', async () => {
-    vi.mocked(unifiApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('UniFi auto-sync')).toBeInTheDocument())
-
-    fireEvent.change(screen.getByLabelText('UniFi sync interval'), { target: { value: '999999' } })
-    fireEvent.click(screen.getByRole('button', { name: /save/i }))
-
-    await waitFor(() => expect(unifiApi.saveConfig).toHaveBeenCalled())
-    expect(vi.mocked(unifiApi.saveConfig).mock.calls[0][0].sync_interval).toBe(86400)
-  })
-
-  it('reports what a manual re-sync imported', async () => {
-    vi.mocked(unifiApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(screen.getByText('UniFi auto-sync')).toBeInTheDocument())
-
-    fireEvent.click(screen.getByRole('button', { name: /re-sync now/i }))
-
-    await waitFor(() => expect(unifiApi.syncNow).toHaveBeenCalledOnce())
-    expect(toast.success).toHaveBeenCalledWith(
-      expect.stringContaining('4 device(s), 1 client(s)'),
-    )
-  })
 })
 
 describe('SettingsModal - Unraid', () => {
@@ -511,33 +386,6 @@ describe('SettingsModal - Unraid', () => {
     })
   })
 
-  it('clamps a typed sync interval into the range the backend accepts', async () => {
-    vi.mocked(unraidApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    const input = await screen.findByLabelText('Unraid sync interval')
-    await waitFor(() => expect(input).toHaveValue(3600))
-    fireEvent.change(input, { target: { value: '100' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(unraidApi.saveConfig).toHaveBeenCalled())
-    expect(vi.mocked(unraidApi.saveConfig).mock.calls[0][0].sync_interval).toBe(300)
-  })
-
-  it('shows the env vars to set when no server is configured', async () => {
-    vi.mocked(unraidApi.getConfig).mockResolvedValue(config({ api_key_configured: false }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByText('UNRAID_API_KEY')
-    expect(screen.queryByLabelText('Toggle Unraid auto-sync')).toBeNull()
-  })
-
-  it('triggers an immediate sync from Re-sync now', async () => {
-    vi.mocked(unraidApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-sync now' }))
-    await waitFor(() => {
-      expect(unraidApi.syncNow).toHaveBeenCalledOnce()
-      expect(toast.success).toHaveBeenCalledWith('Unraid sync started')
-    })
-  })
 })
 
 describe('SettingsModal — Omada', () => {
@@ -563,19 +411,6 @@ describe('SettingsModal — Omada', () => {
       modes: { infrastructure: true, clients: false },
       ...over,
     },
-  })
-
-  it('stays hidden when the controller is not configured', async () => {
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await waitFor(() => expect(omadaApi.getConfig).toHaveBeenCalled())
-    expect(screen.queryByText('Omada auto-sync')).not.toBeInTheDocument()
-  })
-
-  it('names the env vars to set when the controller has no credentials', async () => {
-    vi.mocked(omadaApi.getConfig).mockResolvedValue(config({ credentials_configured: false }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByText('OMADA_CLIENT_SECRET')
-    expect(screen.queryByLabelText('Toggle Omada auto-sync')).not.toBeInTheDocument()
   })
 
   it('persists the activation, a clamped interval and the modes', async () => {
@@ -610,31 +445,6 @@ describe('SettingsModal — Omada', () => {
     expect(omadaApi.saveConfig).not.toHaveBeenCalled()
   })
 
-  it('reports what a manual re-sync imported', async () => {
-    vi.mocked(omadaApi.getConfig).mockResolvedValue(config() as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: /re-sync now/i }))
-
-    await waitFor(() => expect(omadaApi.syncNow).toHaveBeenCalledOnce())
-    expect(toast.success).toHaveBeenCalledWith('Omada sync done — 3 device(s), 7 client(s)')
-  })
-
-  it("shows the controller's reason when a manual re-sync fails", async () => {
-    vi.mocked(omadaApi.getConfig).mockResolvedValue(config() as never)
-    vi.mocked(omadaApi.syncNow).mockRejectedValue(
-      Object.assign(new Error('Request failed with status code 502'), {
-        response: { status: 502, data: { detail: 'Authorization failed: invalid secret (error -44106)' } },
-      }),
-    )
-    render(<SettingsModal open onClose={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: /re-sync now/i }))
-
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(
-        'Failed to run Omada sync — Authorization failed: invalid secret (error -44106)',
-      ),
-    )
-  })
 })
 
 describe('SettingsModal - Tailscale', () => {
@@ -680,48 +490,87 @@ describe('SettingsModal - Tailscale', () => {
     })
   })
 
-  it('clamps a typed sync interval into the range the backend accepts', async () => {
-    vi.mocked(tailscaleApi.getConfig).mockResolvedValue(config() as never)
+})
+
+/** The same wiring for every importer: its section saves, re-syncs and names
+ *  its env through its own API. The shared behaviour (clamping, error reasons,
+ *  hidden until loaded) is tested once in settings/__tests__. */
+const SYNC_CASES = [
+  {
+    name: 'Proxmox', api: () => proxmoxApi, hint: 'PROXMOX_TOKEN_ID', synced: { data: [] }, toast: 'Proxmox sync started',
+    ready: { token_configured: true, host: 'pve', port: 8006, verify_tls: true, endpoints: [] },
+    unready: { token_configured: false, host: '', port: 8006, verify_tls: true, endpoints: [] },
+  },
+  {
+    name: 'Unraid', api: () => unraidApi, hint: 'UNRAID_API_KEY', synced: { data: {} }, toast: 'Unraid sync started',
+    ready: { host: 'tower', api_key_configured: true, include_offline: true },
+    unready: { host: '', api_key_configured: false, include_offline: true },
+  },
+  {
+    name: 'Zigbee', api: () => zigbeeApi, hint: 'ZIGBEE_MQTT_HOST', synced: { data: {} }, toast: 'Zigbee sync started',
+    ready: { host_configured: true, include_mesh_links: false },
+    unready: { host_configured: false, include_mesh_links: false },
+  },
+  {
+    name: 'Z-Wave', api: () => zwaveApi, hint: 'ZWAVE_MQTT_HOST', synced: { data: {} }, toast: 'Z-Wave sync started',
+    ready: { host_configured: true },
+    unready: { host_configured: false },
+  },
+  {
+    name: 'UniFi', api: () => unifiApi, hint: 'UNIFI_API_KEY',
+    synced: { data: { infra_count: 4, client_count: 1 } }, toast: 'UniFi sync done — 4 device(s), 1 client(s)',
+    ready: { host: 'unifi', credentials_configured: true, modes: { infrastructure: true, known_clients: false, active_clients: false } },
+    unready: { host: '', credentials_configured: false, modes: { infrastructure: true, known_clients: false, active_clients: false } },
+  },
+  {
+    name: 'Omada', api: () => omadaApi, hint: 'OMADA_CLIENT_SECRET',
+    synced: { data: { infra_count: 3, client_count: 7 } }, toast: 'Omada sync done — 3 device(s), 7 client(s)',
+    ready: { url: 'https://omada.lan', credentials_configured: true, modes: { infrastructure: true, clients: false } },
+    unready: { url: '', credentials_configured: false, modes: { infrastructure: true, clients: false } },
+  },
+  {
+    name: 'Tailscale', api: () => tailscaleApi, hint: 'TAILSCALE_API_KEY',
+    synced: { data: { device_count: 7, online_count: 6 } }, toast: 'Tailscale sync done — 7 device(s), 6 online',
+    ready: { tailnet: '-', credentials_configured: true, include_shared: false, tags: [] },
+    unready: { tailnet: '-', credentials_configured: false, include_shared: false, tags: [] },
+  },
+]
+
+describe.each(SYNC_CASES)('SettingsModal — $name auto-sync', (c) => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(settingsApi.get).mockResolvedValue({ data: { interval_seconds: 60, service_check_enabled: false, service_check_interval: 300 } } as never)
+    vi.mocked(settingsApi.save).mockResolvedValue({ data: {} } as never)
+    for (const other of SYNC_CASES) vi.mocked(other.api().getConfig).mockRejectedValue(new Error('not configured'))
+    vi.mocked(c.api().saveConfig).mockResolvedValue({ data: {} } as never)
+    vi.mocked(c.api().syncNow).mockResolvedValue(c.synced as never)
+  })
+
+  const loaded = (config: object) =>
+    vi.mocked(c.api().getConfig).mockResolvedValue({ data: { sync_enabled: true, sync_interval: 900, ...config } } as never)
+
+  it('saves its activation and interval through its own API', async () => {
+    loaded(c.ready)
     render(<SettingsModal open onClose={vi.fn()} />)
-    const input = await screen.findByLabelText('Tailscale sync interval')
-    await waitFor(() => expect(input).toHaveValue(3600))
-    fireEvent.change(input, { target: { value: '100' } })
+    fireEvent.click(await screen.findByLabelText(`Toggle ${c.name} auto-sync`))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(tailscaleApi.saveConfig).toHaveBeenCalled())
-    expect(vi.mocked(tailscaleApi.saveConfig).mock.calls[0][0].sync_interval).toBe(300)
+    await waitFor(() => expect(c.api().saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ sync_enabled: false, sync_interval: 900 }),
+    ))
   })
 
-  it('shows the env vars to set when no credential is configured', async () => {
-    vi.mocked(tailscaleApi.getConfig).mockResolvedValue(config({ credentials_configured: false }) as never)
-    render(<SettingsModal open onClose={vi.fn()} />)
-    await screen.findByText('TAILSCALE_OAUTH_CLIENT_ID')
-    expect(screen.queryByLabelText('Toggle Tailscale auto-sync')).toBeNull()
-  })
-
-  it('reports what a manual re-sync imported', async () => {
-    vi.mocked(tailscaleApi.getConfig).mockResolvedValue(config() as never)
+  it('runs Re-sync now through its own API and reports it', async () => {
+    loaded(c.ready)
     render(<SettingsModal open onClose={vi.fn()} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Re-sync now' }))
-    await waitFor(() => {
-      expect(tailscaleApi.syncNow).toHaveBeenCalledOnce()
-      expect(toast.success).toHaveBeenCalledWith('Tailscale sync done — 7 device(s), 6 online')
-    })
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(c.toast))
+    expect(c.api().syncNow).toHaveBeenCalledOnce()
   })
 
-  it("shows the backend's reason when a manual re-sync fails", async () => {
-    vi.mocked(tailscaleApi.getConfig).mockResolvedValue(config() as never)
-    vi.mocked(tailscaleApi.syncNow).mockRejectedValue(
-      Object.assign(new Error('Request failed with status code 502'), {
-        response: { status: 502, data: { detail: 'Tailscale rejected the credential — it is invalid or has expired' } },
-      }),
-    )
+  it('names the env to set instead of the controls when the server lacks it', async () => {
+    loaded(c.unready)
     render(<SettingsModal open onClose={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Re-sync now' }))
-
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith(
-        'Failed to run Tailscale sync — Tailscale rejected the credential — it is invalid or has expired',
-      ),
-    )
+    expect(await screen.findByText(c.hint)).toBeInTheDocument()
+    expect(screen.queryByLabelText(`Toggle ${c.name} auto-sync`)).toBeNull()
   })
 })

@@ -23,12 +23,8 @@ from urllib.parse import quote
 
 import httpx
 
-from app.services.zigbee_service import merge_zigbee_properties
-
 logger = logging.getLogger(__name__)
 
-# Same NodeProperty shape + visibility-preservation rules as the other importers.
-merge_tailscale_properties = merge_zigbee_properties
 
 API_BASE = "https://api.tailscale.com/api/v2"
 TOKEN_URL = f"{API_BASE}/oauth/token"

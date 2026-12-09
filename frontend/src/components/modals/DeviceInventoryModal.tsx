@@ -24,6 +24,7 @@ import { formatRelative, formatTimestamp } from '@/utils/timeFormat'
 import { getCenteredPosition } from '@/utils/viewportCenter'
 import { sourceBuckets, orderedSources, isRackDevice, SOURCE_META, type SourceBucket } from '@/utils/deviceSources'
 import { isRackable } from '@/utils/rackable'
+import { IMPORTERS } from '@/utils/importers'
 import { isTypingTarget } from '@/utils/keyboard'
 import { ProxmoxApproveModal, type ProxmoxApproveChoice, type GuestHostSource } from '@/components/modals/ProxmoxApproveModal'
 import { MergeDevicesModal } from '@/components/modals/MergeDevicesModal'
@@ -87,6 +88,21 @@ function serviceColor(port: number | null | undefined, category?: string | null)
 }
 
 type SourceFilter = 'all' | SourceBucket
+
+// The source filter: every importer between the IP scan and the two hand-made
+// kinds. `color` tints the active chip; the others use a theme class.
+const SOURCE_FILTERS: { key: SourceFilter; label: string; title?: string; color?: string; active?: string }[] = [
+  { key: 'all', label: 'All', active: 'bg-primary/20 text-primary' },
+  { key: 'ip', label: 'IP scan', color: SOURCE_META.ip.color },
+  ...IMPORTERS.map((i) => ({ key: i.key, label: i.name, title: i.filterTitle, color: i.accent })),
+  { key: 'rack', label: 'Rack devices', title: 'Gear created from a rack canvas', active: 'bg-success/20 text-success' },
+  {
+    key: 'canvas',
+    label: 'Canvas',
+    title: 'Documented directly on a canvas — no scan ever saw it',
+    active: 'bg-muted-foreground/20 text-foreground',
+  },
+]
 type StatusFilter = 'pending' | 'hidden'
 
 /** Card grid or sortable table — remembered per browser. */
@@ -765,78 +781,22 @@ export function DeviceInventoryModal({ open, onClose, highlightId, initialStatus
               />
             </div>
             <div className="flex rounded border border-border overflow-hidden text-xs" role="group" aria-label="Source filter">
-              <button
-                onClick={() => setSourceFilter('all')}
-                className={`px-2.5 py-1.5 transition-colors ${sourceFilter === 'all' ? 'bg-primary/20 text-primary' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-              >
-                All
-              </button>
-              <button
-                onClick={() => setSourceFilter('ip')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'ip' ? 'bg-[#a855f7]/20 text-[#a855f7]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-              >
-                IP scan
-              </button>
-              <button
-                onClick={() => setSourceFilter('zigbee')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'zigbee' ? 'bg-primary/20 text-primary' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-              >
-                Zigbee
-              </button>
-              <button
-                onClick={() => setSourceFilter('zwave')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'zwave' ? 'bg-[#ff6e00]/20 text-[#ff6e00]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-              >
-                Z-Wave
-              </button>
-              <button
-                onClick={() => setSourceFilter('proxmox')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'proxmox' ? 'bg-[#e57000]/20 text-[#e57000]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-              >
-                Proxmox
-              </button>
-              <button
-                onClick={() => setSourceFilter('unraid')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'unraid' ? 'bg-[#e22828]/20 text-[#e22828]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Imported from an Unraid server - Docker containers"
-              >
-                Unraid
-              </button>
-              <button
-                onClick={() => setSourceFilter('unifi')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'unifi' ? 'bg-[#0559c9]/20 text-[#0559c9]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Imported from a UniFi controller — gear and clients"
-              >
-                UniFi
-              </button>
-              <button
-                onClick={() => setSourceFilter('omada')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'omada' ? 'bg-[#21b6c4]/20 text-[#21b6c4]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Imported from an Omada controller — gear and clients"
-              >
-                Omada
-              </button>
-              <button
-                onClick={() => setSourceFilter('tailscale')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'tailscale' ? 'bg-[#0d9488]/20 text-[#0d9488]' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Imported from a Tailscale tailnet"
-              >
-                Tailscale
-              </button>
-              <button
-                onClick={() => setSourceFilter('rack')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'rack' ? 'bg-success/20 text-success' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Gear created from a rack canvas"
-              >
-                Rack devices
-              </button>
-              <button
-                onClick={() => setSourceFilter('canvas')}
-                className={`px-2.5 py-1.5 transition-colors border-l border-border ${sourceFilter === 'canvas' ? 'bg-muted-foreground/20 text-foreground' : 'bg-background text-muted-foreground hover:text-foreground'}`}
-                title="Documented directly on a canvas — no scan ever saw it"
-              >
-                Canvas
-              </button>
+              {SOURCE_FILTERS.map((f, i) => {
+                const on = sourceFilter === f.key
+                return (
+                  <button
+                    key={f.key}
+                    onClick={() => setSourceFilter(f.key)}
+                    title={f.title}
+                    className={`px-2.5 py-1.5 transition-colors ${i > 0 ? 'border-l border-border' : ''} ${
+                      on ? (f.active ?? '') : 'bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                    style={on && f.color ? { backgroundColor: `${f.color}33`, color: f.color } : undefined}
+                  >
+                    {f.label}
+                  </button>
+                )
+              })}
             </div>
             <select
               value={typeFilter}

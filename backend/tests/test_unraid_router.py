@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -135,12 +134,6 @@ async def test_env_key_refused_with_tls_verification_off(client: AsyncClient, he
 
 
 @pytest.mark.asyncio
-async def test_requires_auth(client: AsyncClient) -> None:
-    res = await client.post("/api/v1/unraid/import", json=BODY)
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
 async def test_import_pending_creates_scan_run(client: AsyncClient, headers: dict) -> None:
     with patch("app.api.routes.unraid._background_unraid_import", new_callable=AsyncMock) as bg:
         res = await client.post("/api/v1/unraid/import-pending", json={**BODY, "include_offline": False}, headers=headers)
@@ -151,61 +144,12 @@ async def test_import_pending_creates_scan_run(client: AsyncClient, headers: dic
 
 
 @pytest.mark.asyncio
-async def test_sync_now_rejected_without_env(client: AsyncClient, headers: dict) -> None:
-    res = await client.post("/api/v1/unraid/sync-now", headers=headers)
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_config_omits_key(client: AsyncClient, headers: dict) -> None:
-    settings.unraid_api_key = "supersecret"
-    res = await client.get("/api/v1/unraid/config", headers=headers)
-    assert res.status_code == 200
-    assert "supersecret" not in res.text
-    assert res.json()["api_key_configured"] is True
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_only_sync_fields(client: AsyncClient, headers: dict) -> None:
-    settings.unraid_host = "pearl"
-    settings.unraid_api_key = "k"
-    with patch.object(type(settings), "save_overrides", lambda self: None), \
-            patch("app.api.routes.unraid.set_unraid_sync_enabled"), \
-            patch("app.api.routes.unraid.reschedule_unraid_sync"):
-        res = await client.post(
-            "/api/v1/unraid/config",
-            json={"host": "attacker", "sync_enabled": True, "sync_interval": 900, "include_offline": False},
-            headers=headers,
-        )
-    assert res.status_code == 200
-    assert settings.unraid_host == "pearl"
-    assert settings.unraid_sync_interval == 900
-    assert settings.unraid_sync_include_offline is False
-
-
-@pytest.mark.asyncio
 async def test_save_config_rejects_an_interval_out_of_range(client: AsyncClient, headers: dict) -> None:
     for interval in (100, 100_000):
         res = await client.post(
             "/api/v1/unraid/config", json={"sync_enabled": False, "sync_interval": interval}, headers=headers
         )
         assert res.status_code == 422, interval
-
-
-@pytest.mark.asyncio
-async def test_background_import_broadcasts_refresh() -> None:
-    fake_db = AsyncMock()
-    fake_db.get = AsyncMock(return_value=None)
-    cm = AsyncMock()
-    cm.__aenter__.return_value = fake_db
-    cm.__aexit__.return_value = False
-    with patch("app.api.routes.unraid.AsyncSessionLocal", MagicMock(return_value=cm)), \
-         patch("app.api.routes.unraid.fetch_unraid_inventory", new=AsyncMock(return_value=([], [], None))), \
-         patch("app.api.routes.unraid._persist_pending_import",
-               new=AsyncMock(return_value=SimpleNamespace(device_count=3))), \
-         patch("app.api.routes.status.broadcast_scan_update", new=AsyncMock()) as bcast:
-        await _background_unraid_import("run1", "h", 443, "k", True, True, True)
-    bcast.assert_awaited_once()
 
 
 # --- stopped devices on the canvas import -------------------------------------

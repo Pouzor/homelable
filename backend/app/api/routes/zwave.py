@@ -1,7 +1,6 @@
 """FastAPI router for Z-Wave JS UI (zwavejs2mqtt) import."""
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -11,8 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.core.scheduler import reschedule_zwave_sync, set_zwave_sync_enabled
-from app.db.database import AsyncSessionLocal, get_db
+from app.db.database import get_db
 from app.db.models import InventoryDevice, InventoryDeviceLink, Node, ScanRun
 from app.schemas.scan import ScanRunResponse
 from app.schemas.zwave import (
@@ -28,6 +26,7 @@ from app.schemas.zwave import (
     ZwaveTestConnectionResponse,
 )
 from app.services.discovery_sources import add_source
+from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
 from app.services.inventory_sync import attach_device_ids
 from app.services.node_dedupe import dedupe_nodes_by_device
 from app.services.zwave_service import (
@@ -48,6 +47,13 @@ async def _is_drawn(db: AsyncSession, device_id: str) -> bool:
 
 
 router = APIRouter()
+
+IMPORTER = Importer(
+    kind="zwave",
+    label="Z-Wave",
+    ready=lambda: bool(settings.zwave_mqtt_host),
+    missing="no Z-Wave MQTT host configured",
+)
 
 
 @router.post("/import", response_model=ZwaveImportResponse)
@@ -104,14 +110,7 @@ async def import_zwave_to_pending(
     _: str = Depends(get_current_user),
 ) -> ScanRun:
     """Queue a Z-Wave pending import as a background scan run (kind=zwave)."""
-    run = ScanRun(
-        status="running",
-        kind="zwave",
-        ranges=[f"{payload.mqtt_host}:{payload.mqtt_port}"],
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    run = await open_run(db, "zwave", f"{payload.mqtt_host}:{payload.mqtt_port}")
     background_tasks.add_task(_background_zwave_import, run.id, payload)
     return run
 
@@ -146,53 +145,39 @@ async def sync_zwave_now(
     from ``settings`` (env) rather than the request body — the manual
     counterpart to the scheduled auto-sync job. Requires the env host to be set.
     """
-    if not settings.zwave_mqtt_host:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot sync: no Z-Wave MQTT host configured on the server.",
-        )
+    IMPORTER.require_env()
     payload = env_import_request()
-    run = ScanRun(
-        status="running",
-        kind="zwave",
-        ranges=[f"{payload.mqtt_host}:{payload.mqtt_port}"],
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    run = await open_run(db, "zwave", f"{payload.mqtt_host}:{payload.mqtt_port}")
     background_tasks.add_task(_background_zwave_import, run.id, payload)
     return run
 
 
+async def auto_sync() -> None:
+    """The scheduled sync, from the env config."""
+    if IMPORTER.auto_sync_ready():
+        payload = env_import_request()
+        await IMPORTER.sync_from_env(f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload))
+
+
+def _import_job(payload: ZwaveImportRequest) -> Job:
+    async def job(db: AsyncSession) -> JobOutcome:
+        nodes_raw, edges_raw = await fetch_zwave_network(
+            mqtt_host=payload.mqtt_host,
+            mqtt_port=payload.mqtt_port,
+            prefix=payload.prefix,
+            gateway_name=payload.gateway_name,
+            username=payload.mqtt_username,
+            password=payload.mqtt_password,
+            tls=payload.mqtt_tls,
+            tls_insecure=payload.mqtt_tls_insecure,
+        )
+        result = await _persist_pending_import(db, nodes_raw, edges_raw)
+        return JobOutcome(result.device_count)
+    return job
+
+
 async def _background_zwave_import(run_id: str, payload: ZwaveImportRequest) -> None:
-    async with AsyncSessionLocal() as db:
-        try:
-            nodes_raw, edges_raw = await fetch_zwave_network(
-                mqtt_host=payload.mqtt_host,
-                mqtt_port=payload.mqtt_port,
-                prefix=payload.prefix,
-                gateway_name=payload.gateway_name,
-                username=payload.mqtt_username,
-                password=payload.mqtt_password,
-                tls=payload.mqtt_tls,
-                tls_insecure=payload.mqtt_tls_insecure,
-            )
-            result = await _persist_pending_import(db, nodes_raw, edges_raw)
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "done"
-                run.devices_found = result.device_count
-                run.finished_at = datetime.now(timezone.utc)
-                await db.commit()
-        except Exception as exc:
-            logger.exception("Z-Wave import %s failed", run_id)
-            await db.rollback()
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "error"
-                run.error = str(exc)[:500]
-                run.finished_at = datetime.now(timezone.utc)
-                await db.commit()
+    await run_import_job(run_id, "Z-Wave", _import_job(payload))
 
 
 async def _persist_pending_import(
@@ -369,21 +354,9 @@ async def save_zwave_config(
     accepted or persisted here — enabling auto-sync requires the MQTT host
     already set in the server env, since the scheduled job reads it from there.
     """
-    if payload.sync_enabled and not settings.zwave_mqtt_host:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot enable auto-sync: no Z-Wave MQTT host configured in the server env.",
-        )
-    try:
-        settings.zwave_sync_enabled = payload.sync_enabled
-        settings.zwave_sync_interval = payload.sync_interval
-        settings.save_overrides()
-        set_zwave_sync_enabled(payload.sync_enabled)
-        if payload.sync_enabled:
-            reschedule_zwave_sync(payload.sync_interval)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    IMPORTER.save_sync(
+        enabled=payload.sync_enabled,
+        interval=payload.sync_interval,
+    )
 
     return await get_zwave_config()

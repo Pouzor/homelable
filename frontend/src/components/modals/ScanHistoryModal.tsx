@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { RefreshCw, X, Loader2, StopCircle, Clock, ScanLine, Network, RadioTower, Server, Wifi, HardDrive, Router, Waypoints, Inbox } from 'lucide-react'
+import { RefreshCw, X, Loader2, StopCircle, Clock, ScanLine, Inbox } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { scanApi } from '@/api/client'
 import { useCanvasStore } from '@/stores/canvasStore'
+import { IMPORTERS, importerOfRun, type ImporterKey } from '@/utils/importers'
 import { toast } from 'sonner'
 
 export interface ScanRun {
@@ -26,30 +28,16 @@ interface ScanHistoryModalProps {
   demoRuns?: ScanRun[]
 }
 
-type KindFilter = 'all' | 'ip' | 'zigbee' | 'zwave' | 'proxmox' | 'unifi' | 'unraid' | 'omada' | 'tailscale'
+type RunKind = 'ip' | ImporterKey
+type KindFilter = 'all' | RunKind
 
-/** Normalise a ScanRun.kind into one of the known display kinds. */
-function runKind(kind: string | undefined): 'ip' | 'zigbee' | 'zwave' | 'proxmox' | 'unifi' | 'unraid' | 'omada' | 'tailscale' {
-  return kind === 'zigbee' ? 'zigbee'
-    : kind === 'zwave' ? 'zwave'
-    : kind === 'proxmox' ? 'proxmox'
-    : kind === 'unifi' ? 'unifi'
-    : kind === 'unraid' ? 'unraid'
-    : kind === 'omada' ? 'omada'
-    : kind === 'tailscale' ? 'tailscale'
-    : 'ip'
+/** How a run shows: its importer's, else an IP scan's. */
+function runMeta(kind: string | undefined): { kind: RunKind; label: string; color: string; Icon: LucideIcon } {
+  const importer = importerOfRun(kind)
+  return importer
+    ? { kind: importer.key, label: importer.name, color: importer.accent, Icon: importer.icon }
+    : { kind: 'ip', label: 'IP', color: '#a855f7', Icon: ScanLine }
 }
-
-const KIND_META = {
-  ip: { label: 'IP', color: '#a855f7' },
-  zigbee: { label: 'Zigbee', color: '#00d4ff' },
-  zwave: { label: 'Z-Wave', color: '#ff6e00' },
-  proxmox: { label: 'Proxmox', color: '#e57000' },
-  unifi: { label: 'UniFi', color: '#0559c9' },
-  unraid: { label: 'Unraid', color: '#e22828' },
-  omada: { label: 'Omada', color: '#21b6c4' },
-  tailscale: { label: 'Tailscale', color: '#0d9488' },
-} as const
 type StatusFilter = 'all' | 'running' | 'done' | 'error' | 'cancelled'
 
 const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
@@ -63,13 +51,7 @@ const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
 const KIND_FILTERS: { key: KindFilter; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'ip', label: 'IP' },
-  { key: 'zigbee', label: 'Zigbee' },
-  { key: 'zwave', label: 'Z-Wave' },
-  { key: 'proxmox', label: 'Proxmox' },
-  { key: 'unifi', label: 'UniFi' },
-  { key: 'unraid', label: 'Unraid' },
-  { key: 'omada', label: 'Omada' },
-  { key: 'tailscale', label: 'Tailscale' },
+  ...IMPORTERS.map((i) => ({ key: i.key, label: i.name })),
 ]
 
 function statusColor(s: string): string {
@@ -125,8 +107,9 @@ export function ScanHistoryModal({ open, onClose, demoRuns }: ScanHistoryModalPr
           toast.error(`Scan failed: ${run.error ?? 'unknown error'}`)
         }
         if (prev?.status === 'running' && run.status === 'done') {
-          if (run.kind === 'zigbee' || run.kind === 'zwave' || run.kind === 'proxmox' || run.kind === 'unifi' || run.kind === 'unraid' || run.kind === 'omada' || run.kind === 'tailscale') {
-            const kindLabel = KIND_META[runKind(run.kind)].label
+          const importer = importerOfRun(run.kind)
+          if (importer) {
+            const kindLabel = importer.name
             const label = run.label ? `${kindLabel} (${run.label})` : kindLabel
             // A done run can still carry a non-fatal advisory (e.g. Proxmox
             // imported hosts but the token couldn't see any VMs/LXC).
@@ -187,8 +170,7 @@ export function ScanHistoryModal({ open, onClose, demoRuns }: ScanHistoryModalPr
   }
 
   const filtered = runs.filter((r) => {
-    const k = runKind(r.kind)
-    if (kindFilter !== 'all' && k !== kindFilter) return false
+    if (kindFilter !== 'all' && runMeta(r.kind).kind !== kindFilter) return false
     if (statusFilter !== 'all' && r.status !== statusFilter) return false
     return true
   })
@@ -260,9 +242,8 @@ export function ScanHistoryModal({ open, onClose, demoRuns }: ScanHistoryModalPr
             </div>
           )}
           {filtered.map((r) => {
-            const kind = runKind(r.kind)
-            const meta = KIND_META[kind]
-            const KindIcon = kind === 'zigbee' ? Network : kind === 'zwave' ? RadioTower : kind === 'proxmox' ? Server : kind === 'unifi' ? Wifi : kind === 'unraid' ? HardDrive : kind === 'omada' ? Router : kind === 'tailscale' ? Waypoints : ScanLine
+            const meta = runMeta(r.kind)
+            const KindIcon = meta.Icon
             return (
               <div key={r.id} className="rounded-lg border border-border bg-popover p-3">
                 <div className="flex items-center gap-2">

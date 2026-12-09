@@ -6,25 +6,20 @@
  * matching filter and renders one badge per source.
  */
 import type { InventoryEntry } from '@/components/modals/InventoryDeviceModal'
+import { IMPORTERS, importerOfSource, type ImporterKey } from '@/utils/importers'
 
-export type SourceBucket = 'ip' | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'tailscale' | 'rack' | 'canvas'
+export type SourceBucket = 'ip' | ImporterKey | 'rack' | 'canvas'
 
 export const SOURCE_META: Record<SourceBucket, { color: string; label: string }> = {
-  zigbee: { color: '#00d4ff', label: 'ZIGBEE' },
-  zwave: { color: '#ff6e00', label: 'Z-WAVE' },
-  proxmox: { color: '#e57000', label: 'PROXMOX' },
-  unraid: { color: '#e22828', label: 'UNRAID' },
-  unifi: { color: '#0559c9', label: 'UNIFI' },
-  omada: { color: '#21b6c4', label: 'OMADA' },
-  tailscale: { color: '#0d9488', label: 'TAILSCALE' },
   ip: { color: '#a855f7', label: 'IP' },
+  ...Object.fromEntries(IMPORTERS.map((i) => [i.key, { color: i.accent, label: i.name.toUpperCase() }])),
   rack: { color: '#39d353', label: 'RACK' },
   // Documented straight on a canvas — no scan ever saw it.
   canvas: { color: '#8b949e', label: 'CANVAS' },
-}
+} as Record<SourceBucket, { color: string; label: string }>
 
 // Stable badge order (IP first — it's the primary discovery path).
-const SOURCE_ORDER: SourceBucket[] = ['ip', 'proxmox', 'unraid', 'unifi', 'omada', 'tailscale', 'zigbee', 'zwave', 'rack', 'canvas']
+export const SOURCE_ORDER: readonly SourceBucket[] = ['ip', ...IMPORTERS.map((i) => i.key), 'rack', 'canvas']
 
 /** Every source bucket that has observed this device. A device found by both an
  *  IP scan and a Proxmox import returns {ip, proxmox}. */
@@ -34,21 +29,11 @@ export function sourceBuckets(d: InventoryEntry): Set<SourceBucket> {
     : d.discovery_source ? [d.discovery_source] : []
   const buckets = new Set<SourceBucket>()
   for (const s of raw) {
-    if (s === 'zwave') buckets.add('zwave')
-    else if (s === 'zigbee') buckets.add('zigbee')
-    else if (s === 'proxmox') buckets.add('proxmox')
-    else if (s === 'unraid') buckets.add('unraid')
-    // UniFi infrastructure ('unifi') and clients ('unifi-client') share one
-    // bucket — the type filter already separates ap/switch/router from hosts.
-    else if (s === 'unifi' || s === 'unifi-client') buckets.add('unifi')
-    // Same for Omada gear ('omada') and clients ('omada-client').
-    else if (s === 'omada' || s === 'omada-client') buckets.add('omada')
-    else if (s === 'tailscale') buckets.add('tailscale')
-    // Created from a rack canvas: inventory gear that never lands on a
-    // logical canvas.
-    else if (s === 'rack') buckets.add('rack')
-    // Drawn on a canvas rather than discovered.
-    else if (s === 'canvas') buckets.add('canvas')
+    const importer = importerOfSource(s)
+    if (importer) buckets.add(importer.key)
+    // Created from a rack canvas (gear that never lands on a logical canvas),
+    // or drawn on a canvas rather than discovered.
+    else if (s === 'rack' || s === 'canvas') buckets.add(s)
     else buckets.add('ip') // arp / mdns / anything else → IP scan
   }
   if (buckets.size === 0) {

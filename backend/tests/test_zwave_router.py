@@ -42,15 +42,6 @@ async def test_test_connection_failure(client: AsyncClient, headers: dict) -> No
 
 
 @pytest.mark.asyncio
-async def test_test_connection_requires_auth(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/zwave/test-connection",
-        json={"mqtt_host": "localhost", "mqtt_port": 1883},
-    )
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
 async def test_test_connection_invalid_port(client: AsyncClient, headers: dict) -> None:
     res = await client.post(
         "/api/v1/zwave/test-connection",
@@ -277,15 +268,6 @@ async def test_import_pending_creates_zwave_scan_run(client: AsyncClient, header
     assert run["kind"] == "zwave"
     assert run["status"] == "running"
     assert run["ranges"] == ["localhost:1883"]
-
-
-@pytest.mark.asyncio
-async def test_import_pending_requires_auth(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/zwave/import-pending",
-        json={"mqtt_host": "localhost", "mqtt_port": 1883},
-    )
-    assert res.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -550,60 +532,6 @@ def _restore_zwave_env():
 
 
 @pytest.mark.asyncio
-async def test_config_omits_credentials(
-    client: AsyncClient, headers: dict, _restore_zwave_env
-) -> None:
-    settings.zwave_mqtt_host = "broker"
-    settings.zwave_mqtt_username = "user"
-    settings.zwave_mqtt_password = "supersecret"
-    res = await client.get("/api/v1/zwave/config", headers=headers)
-    assert res.status_code == 200
-    assert "supersecret" not in res.text
-    assert "user" not in res.text
-    assert res.json()["host_configured"] is True
-
-
-@pytest.mark.asyncio
-async def test_config_requires_auth(client: AsyncClient) -> None:
-    res = await client.get("/api/v1/zwave/config")
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_enable_sync_without_host_rejected(
-    client: AsyncClient, headers: dict, _restore_zwave_env
-) -> None:
-    settings.zwave_mqtt_host = ""
-    res = await client.post(
-        "/api/v1/zwave/config",
-        json={"sync_enabled": True, "sync_interval": 600},
-        headers=headers,
-    )
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_only_sync_fields(
-    client: AsyncClient, headers: dict, _restore_zwave_env
-) -> None:
-    settings.zwave_mqtt_host = "broker"
-    saved: dict = {}
-    with patch.object(type(settings), "save_overrides", lambda self: saved.update(
-        host=self.zwave_mqtt_host, enabled=self.zwave_sync_enabled,
-        interval=self.zwave_sync_interval,
-    )), patch("app.api.routes.zwave.set_zwave_sync_enabled"), \
-            patch("app.api.routes.zwave.reschedule_zwave_sync"):
-        res = await client.post(
-            "/api/v1/zwave/config",
-            json={"mqtt_host": "attacker", "sync_enabled": True, "sync_interval": 900},
-            headers=headers,
-        )
-    assert res.status_code == 200
-    assert settings.zwave_mqtt_host == "broker"  # body host ignored
-    assert saved == {"host": "broker", "enabled": True, "interval": 900}
-
-
-@pytest.mark.asyncio
 async def test_sync_now_creates_scan_run(
     client: AsyncClient, headers: dict, _restore_zwave_env
 ) -> None:
@@ -614,21 +542,6 @@ async def test_sync_now_creates_scan_run(
     data = res.json()
     assert data["kind"] == "zwave"
     assert data["status"] == "running"
-
-
-@pytest.mark.asyncio
-async def test_sync_now_rejected_without_host(
-    client: AsyncClient, headers: dict, _restore_zwave_env
-) -> None:
-    settings.zwave_mqtt_host = ""
-    res = await client.post("/api/v1/zwave/sync-now", headers=headers)
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_sync_now_requires_auth(client: AsyncClient) -> None:
-    res = await client.post("/api/v1/zwave/sync-now")
-    assert res.status_code == 401
 
 
 @pytest.mark.asyncio

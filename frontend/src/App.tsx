@@ -35,6 +35,7 @@ import { UnifiImportModal } from '@/components/unifi/UnifiImportModal'
 import { OmadaImportModal } from '@/components/omada/OmadaImportModal'
 import { TailscaleImportModal } from '@/components/tailscale/TailscaleImportModal'
 import { ImportSourceModal, type ImportSourceKey } from '@/components/modals/ImportSourceModal'
+import { IMPORTER } from '@/utils/importers'
 import { GroupRectModal, type GroupRectFormData } from '@/components/modals/GroupRectModal'
 import { TextModal, type TextFormData } from '@/components/modals/TextModal'
 import { ThemeModal } from '@/components/modals/ThemeModal'
@@ -166,13 +167,8 @@ export default function App() {
   const [scanConfigOpen, setScanConfigOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [exportModalOpen, setExportModalOpen] = useState(false)
-  const [zigbeeImportOpen, setZigbeeImportOpen] = useState(false)
-  const [zwaveImportOpen, setZwaveImportOpen] = useState(false)
-  const [proxmoxImportOpen, setProxmoxImportOpen] = useState(false)
-  const [unraidImportOpen, setUnraidImportOpen] = useState(false)
-  const [unifiImportOpen, setUnifiImportOpen] = useState(false)
-  const [omadaImportOpen, setOmadaImportOpen] = useState(false)
-  const [tailscaleImportOpen, setTailscaleImportOpen] = useState(false)
+  // The one import modal open, if any.
+  const [openImporter, setOpenImporter] = useState<ImportSourceKey | null>(null)
   const [importPickerOpen, setImportPickerOpen] = useState(false)
 
   // Declare handleSave before the Ctrl+S effect so it is in scope.
@@ -377,17 +373,16 @@ export default function App() {
     void loadDesignsAndCanvasRef.current()
   }, [])
 
+  const closeImporter = useCallback(() => setOpenImporter(null), [])
+  const importStarted = (key: ImportSourceKey) => () => {
+    toast.success(`${IMPORTER[key].name} import started — check Scan History for results`)
+  }
+
   /** The picker hands off to the source's own modal and gets out of the way —
    *  it is a menu, not a step the user has to come back through. */
   const openImportSource = useCallback((source: ImportSourceKey) => {
     setImportPickerOpen(false)
-    if (source === 'zigbee') setZigbeeImportOpen(true)
-    else if (source === 'zwave') setZwaveImportOpen(true)
-    else if (source === 'proxmox') setProxmoxImportOpen(true)
-    else if (source === 'unraid') setUnraidImportOpen(true)
-    else if (source === 'omada') setOmadaImportOpen(true)
-    else if (source === 'tailscale') setTailscaleImportOpen(true)
-    else setUnifiImportOpen(true)
+    setOpenImporter(source)
   }, [])
 
   // Bridge the Getting Started tour steps to the App's modal controls. The overlay
@@ -401,7 +396,7 @@ export default function App() {
       setTourInventoryDemo(false)
       setEditNodeId(null)
       setThemeModalOpen(false)
-      setZigbeeImportOpen(false)
+      setOpenImporter(null)
       setImportPickerOpen(false)
       // The Documentation steps replace the whole main pane; every other step
       // anchors on the toolbar or the canvas, so put the view back first.
@@ -1419,75 +1414,50 @@ export default function App() {
         )}
 
         {!STANDALONE && (
-          <ZigbeeImportModal
-            open={zigbeeImportOpen}
-            onClose={() => setZigbeeImportOpen(false)}
-            onAddToCanvas={handleZigbeeAddToCanvas}
-            onInventoryImported={() => {
-              toast.success('Zigbee import started — check Scan History for results')
-            }}
-          />
-        )}
-
-        {!STANDALONE && (
-          <ZwaveImportModal
-            open={zwaveImportOpen}
-            onClose={() => setZwaveImportOpen(false)}
-            onAddToCanvas={handleZwaveAddToCanvas}
-            onInventoryImported={() => {
-              toast.success('Z-Wave import started — check Scan History for results')
-            }}
-          />
-        )}
-
-        {!STANDALONE && (
-          <ProxmoxImportModal
-            open={proxmoxImportOpen}
-            onClose={() => setProxmoxImportOpen(false)}
-            onAddToCanvas={handleProxmoxAddToCanvas}
-            onInventoryImported={() => {
-              toast.success('Proxmox import started — check Scan History for results')
-            }}
-          />
-        )}
-
-        {!STANDALONE && (
-          <UnraidImportModal
-            open={unraidImportOpen}
-            onClose={() => setUnraidImportOpen(false)}
-            onAddToCanvas={handleUnraidAddToCanvas}
-            onInventoryImported={() => {
-              toast.success('Unraid import started - check Scan History for results')
-            }}
-          />
-        )}
-
-        {!STANDALONE && (
-          <UnifiImportModal
-            open={unifiImportOpen}
-            onClose={() => setUnifiImportOpen(false)}
-            // The UniFi import is synchronous and already reports its counts,
-            // so land the user on what it just created.
-            onInventoryImported={() => openInventoryModal()}
-          />
-        )}
-
-        {!STANDALONE && (
-          <OmadaImportModal
-            open={omadaImportOpen}
-            onClose={() => setOmadaImportOpen(false)}
-            // Synchronous like the UniFi import: land on what it just created.
-            onInventoryImported={() => openInventoryModal()}
-          />
-        )}
-
-        {!STANDALONE && (
-          <TailscaleImportModal
-            open={tailscaleImportOpen}
-            onClose={() => setTailscaleImportOpen(false)}
-            // Synchronous like UniFi: land the user on what it just created.
-            onInventoryImported={() => openInventoryModal()}
-          />
+          <>
+            {/* Proxmox, Unraid and the meshes import in the background and
+                report in Scan History; the controllers answer at once, so they
+                land the user on what they just created. */}
+            <ZigbeeImportModal
+              open={openImporter === 'zigbee'}
+              onClose={closeImporter}
+              onAddToCanvas={handleZigbeeAddToCanvas}
+              onInventoryImported={importStarted('zigbee')}
+            />
+            <ZwaveImportModal
+              open={openImporter === 'zwave'}
+              onClose={closeImporter}
+              onAddToCanvas={handleZwaveAddToCanvas}
+              onInventoryImported={importStarted('zwave')}
+            />
+            <ProxmoxImportModal
+              open={openImporter === 'proxmox'}
+              onClose={closeImporter}
+              onAddToCanvas={handleProxmoxAddToCanvas}
+              onInventoryImported={importStarted('proxmox')}
+            />
+            <UnraidImportModal
+              open={openImporter === 'unraid'}
+              onClose={closeImporter}
+              onAddToCanvas={handleUnraidAddToCanvas}
+              onInventoryImported={importStarted('unraid')}
+            />
+            <UnifiImportModal
+              open={openImporter === 'unifi'}
+              onClose={closeImporter}
+              onInventoryImported={() => openInventoryModal()}
+            />
+            <OmadaImportModal
+              open={openImporter === 'omada'}
+              onClose={closeImporter}
+              onInventoryImported={() => openInventoryModal()}
+            />
+            <TailscaleImportModal
+              open={openImporter === 'tailscale'}
+              onClose={closeImporter}
+              onInventoryImported={() => openInventoryModal()}
+            />
+          </>
         )}
 
         {!STANDALONE && (

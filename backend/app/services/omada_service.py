@@ -21,13 +21,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.services.mac_utils import normalize_mac
-from app.services.zigbee_service import merge_zigbee_properties
 
 logger = logging.getLogger(__name__)
 
-# Same NodeProperty shape and the same visibility-preservation rules, so the
-# re-sync update path reuses the contract verbatim.
-merge_omada_properties = merge_zigbee_properties
 
 # discovery_source values. Infrastructure and clients are told apart in the
 # data; the UI buckets both under one Omada filter.
