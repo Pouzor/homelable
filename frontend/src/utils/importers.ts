@@ -19,6 +19,8 @@ export interface Importer {
   product: string
   icon: LucideIcon
   accent: string
+  /** Text drawn on an `accent` fill (the import button): whichever reads on it. */
+  onAccent: string
   /** Every `discovery_source` it writes; they share one inventory bucket. */
   sources: readonly string[]
   /** Tooltip of its inventory source filter. */
@@ -44,6 +46,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Zigbee2MQTT',
     icon: Network,
     accent: '#00d4ff',
+    onAccent: '#0d1117',
     sources: ['zigbee'],
     tile: {
       brandSlug: 'zigbee2mqtt',
@@ -60,6 +63,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Z-Wave JS',
     icon: RadioTower,
     accent: '#ff6e00',
+    onAccent: '#0d1117',
     sources: ['zwave'],
     tile: {
       brandSlug: 'z-wave-js-ui',
@@ -75,6 +79,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Proxmox VE',
     icon: Server,
     accent: '#e57000',
+    onAccent: '#0d1117',
     sources: ['proxmox'],
     tile: {
       brandSlug: 'proxmox',
@@ -89,6 +94,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Unraid',
     icon: HardDrive,
     accent: '#e22828',
+    onAccent: '#0d1117',
     sources: ['unraid'],
     filterTitle: 'Imported from an Unraid server - Docker containers',
     tile: {
@@ -104,6 +110,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'UniFi',
     icon: Wifi,
     accent: '#0559c9',
+    onAccent: '#ffffff',
     // Gear and clients share one bucket: the type filter already separates
     // ap/switch/router from hosts.
     sources: ['unifi', 'unifi-client'],
@@ -121,6 +128,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Omada',
     icon: Router,
     accent: '#21b6c4',
+    onAccent: '#ffffff',
     sources: ['omada', 'omada-client'],
     filterTitle: 'Imported from an Omada controller — gear and clients',
     tile: {
@@ -136,6 +144,7 @@ export const IMPORTERS: readonly Importer[] = [
     product: 'Tailscale',
     icon: Waypoints,
     accent: '#0d9488',
+    onAccent: '#ffffff',
     sources: ['tailscale'],
     filterTitle: 'Imported from a Tailscale tailnet',
     tile: {

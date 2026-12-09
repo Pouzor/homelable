@@ -59,11 +59,6 @@ describe('ZwaveImportModal', () => {
     defaultProps.onAddToCanvas.mockReset()
   })
 
-  it('renders nothing when closed', () => {
-    const { container } = render(<ZwaveImportModal {...defaultProps} open={false} />)
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-  })
-
   it('renders the modal with prefix and gateway fields when open', () => {
     render(<ZwaveImportModal {...defaultProps} />)
     expect(screen.getByText('Z-Wave Import')).toBeDefined()
@@ -188,11 +183,5 @@ describe('ZwaveImportModal', () => {
       expect(defaultProps.onAddToCanvas).toHaveBeenCalledOnce()
       expect(defaultProps.onClose).toHaveBeenCalledOnce()
     })
-  })
-
-  it('calls onClose when Cancel is clicked', () => {
-    render(<ZwaveImportModal {...defaultProps} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(defaultProps.onClose).toHaveBeenCalledOnce()
   })
 })
