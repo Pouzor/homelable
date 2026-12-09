@@ -174,6 +174,39 @@ describe('OmadaImportModal', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it("shows the backend's reason for a failed import, not axios' status line", async () => {
+    vi.mocked(omadaApi.importToPending).mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 502'), {
+        response: { status: 502, data: { detail: "Site 'Office' not found on the controller (sites: Home)" } },
+      }),
+    )
+    render(<OmadaImportModal {...defaultProps} />)
+    typeUrl()
+    fireEvent.click(screen.getByRole('button', { name: /import to inventory/i }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("Site 'Office' not found on the controller (sites: Home)"),
+    )
+  })
+
+  it("shows the backend's reason when the connection test is refused", async () => {
+    vi.mocked(omadaApi.testConnection).mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 400'), {
+        response: {
+          status: 400,
+          data: { detail: "No Omada client secret provided, and the server's is only used for OMADA_URL." },
+        },
+      }),
+    )
+    render(<OmadaImportModal {...defaultProps} />)
+    typeUrl()
+    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
+
+    expect(
+      await screen.findByText("No Omada client secret provided, and the server's is only used for OMADA_URL."),
+    ).toBeInTheDocument()
+  })
+
   it('refuses to call the API without a URL', () => {
     render(<OmadaImportModal {...defaultProps} />)
     fireEvent.click(screen.getByRole('button', { name: /import to inventory/i }))

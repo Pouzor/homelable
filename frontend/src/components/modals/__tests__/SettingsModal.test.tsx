@@ -612,4 +612,21 @@ describe('SettingsModal — Omada', () => {
     await waitFor(() => expect(omadaApi.syncNow).toHaveBeenCalledOnce())
     expect(toast.success).toHaveBeenCalledWith('Omada sync done — 3 device(s), 7 client(s)')
   })
+
+  it("shows the controller's reason when a manual re-sync fails", async () => {
+    vi.mocked(omadaApi.getConfig).mockResolvedValue(config() as never)
+    vi.mocked(omadaApi.syncNow).mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 502'), {
+        response: { status: 502, data: { detail: 'Authorization failed: invalid secret (error -44106)' } },
+      }),
+    )
+    render(<SettingsModal open onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: /re-sync now/i }))
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Failed to run Omada sync — Authorization failed: invalid secret (error -44106)',
+      ),
+    )
+  })
 })

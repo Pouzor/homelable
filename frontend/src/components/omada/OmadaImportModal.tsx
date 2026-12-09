@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { omadaApi, type OmadaImportModes } from '@/api/client'
 import { toast } from 'sonner'
 import { isCloudControllerUrl } from '@/utils/omada'
+import { apiErrorDetail } from '@/utils/apiError'
 
 const ACCENT = '#21b6c4'
 
@@ -101,7 +102,7 @@ export function OmadaImportModal({ open, onClose, onInventoryImported }: OmadaIm
       setCounts(res.data.counts || {})
     } catch (e) {
       setConnectionStatus('fail')
-      setConnectionMsg(e instanceof Error ? e.message : 'Connection failed')
+      setConnectionMsg(apiErrorDetail(e, 'Connection failed'))
       setCounts({})
     }
   }
@@ -120,7 +121,7 @@ export function OmadaImportModal({ open, onClose, onInventoryImported }: OmadaIm
       onInventoryImported?.()
       handleClose()
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Omada import failed')
+      toast.error(apiErrorDetail(e, 'Omada import failed'))
     } finally {
       setImporting(false)
     }

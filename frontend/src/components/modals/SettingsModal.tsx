@@ -21,6 +21,7 @@ import {
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useWalkthroughStore } from '@/stores/walkthroughStore'
 import { toast } from 'sonner'
+import { apiErrorDetail } from '@/utils/apiError'
 import { GitSyncSettings } from './GitSyncSettings'
 import {
   type AlignmentSettings,
@@ -328,8 +329,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       const res = await omadaApi.syncNow()
       const { infra_count, client_count } = res.data
       toast.success(`Omada sync done — ${infra_count} device(s), ${client_count} client(s)`)
-    } catch {
-      toast.error('Failed to run Omada sync')
+    } catch (e) {
+      toast.error(`Failed to run Omada sync — ${apiErrorDetail(e, 'unknown error')}`)
     } finally {
       setOmSyncing(false)
     }
