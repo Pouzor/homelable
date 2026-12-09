@@ -44,6 +44,17 @@ from the right panel.
 1. An Omada controller with the **Open API**: Settings > Platform Integration.
 2. A **client-mode application** created there, with access to the sites to
    import. Note its **Client ID** and **Client Secret**.
+
+   Its role needs the view-only permissions of the lists it reads. The Open API
+   asks for:
+
+   | List | Any one of |
+   |------|------------|
+   | Devices (infrastructure) | *Site Device Manager View Only*, *MSP Device Manager View Only* |
+   | Clients | *Site Clients Manager View Only*, *Site Device Manager View Only* |
+
+   *Site Device Manager View Only* alone covers both. A role that only *views*
+   is enough: the import never changes anything on the controller.
 3. The **Omada ID**, shown on the same page. A local controller publishes it,
    so it may be left blank; a cloud-based controller needs it.
 4. The controller reachable from the Homelable backend:
@@ -126,3 +137,7 @@ in Scan History under **Omada**.
 - **... redirects to ...** - enter the address it names. Redirects are not
   followed, so the secret is never sent to a host you did not enter.
 - **Site 'x' not found** - the message lists the controller's site names.
+- **Omada device list / client list request failed** - the controller refused
+  the list; its own message and error code follow. Most often the application's
+  role lacks the permission above for that list: give it *Site Device Manager
+  View Only*, or untick the source it cannot read.
