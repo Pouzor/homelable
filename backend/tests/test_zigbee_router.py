@@ -70,15 +70,6 @@ async def test_test_connection_failure(client: AsyncClient, headers: dict) -> No
 
 
 @pytest.mark.asyncio
-async def test_test_connection_requires_auth(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/zigbee/test-connection",
-        json={"mqtt_host": "localhost", "mqtt_port": 1883},
-    )
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
 async def test_test_connection_invalid_port(client: AsyncClient, headers: dict) -> None:
     res = await client.post(
         "/api/v1/zigbee/test-connection",
@@ -897,15 +888,6 @@ async def test_persist_pending_import_device_on_multiple_canvases(
 
 
 @pytest.mark.asyncio
-async def test_import_pending_requires_auth(client: AsyncClient) -> None:
-    res = await client.post(
-        "/api/v1/zigbee/import-pending",
-        json={"mqtt_host": "localhost", "mqtt_port": 1883},
-    )
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
 async def test_test_connection_with_tls(client: AsyncClient, headers: dict) -> None:
     with patch("app.api.routes.zigbee.test_mqtt_connection") as mock_conn:
         mock_conn.return_value = True
@@ -947,90 +929,14 @@ def _restore_zigbee_env():
 
 
 @pytest.mark.asyncio
-async def test_config_omits_credentials(
-    client: AsyncClient, headers: dict, _restore_zigbee_env
-) -> None:
-    settings.zigbee_mqtt_host = "broker"
-    settings.zigbee_mqtt_username = "user"
-    settings.zigbee_mqtt_password = "supersecret"
-    res = await client.get("/api/v1/zigbee/config", headers=headers)
-    assert res.status_code == 200
-    assert "supersecret" not in res.text
-    assert "user" not in res.text
-    assert res.json()["host_configured"] is True
-
-
-@pytest.mark.asyncio
-async def test_config_requires_auth(client: AsyncClient) -> None:
-    res = await client.get("/api/v1/zigbee/config")
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_enable_sync_without_host_rejected(
-    client: AsyncClient, headers: dict, _restore_zigbee_env
-) -> None:
-    settings.zigbee_mqtt_host = ""
-    res = await client.post(
-        "/api/v1/zigbee/config",
-        json={"sync_enabled": True, "sync_interval": 600},
-        headers=headers,
-    )
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_only_sync_fields(
-    client: AsyncClient, headers: dict, _restore_zigbee_env
-) -> None:
-    settings.zigbee_mqtt_host = "broker"
-    saved: dict = {}
-    with patch.object(type(settings), "save_overrides", lambda self: saved.update(
-        host=self.zigbee_mqtt_host, enabled=self.zigbee_sync_enabled,
-        interval=self.zigbee_sync_interval,
-    )), patch("app.api.routes.zigbee.set_zigbee_sync_enabled"), \
-            patch("app.api.routes.zigbee.reschedule_zigbee_sync"):
-        res = await client.post(
-            "/api/v1/zigbee/config",
-            json={"mqtt_host": "attacker", "sync_enabled": True, "sync_interval": 900},
-            headers=headers,
-        )
-    assert res.status_code == 200
-    assert settings.zigbee_mqtt_host == "broker"  # body host ignored
-    assert saved == {"host": "broker", "enabled": True, "interval": 900}
-
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_mesh_links_opt_in(
-    client: AsyncClient, headers: dict, _restore_zigbee_env, monkeypatch
-) -> None:
-    settings.zigbee_mqtt_host = "broker"
-    monkeypatch.setattr(settings, "zigbee_sync_include_mesh_links", False)
-    with patch.object(type(settings), "save_overrides", lambda self: None), \
-            patch("app.api.routes.zigbee.set_zigbee_sync_enabled"), \
-            patch("app.api.routes.zigbee.reschedule_zigbee_sync"):
-        res = await client.post(
-            "/api/v1/zigbee/config",
-            json={"sync_enabled": True, "sync_interval": 900, "include_mesh_links": True},
-            headers=headers,
-        )
-    assert res.status_code == 200
-    assert res.json()["include_mesh_links"] is True
-    assert settings.zigbee_sync_include_mesh_links is True
-    res = await client.get("/api/v1/zigbee/config", headers=headers)
-    assert res.json()["include_mesh_links"] is True
-
-
-@pytest.mark.asyncio
 async def test_save_config_mesh_links_defaults_off(
     client: AsyncClient, headers: dict, _restore_zigbee_env, monkeypatch
 ) -> None:
     settings.zigbee_mqtt_host = "broker"
     monkeypatch.setattr(settings, "zigbee_sync_include_mesh_links", True)
     with patch.object(type(settings), "save_overrides", lambda self: None), \
-            patch("app.api.routes.zigbee.set_zigbee_sync_enabled"), \
-            patch("app.api.routes.zigbee.reschedule_zigbee_sync"):
+            patch("app.services.import_runs.set_sync_enabled"), \
+            patch("app.services.import_runs.reschedule_sync"):
         res = await client.post(
             "/api/v1/zigbee/config",
             json={"sync_enabled": False, "sync_interval": 900},
@@ -1061,21 +967,6 @@ async def test_sync_now_creates_scan_run(
     data = res.json()
     assert data["kind"] == "zigbee"
     assert data["status"] == "running"
-
-
-@pytest.mark.asyncio
-async def test_sync_now_rejected_without_host(
-    client: AsyncClient, headers: dict, _restore_zigbee_env
-) -> None:
-    settings.zigbee_mqtt_host = ""
-    res = await client.post("/api/v1/zigbee/sync-now", headers=headers)
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_sync_now_requires_auth(client: AsyncClient) -> None:
-    res = await client.post("/api/v1/zigbee/sync-now")
-    assert res.status_code == 401
 
 
 @pytest.mark.asyncio

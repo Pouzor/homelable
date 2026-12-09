@@ -17,13 +17,8 @@ from typing import Any
 
 import httpx
 
-from app.services.zigbee_service import merge_zigbee_properties
-
 logger = logging.getLogger(__name__)
 
-# Same NodeProperty shape and the same visibility-preservation rules, so the
-# re-sync update path reuses the contract verbatim.
-merge_unifi_properties = merge_zigbee_properties
 
 
 class UnifiApiError(ConnectionError):

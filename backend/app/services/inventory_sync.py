@@ -119,6 +119,7 @@ async def find_device_for(
     ip: str | None,
     mac: str | None,
     ieee: str | None,
+    skip_ieee_prefix: str | None = None,
 ) -> InventoryDevice | None:
     """Find the inventory row describing this host, or ``None``.
 
@@ -126,6 +127,11 @@ async def find_device_for(
     bulk-approve skip order so a device is identified the same way everywhere.
     Hidden rows are eligible: a hidden device is still that device, and silently
     minting a second row for it would resurrect the duplicate the user hid.
+
+    ``skip_ieee_prefix``: an ip or mac match never lands on a row keyed with
+    this prefix — a row another device of the same platform owns. Tailscale
+    hands a deleted node's address to a new one, so the address alone must not
+    fold the new node into the old row.
     """
     ip_toks = ip_tokens(ip)
     conds = []
@@ -150,6 +156,11 @@ async def find_device_for(
     for device in candidates:
         if ieee and _same_ieee(device.ieee_address, ieee):
             return device
+    if skip_ieee_prefix:
+        prefix = skip_ieee_prefix.lower()
+        candidates = [
+            d for d in candidates if not (d.ieee_address or "").lower().startswith(prefix)
+        ]
     for device in candidates:
         # "1.2.3.4" must not match "1.2.3.40" — confirm the token, don't trust
         # the SQL `contains`.

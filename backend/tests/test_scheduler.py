@@ -3,34 +3,24 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.scheduler import (
-    _run_omada_sync,
-    _run_proxmox_sync,
+    SYNC_IMPORTERS,
     _run_service_checks,
     _run_status_checks,
-    _run_zigbee_sync,
-    _run_zwave_sync,
-    reschedule_omada_sync,
-    reschedule_proxmox_sync,
+    _run_sync,
     reschedule_service_checks,
     reschedule_status_checks,
-    reschedule_zigbee_sync,
-    reschedule_zwave_sync,
-    set_omada_sync_enabled,
-    set_proxmox_sync_enabled,
+    reschedule_sync,
     set_service_checks_enabled,
-    set_unraid_sync_enabled,
-    set_zigbee_sync_enabled,
-    set_zwave_sync_enabled,
+    set_sync_enabled,
     start_scheduler,
     stop_scheduler,
 )
 from app.db.database import Base
-from app.db.models import InventoryDevice, Node, ScanRun
+from app.db.models import InventoryDevice, Node
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -323,37 +313,27 @@ async def test_run_status_checks_keeps_the_devices_whose_probe_answered(mem_db):
 # start_scheduler / stop_scheduler
 # ---------------------------------------------------------------------------
 
-def test_scheduler_uses_settings_interval():
+def test_scheduler_uses_settings_interval(no_syncs):
     """Scheduler registers the job with the interval from settings."""
     mock_sched = MagicMock()
     with patch("app.core.scheduler.settings") as mock_settings, \
          patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
         mock_settings.status_checker_interval = 45
         mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = False
-        mock_settings.omada_sync_enabled = False
+        no_syncs(mock_settings)
         start_scheduler()
         _, kwargs = mock_sched.add_job.call_args
         assert kwargs["seconds"] == 45
 
 
-def test_start_and_stop_scheduler():
+def test_start_and_stop_scheduler(no_syncs):
     """Scheduler can be started and stopped without errors."""
     mock_sched = MagicMock()
     with patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched), \
          patch("app.core.scheduler.settings") as mock_settings:
         mock_settings.status_checker_interval = 60
         mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = False
-        mock_settings.omada_sync_enabled = False
+        no_syncs(mock_settings)
         start_scheduler()
         stop_scheduler()
         mock_sched.add_job.assert_called_once()
@@ -439,253 +419,18 @@ def test_set_service_checks_enabled_adds_and_removes_job():
         mock_sched.remove_job.assert_called_once_with("service_checks")
 
 
-def test_start_scheduler_adds_service_job_when_enabled():
+def test_start_scheduler_adds_service_job_when_enabled(no_syncs):
     mock_sched = MagicMock()
     with patch("app.core.scheduler.settings") as mock_settings, \
          patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
         mock_settings.status_checker_interval = 60
         mock_settings.service_check_enabled = True
         mock_settings.service_check_interval = 300
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = False
-        mock_settings.omada_sync_enabled = False
+        no_syncs(mock_settings)
         start_scheduler()
     job_ids = [kw.get("id") for _, kw in mock_sched.add_job.call_args_list]
     assert "status_checks" in job_ids
     assert "service_checks" in job_ids
-
-
-# ---------------------------------------------------------------------------
-# Proxmox auto-sync job
-# ---------------------------------------------------------------------------
-
-def test_set_proxmox_sync_enabled_adds_and_removes_job():
-    mock_sched = MagicMock()
-    mock_sched.running = True
-    with patch("app.core.scheduler.scheduler", mock_sched), \
-         patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.proxmox_sync_interval = 3600
-        mock_sched.get_job.return_value = None
-        set_proxmox_sync_enabled(True)
-        mock_sched.add_job.assert_called_once()
-        mock_sched.get_job.return_value = MagicMock()
-        set_proxmox_sync_enabled(False)
-        mock_sched.remove_job.assert_called_once_with("proxmox_sync")
-
-
-def test_reschedule_proxmox_sync_rejects_short_interval():
-    with pytest.raises(ValueError):
-        reschedule_proxmox_sync(60)
-
-
-@pytest.mark.asyncio
-async def test_run_proxmox_sync_skips_when_disabled():
-    with patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.proxmox_sync_enabled = False
-        # Must return before importing/fetching anything.
-        await _run_proxmox_sync()
-
-
-@pytest.mark.asyncio
-async def test_run_proxmox_sync_skips_when_no_token():
-    with patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.proxmox_sync_enabled = True
-        mock_settings.proxmox_host = "pve"
-        mock_settings.proxmox_token_id = ""
-        mock_settings.proxmox_token_secret = ""
-        await _run_proxmox_sync()  # no exception, no fetch
-
-
-def _proxmox_settings(mock_settings):
-    mock_settings.proxmox_sync_enabled = True
-    mock_settings.proxmox_host = "pve"
-    mock_settings.proxmox_port = 8006
-    mock_settings.proxmox_token_id = "root@pam!tok"
-    mock_settings.proxmox_token_secret = "secret"
-    mock_settings.proxmox_verify_tls = False
-
-
-@pytest.mark.asyncio
-async def test_run_proxmox_sync_records_scan_run(mem_db):
-    """Auto-sync must create a ScanRun (kind=proxmox) so it shows in Scan
-    history, then delegate to the shared background import with the run id."""
-    from app.db.models import ScanRun
-
-    with (
-        patch("app.core.scheduler.settings") as mock_settings,
-        patch("app.core.scheduler.AsyncSessionLocal", mem_db),
-        patch(
-            "app.api.routes.proxmox._background_proxmox_import",
-            new_callable=AsyncMock,
-        ) as mock_bg,
-    ):
-        _proxmox_settings(mock_settings)
-        await _run_proxmox_sync()
-
-    # A ScanRun row exists — the missing scan-history trace.
-    async with mem_db() as db:
-        from sqlalchemy import select
-        run = (await db.execute(select(ScanRun))).scalars().one()
-    assert run.kind == "proxmox"
-    assert run.ranges == ["pve:8006"]
-
-    # Delegated to the same background flow the manual /sync-now uses, passing
-    # the run id + env connection settings.
-    mock_bg.assert_awaited_once_with(
-        run.id, "pve", 8006, "root@pam!tok", "secret", False,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Zigbee / Z-Wave auto-sync jobs (MQTT mesh imports)
-# ---------------------------------------------------------------------------
-
-def test_set_zigbee_sync_enabled_adds_and_removes_job():
-    mock_sched = MagicMock()
-    mock_sched.running = True
-    with patch("app.core.scheduler.scheduler", mock_sched), \
-         patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.zigbee_sync_interval = 3600
-        mock_sched.get_job.return_value = None
-        set_zigbee_sync_enabled(True)
-        mock_sched.add_job.assert_called_once()
-        mock_sched.get_job.return_value = MagicMock()
-        set_zigbee_sync_enabled(False)
-        mock_sched.remove_job.assert_called_once_with("zigbee_sync")
-
-
-def test_set_zwave_sync_enabled_adds_and_removes_job():
-    mock_sched = MagicMock()
-    mock_sched.running = True
-    with patch("app.core.scheduler.scheduler", mock_sched), \
-         patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.zwave_sync_interval = 3600
-        mock_sched.get_job.return_value = None
-        set_zwave_sync_enabled(True)
-        mock_sched.add_job.assert_called_once()
-        mock_sched.get_job.return_value = MagicMock()
-        set_zwave_sync_enabled(False)
-        mock_sched.remove_job.assert_called_once_with("zwave_sync")
-
-
-def test_reschedule_zigbee_sync_rejects_short_interval():
-    with pytest.raises(ValueError):
-        reschedule_zigbee_sync(60)
-
-
-def test_reschedule_zwave_sync_rejects_short_interval():
-    with pytest.raises(ValueError):
-        reschedule_zwave_sync(60)
-
-
-@pytest.mark.asyncio
-async def test_run_zigbee_sync_skips_when_disabled():
-    with patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.zigbee_sync_enabled = False
-        await _run_zigbee_sync()  # returns before importing/fetching anything
-
-
-@pytest.mark.asyncio
-async def test_run_zigbee_sync_skips_when_no_host():
-    with patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.zigbee_sync_enabled = True
-        mock_settings.zigbee_mqtt_host = ""
-        await _run_zigbee_sync()  # no exception, no fetch
-
-
-@pytest.mark.asyncio
-async def test_run_zwave_sync_skips_when_no_host():
-    with patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.zwave_sync_enabled = True
-        mock_settings.zwave_mqtt_host = ""
-        await _run_zwave_sync()
-
-
-@pytest.mark.asyncio
-async def test_run_zigbee_sync_records_scan_run(mem_db):
-    """Auto-sync must create a ScanRun (kind=zigbee) so it shows in Scan history,
-    then delegate to the shared background import with the run id + env payload."""
-    from app.db.models import ScanRun
-    from app.schemas.zigbee import ZigbeeImportRequest
-
-    fake_payload = ZigbeeImportRequest(mqtt_host="broker", mqtt_port=1883)
-
-    with (
-        patch("app.core.scheduler.settings") as mock_settings,
-        patch("app.core.scheduler.AsyncSessionLocal", mem_db),
-        patch("app.api.routes.zigbee._background_zigbee_import", new_callable=AsyncMock) as mock_bg,
-        patch("app.api.routes.zigbee.env_import_request", return_value=fake_payload),
-    ):
-        mock_settings.zigbee_sync_enabled = True
-        mock_settings.zigbee_mqtt_host = "broker"
-        mock_settings.zigbee_mqtt_port = 1883
-        await _run_zigbee_sync()
-
-    async with mem_db() as db:
-        from sqlalchemy import select
-        run = (await db.execute(select(ScanRun))).scalars().one()
-    assert run.kind == "zigbee"
-    assert run.ranges == ["broker:1883"]
-    mock_bg.assert_awaited_once_with(run.id, fake_payload)
-
-
-@pytest.mark.asyncio
-async def test_run_zwave_sync_records_scan_run(mem_db):
-    """Auto-sync must create a ScanRun (kind=zwave) then delegate to the shared
-    background import with the run id + env payload."""
-    from app.db.models import ScanRun
-    from app.schemas.zwave import ZwaveImportRequest
-
-    fake_payload = ZwaveImportRequest(mqtt_host="broker", mqtt_port=1883)
-
-    with (
-        patch("app.core.scheduler.settings") as mock_settings,
-        patch("app.core.scheduler.AsyncSessionLocal", mem_db),
-        patch("app.api.routes.zwave._background_zwave_import", new_callable=AsyncMock) as mock_bg,
-        patch("app.api.routes.zwave.env_import_request", return_value=fake_payload),
-    ):
-        mock_settings.zwave_sync_enabled = True
-        mock_settings.zwave_mqtt_host = "broker"
-        mock_settings.zwave_mqtt_port = 1883
-        await _run_zwave_sync()
-
-    async with mem_db() as db:
-        from sqlalchemy import select
-        run = (await db.execute(select(ScanRun))).scalars().one()
-    assert run.kind == "zwave"
-    assert run.ranges == ["broker:1883"]
-    mock_bg.assert_awaited_once_with(run.id, fake_payload)
-
-
-def test_reschedule_zigbee_sync_noop_when_not_running():
-    mock_sched = MagicMock()
-    mock_sched.running = False
-    with patch("app.core.scheduler.scheduler", mock_sched):
-        reschedule_zigbee_sync(600)
-    mock_sched.reschedule_job.assert_not_called()
-
-
-def test_start_scheduler_adds_mesh_jobs_when_enabled():
-    mock_sched = MagicMock()
-    with patch("app.core.scheduler.settings") as mock_settings, \
-         patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
-        mock_settings.status_checker_interval = 60
-        mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = True
-        mock_settings.zigbee_sync_interval = 3600
-        mock_settings.zwave_sync_enabled = True
-        mock_settings.zwave_sync_interval = 3600
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = False
-        mock_settings.omada_sync_enabled = False
-        start_scheduler()
-    job_ids = [kw.get("id") for _, kw in mock_sched.add_job.call_args_list]
-    assert "zigbee_sync" in job_ids
-    assert "zwave_sync" in job_ids
 
 
 # --- reschedule_* validation and not-running guards ---
@@ -729,146 +474,94 @@ def test_reschedule_service_checks_updates_when_job_exists():
     )
 
 
-def test_reschedule_proxmox_sync_noop_when_not_running():
+# ---------------------------------------------------------------------------
+# Importer auto-sync — one job per importer, the same code for all of them
+# ---------------------------------------------------------------------------
+
+KINDS = list(SYNC_IMPORTERS)
+
+
+def _job_seconds(mock_sched: MagicMock, kind: str) -> int:
+    for _, kwargs in mock_sched.add_job.call_args_list:
+        if kwargs.get("id") == f"{kind}_sync":
+            assert kwargs["args"] == [kind]
+            return int(kwargs["seconds"])
+    raise AssertionError(f"{kind}_sync job was not added")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_start_scheduler_adds_only_the_enabled_sync_job_with_a_floored_interval(kind, no_syncs):
+    """A sub-300s interval from .env must not reach the scheduler."""
+    mock_sched = MagicMock()
+    with patch("app.core.scheduler.settings") as mock_settings, \
+         patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
+        mock_settings.status_checker_enabled = False
+        no_syncs(mock_settings)
+        setattr(mock_settings, f"{kind}_sync_enabled", True)
+        setattr(mock_settings, f"{kind}_sync_interval", 5)
+        start_scheduler()
+    assert _job_seconds(mock_sched, kind) == 300
+    assert mock_sched.add_job.call_count == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_set_sync_enabled_adds_then_removes_the_job(kind):
+    mock_sched = MagicMock()
+    mock_sched.running = True
+    mock_sched.get_job.return_value = None
+    with patch("app.core.scheduler.scheduler", mock_sched), \
+         patch("app.core.scheduler.settings") as mock_settings:
+        setattr(mock_settings, f"{kind}_sync_interval", 1800)
+        set_sync_enabled(kind, True)
+        assert _job_seconds(mock_sched, kind) == 1800
+        mock_sched.get_job.return_value = MagicMock()
+        set_sync_enabled(kind, False)
+    mock_sched.remove_job.assert_called_once_with(f"{kind}_sync")
+
+
+def test_set_sync_enabled_does_nothing_when_the_scheduler_is_stopped():
     mock_sched = MagicMock()
     mock_sched.running = False
     with patch("app.core.scheduler.scheduler", mock_sched):
-        reschedule_proxmox_sync(600)
+        set_sync_enabled("unifi", True)
+    mock_sched.add_job.assert_not_called()
+
+
+def test_reschedule_sync_rejects_a_short_interval():
+    with pytest.raises(ValueError):
+        reschedule_sync("unifi", 60)
+
+
+def test_reschedule_sync_noop_when_not_running():
+    mock_sched = MagicMock()
+    mock_sched.running = False
+    with patch("app.core.scheduler.scheduler", mock_sched):
+        reschedule_sync("unifi", 600)
     mock_sched.reschedule_job.assert_not_called()
 
 
-def _unraid_sync_seconds(mock_sched: MagicMock) -> int:
-    for _, kwargs in mock_sched.add_job.call_args_list:
-        if kwargs.get("id") == "unraid_sync":
-            return kwargs["seconds"]
-    raise AssertionError("unraid_sync job was not added")
-
-
-def test_start_scheduler_floors_a_short_unraid_sync_interval():
-    """A sub-300s UNRAID_SYNC_INTERVAL from .env must not reach the scheduler."""
-    mock_sched = MagicMock()
-    with patch("app.core.scheduler.settings") as mock_settings, \
-         patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
-        mock_settings.status_checker_interval = 60
-        mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = True
-        mock_settings.omada_sync_enabled = False
-        mock_settings.unraid_sync_interval = 5
-        start_scheduler()
-        assert _unraid_sync_seconds(mock_sched) == 300
-
-
-def test_start_scheduler_keeps_a_valid_unraid_sync_interval():
-    mock_sched = MagicMock()
-    with patch("app.core.scheduler.settings") as mock_settings, \
-         patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
-        mock_settings.status_checker_interval = 60
-        mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = True
-        mock_settings.omada_sync_enabled = False
-        mock_settings.unraid_sync_interval = 1800
-        start_scheduler()
-        assert _unraid_sync_seconds(mock_sched) == 1800
-
-
-def test_set_unraid_sync_enabled_floors_a_short_interval():
+def test_reschedule_sync_updates_the_running_job():
     mock_sched = MagicMock()
     mock_sched.running = True
-    mock_sched.get_job.return_value = None
-    with patch("app.core.scheduler.scheduler", mock_sched), \
-         patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.unraid_sync_interval = 5
-        set_unraid_sync_enabled(True)
-    assert _unraid_sync_seconds(mock_sched) == 300
-
-
-def _omada_sync_seconds(mock_sched: MagicMock) -> int:
-    for _, kwargs in mock_sched.add_job.call_args_list:
-        if kwargs.get("id") == "omada_sync":
-            return kwargs["seconds"]
-    raise AssertionError("omada_sync job was not added")
-
-
-def test_start_scheduler_adds_the_omada_sync_job_with_a_floored_interval():
-    """A sub-300s OMADA_SYNC_INTERVAL from .env must not reach the scheduler."""
-    mock_sched = MagicMock()
-    with patch("app.core.scheduler.settings") as mock_settings, \
-         patch("app.core.scheduler.AsyncIOScheduler", return_value=mock_sched):
-        mock_settings.status_checker_interval = 60
-        mock_settings.service_check_enabled = False
-        mock_settings.proxmox_sync_enabled = False
-        mock_settings.zigbee_sync_enabled = False
-        mock_settings.zwave_sync_enabled = False
-        mock_settings.unifi_sync_enabled = False
-        mock_settings.unraid_sync_enabled = False
-        mock_settings.omada_sync_enabled = True
-        mock_settings.omada_sync_interval = 5
-        start_scheduler()
-        assert _omada_sync_seconds(mock_sched) == 300
-
-
-def test_set_omada_sync_enabled_adds_then_removes_the_job():
-    mock_sched = MagicMock()
-    mock_sched.running = True
-    mock_sched.get_job.return_value = None
-    with patch("app.core.scheduler.scheduler", mock_sched), \
-         patch("app.core.scheduler.settings") as mock_settings:
-        mock_settings.omada_sync_interval = 1800
-        set_omada_sync_enabled(True)
-        assert _omada_sync_seconds(mock_sched) == 1800
-
-        mock_sched.get_job.return_value = MagicMock()
-        set_omada_sync_enabled(False)
-    mock_sched.remove_job.assert_called_once_with("omada_sync")
-
-
-def test_reschedule_omada_sync_rejects_a_short_interval():
-    with pytest.raises(ValueError):
-        reschedule_omada_sync(60)
+    with patch("app.core.scheduler.scheduler", mock_sched):
+        reschedule_sync("omada", 600)
+    mock_sched.reschedule_job.assert_called_once_with("omada_sync", trigger="interval", seconds=600)
 
 
 @pytest.mark.asyncio
-async def test_run_omada_sync_skips_without_credentials():
-    """Enabled but missing the client secret: no run is recorded, nothing is fetched."""
+@pytest.mark.parametrize("kind", KINDS)
+async def test_run_sync_calls_the_importers_auto_sync(kind):
     with patch("app.core.scheduler.settings") as mock_settings, \
-         patch("app.core.scheduler.AsyncSessionLocal") as session_factory, \
-         patch("app.api.routes.omada._background_omada_sync", new_callable=AsyncMock) as bg:
-        mock_settings.omada_sync_enabled = True
-        mock_settings.omada_effective_url = "https://omada.lan:8043"
-        mock_settings.omada_client_id = "client"
-        mock_settings.omada_client_secret = ""
-        await _run_omada_sync()
-    session_factory.assert_not_called()
-    bg.assert_not_called()
+         patch(f"app.api.routes.{kind}.auto_sync", new_callable=AsyncMock) as auto_sync:
+        setattr(mock_settings, f"{kind}_sync_enabled", True)
+        await _run_sync(kind)
+    auto_sync.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
-async def test_run_omada_sync_records_a_run_and_starts_the_import(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'sched.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    try:
-        with patch("app.core.scheduler.settings") as mock_settings, \
-             patch("app.core.scheduler.AsyncSessionLocal", factory), \
-             patch("app.api.routes.omada._background_omada_sync", new_callable=AsyncMock) as bg:
-            mock_settings.omada_sync_enabled = True
-            mock_settings.omada_effective_url = "https://omada.lan:8043"
-            mock_settings.omada_client_id = "client"
-            mock_settings.omada_client_secret = "secret"
-            await _run_omada_sync()
-
-        async with factory() as db:
-            run = (await db.execute(select(ScanRun))).scalars().one()
-        assert (run.kind, run.status, run.ranges) == ("omada", "running", ["omada.lan:8043"])
-        bg.assert_awaited_once_with(run.id)
-    finally:
-        await engine.dispose()
+async def test_run_sync_skips_a_disabled_importer():
+    with patch("app.core.scheduler.settings") as mock_settings, \
+         patch("app.api.routes.unifi.auto_sync", new_callable=AsyncMock) as auto_sync:
+        mock_settings.unifi_sync_enabled = False
+        await _run_sync("unifi")
+    auto_sync.assert_not_called()

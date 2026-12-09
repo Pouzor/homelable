@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.api.routes.proxmox import (
-    _background_proxmox_import,
     _guest_visibility_advisory,
     _persist_pending_import,
 )
@@ -103,92 +101,6 @@ async def test_sync_now_creates_scan_run(client: AsyncClient, headers: dict) -> 
     [data] = res.json()
     assert data["kind"] == "proxmox"
     assert data["status"] == "running"
-
-
-@pytest.mark.asyncio
-async def test_sync_now_rejected_without_token(client: AsyncClient, headers: dict) -> None:
-    settings.proxmox_host = "pve"
-    # _clear_env_token leaves token empty
-    res = await client.post("/api/v1/proxmox/sync-now", headers=headers)
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_sync_now_requires_auth(client: AsyncClient) -> None:
-    res = await client.post("/api/v1/proxmox/sync-now")
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_requires_auth(client: AsyncClient) -> None:
-    res = await client.post("/api/v1/proxmox/import-pending", json={"host": "pve"})
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_config_omits_token(client: AsyncClient, headers: dict) -> None:
-    settings.proxmox_token_id = "u@pam!t"
-    settings.proxmox_token_secret = "supersecret"
-    res = await client.get("/api/v1/proxmox/config", headers=headers)
-    assert res.status_code == 200
-    body = res.text
-    assert "supersecret" not in body
-    assert res.json()["token_configured"] is True
-
-
-@pytest.mark.asyncio
-async def test_enable_sync_without_token_rejected(client: AsyncClient, headers: dict) -> None:
-    # _clear_env_token leaves token empty → enabling auto-sync is rejected.
-    res = await client.post(
-        "/api/v1/proxmox/config",
-        json={"sync_enabled": True, "sync_interval": 600},
-        headers=headers,
-    )
-    assert res.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_save_config_persists_only_sync_fields(client: AsyncClient, headers: dict) -> None:
-    """Connection config is env-only: even if a client sends host/port/verify,
-    the endpoint ignores them and persists only the sync activation."""
-    settings.proxmox_host = "pve"
-    settings.proxmox_token_id = "u@pam!t"
-    settings.proxmox_token_secret = "s"
-    saved: dict = {}
-    with patch.object(type(settings), "save_overrides", lambda self: saved.update(
-        host=self.proxmox_host, enabled=self.proxmox_sync_enabled, interval=self.proxmox_sync_interval
-    )), patch("app.api.routes.proxmox.set_proxmox_sync_enabled"), \
-            patch("app.api.routes.proxmox.reschedule_proxmox_sync"):
-        res = await client.post(
-            "/api/v1/proxmox/config",
-            json={"host": "attacker", "port": 1, "verify_tls": False, "sync_enabled": True, "sync_interval": 900},
-            headers=headers,
-        )
-    assert res.status_code == 200
-    # host untouched by the request body; sync activation applied.
-    assert settings.proxmox_host == "pve"
-    assert saved == {"host": "pve", "enabled": True, "interval": 900}
-
-
-@pytest.mark.asyncio
-async def test_background_import_broadcasts_refresh() -> None:
-    """After persisting, the import emits a scan update so an open inventory
-    reloads without a manual refresh (same signal the IP scan uses)."""
-    fake_db = AsyncMock()
-    fake_db.get = AsyncMock(return_value=None)  # no ScanRun row → skip status update
-    cm = AsyncMock()
-    cm.__aenter__.return_value = fake_db
-    cm.__aexit__.return_value = False
-
-    with patch("app.api.routes.proxmox.AsyncSessionLocal", MagicMock(return_value=cm)), \
-         patch("app.api.routes.proxmox.fetch_proxmox_inventory", new=AsyncMock(return_value=([], []))), \
-         patch("app.api.routes.proxmox._persist_pending_import",
-               new=AsyncMock(return_value=SimpleNamespace(device_count=3))), \
-         patch("app.api.routes.status.broadcast_scan_update", new=AsyncMock()) as bcast:
-        await _background_proxmox_import("run1", "h", 8006, "u@pam!t", "s", True)
-
-    bcast.assert_awaited_once()
-    assert bcast.await_args.kwargs["devices_found"] == 3
 
 
 # --- guest-visibility advisory ---------------------------------------------

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core.scheduler import (
+    SYNC_IMPORTERS,
     _run_service_checks,
     _run_status_checks,
     reschedule_status_checks,
@@ -18,12 +19,8 @@ def _configure(mock_settings, *, checker: bool, services: bool = False) -> None:
     mock_settings.status_checker_interval = 60
     mock_settings.service_check_enabled = services
     mock_settings.service_check_interval = 300
-    mock_settings.proxmox_sync_enabled = False
-    mock_settings.zigbee_sync_enabled = False
-    mock_settings.zwave_sync_enabled = False
-    mock_settings.unifi_sync_enabled = False
-    mock_settings.unraid_sync_enabled = False
-    mock_settings.omada_sync_enabled = False
+    for kind in SYNC_IMPORTERS:
+        setattr(mock_settings, f"{kind}_sync_enabled", False)
 
 
 def _job_ids(mock_sched: MagicMock) -> list[str]:

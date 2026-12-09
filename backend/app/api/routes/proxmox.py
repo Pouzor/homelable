@@ -11,7 +11,6 @@ The token is never persisted by the app and never returned by any endpoint.
 """
 
 import logging
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -21,8 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import ProxmoxEndpoint, normalize_host, proxmox_sync_endpoints, settings
-from app.core.scheduler import reschedule_proxmox_sync, set_proxmox_sync_enabled
-from app.db.database import AsyncSessionLocal, get_db
+from app.db.database import get_db
 from app.db.models import InventoryDevice, InventoryDeviceLink, Node, ScanRun
 from app.schemas.proxmox import (
     ProxmoxConfig,
@@ -38,6 +36,7 @@ from app.schemas.proxmox import (
 from app.schemas.scan import ScanRunResponse
 from app.services.device_merge import reconcile_duplicates
 from app.services.discovery_sources import add_source
+from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
 from app.services.inventory_sync import attach_device_ids
 from app.services.mac_utils import normalize_mac
 from app.services.node_dedupe import dedupe_nodes_by_device
@@ -51,6 +50,13 @@ from app.services.proxmox_service import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+IMPORTER = Importer(
+    kind="proxmox",
+    label="Proxmox",
+    ready=lambda: bool(proxmox_sync_endpoints(settings)),
+    missing="no Proxmox host/token configured",
+)
 
 # Discovery sources for the two proxmox link shapes. Host→guest links render as
 # 'virtual' edges; host↔host cluster links render as 'cluster' edges.
@@ -177,15 +183,7 @@ async def import_proxmox_to_pending(
 ) -> ScanRun:
     """Queue a Proxmox pending import as a background scan run (kind=proxmox)."""
     token_id, token_secret, name = _resolve_credentials(payload)
-    run = ScanRun(
-        status="running",
-        kind="proxmox",
-        ranges=[f"{payload.host}:{payload.port}"],
-        label=name or payload.host,
-    )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
+    run = await open_run(db, "proxmox", f"{payload.host}:{payload.port}", label=name or payload.host)
     background_tasks.add_task(
         _background_proxmox_import,
         run.id,
@@ -214,50 +212,64 @@ async def sync_proxmox_now(
     Queues one scan run per endpoint, so each server's outcome shows on its own
     in Scan history, and returns them in sync order.
     """
-    endpoints = proxmox_sync_endpoints(settings)
-    if not endpoints:
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot sync: no Proxmox host/token configured on the server.",
-        )
+    IMPORTER.require_env()
     runs = []
-    for endpoint in endpoints:
-        run = await create_proxmox_run(db, endpoint)
-        args, kwargs = proxmox_import_args(run.id, endpoint)
-        background_tasks.add_task(_background_proxmox_import, *args, **kwargs)
+    for endpoint in proxmox_sync_endpoints(settings):
+        run = await _open_endpoint_run(db, endpoint)
+        background_tasks.add_task(_background_proxmox_import, run.id, *_endpoint_args(endpoint))
         runs.append(run)
     return runs
 
 
-async def create_proxmox_run(db: AsyncSession, endpoint: ProxmoxEndpoint) -> ScanRun:
-    """A running ``kind=proxmox`` scan run for one endpoint, labelled with its
-    name (else its host) so Scan history tells the servers apart."""
-    run = ScanRun(
-        status="running",
-        kind="proxmox",
-        ranges=[f"{endpoint.host}:{endpoint.port}"],
-        label=endpoint.name or endpoint.host,
+async def auto_sync() -> None:
+    """The scheduled sync: every env endpoint, one run each, one after another.
+
+    A failing endpoint marks its own run as errored and the next still syncs.
+    """
+    if not IMPORTER.auto_sync_ready():
+        return
+    for endpoint in proxmox_sync_endpoints(settings):
+        await IMPORTER.sync_from_env(
+            f"{endpoint.host}:{endpoint.port}",
+            _import_job(*_endpoint_args(endpoint)),
+            run_label=endpoint.name or endpoint.host,
+        )
+
+
+async def _open_endpoint_run(db: AsyncSession, endpoint: ProxmoxEndpoint) -> ScanRun:
+    """A running run for one endpoint, labelled with its name (else its host)
+    so Scan history tells the servers apart."""
+    return await open_run(
+        db, "proxmox", f"{endpoint.host}:{endpoint.port}", label=endpoint.name or endpoint.host
     )
-    db.add(run)
-    await db.commit()
-    await db.refresh(run)
-    return run
 
 
-def proxmox_import_args(
-    run_id: str, endpoint: ProxmoxEndpoint
-) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    """``_background_proxmox_import`` arguments for one env endpoint. ``name``
-    is passed only when set, keeping an unnamed endpoint's call unchanged."""
-    args = (
-        run_id,
+def _endpoint_args(endpoint: ProxmoxEndpoint) -> tuple[str, int, str, str, bool, str]:
+    return (
         endpoint.host,
         endpoint.port,
         endpoint.token_id,
         endpoint.token_secret,
         endpoint.verify_tls,
+        endpoint.name,
     )
-    return args, ({"name": endpoint.name} if endpoint.name else {})
+
+
+def _import_job(
+    host: str, port: int, token_id: str, token_secret: str, verify_tls: bool, name: str = ""
+) -> Job:
+    async def job(db: AsyncSession) -> JobOutcome:
+        nodes_raw, edges_raw = await fetch_proxmox_inventory(
+            host=host,
+            port=port,
+            token_id=token_id,
+            token_secret=token_secret,
+            verify_tls=verify_tls,
+            name=name,
+        )
+        result = await _persist_pending_import(db, nodes_raw, edges_raw)
+        return JobOutcome(result.device_count, _guest_visibility_advisory(nodes_raw))
+    return job
 
 
 async def _background_proxmox_import(
@@ -269,37 +281,9 @@ async def _background_proxmox_import(
     verify_tls: bool,
     name: str = "",
 ) -> None:
-    async with AsyncSessionLocal() as db:
-        try:
-            nodes_raw, edges_raw = await fetch_proxmox_inventory(
-                host=host,
-                port=port,
-                token_id=token_id,
-                token_secret=token_secret,
-                verify_tls=verify_tls,
-                name=name,
-            )
-            result = await _persist_pending_import(db, nodes_raw, edges_raw)
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "done"
-                run.devices_found = result.device_count
-                run.finished_at = datetime.now(timezone.utc)
-                run.error = _guest_visibility_advisory(nodes_raw)
-                await db.commit()
-            # Nudge the frontend to reload the inventory (same signal the IP scan
-            # emits) so imported/merged devices appear without a manual refresh.
-            from app.api.routes.status import broadcast_scan_update
-            await broadcast_scan_update(run_id=run_id, devices_found=result.device_count)
-        except Exception as exc:
-            logger.exception("Proxmox import %s failed", run_id)
-            await db.rollback()
-            run = await db.get(ScanRun, run_id)
-            if run:
-                run.status = "error"
-                run.error = str(exc)[:500]
-                run.finished_at = datetime.now(timezone.utc)
-                await db.commit()
+    await run_import_job(
+        run_id, "Proxmox", _import_job(host, port, token_id, token_secret, verify_tls, name)
+    )
 
 
 def _guest_visibility_advisory(nodes_raw: list[dict[str, Any]]) -> str | None:
@@ -656,21 +640,9 @@ async def save_proxmox_config(
     token) already set in the server env, since the scheduled job reads them
     from there.
     """
-    if payload.sync_enabled and not proxmox_sync_endpoints(settings):
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot enable auto-sync: no Proxmox host/token configured in the server env.",
-        )
-    try:
-        settings.proxmox_sync_enabled = payload.sync_enabled
-        settings.proxmox_sync_interval = payload.sync_interval
-        settings.save_overrides()
-        set_proxmox_sync_enabled(payload.sync_enabled)
-        if payload.sync_enabled:
-            reschedule_proxmox_sync(payload.sync_interval)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    IMPORTER.save_sync(
+        enabled=payload.sync_enabled,
+        interval=payload.sync_interval,
+    )
 
     return await get_proxmox_config()

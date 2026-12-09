@@ -62,6 +62,7 @@ async def db_session():
             "app.api.routes.unifi",
             "app.api.routes.unraid",
             "app.api.routes.omada",
+            "app.api.routes.tailscale",
             "app.api.routes.scan",
         )
     ]
@@ -104,3 +105,17 @@ def _reset_doc_search_probe():
     doc_search.reset_availability_cache()
     yield
     doc_search.reset_availability_cache()
+
+
+@pytest.fixture
+def no_syncs():
+    """Turn every importer auto-sync off on a mocked ``settings``: a MagicMock
+    attribute is truthy, so a test patching the scheduler's settings would
+    otherwise schedule all of them."""
+    from app.core.scheduler import SYNC_IMPORTERS
+
+    def apply(mock_settings) -> None:
+        for kind in SYNC_IMPORTERS:
+            setattr(mock_settings, f"{kind}_sync_enabled", False)
+
+    return apply
