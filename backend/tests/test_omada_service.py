@@ -359,6 +359,60 @@ async def test_clients_fall_back_to_v1_on_a_controller_without_v2() -> None:
     assert sum("/openapi/v2/" in p for p in paths) == 1
 
 
+class _V2Answers(_Controller):
+    """A controller whose v2 client list answers ``v2_reply`` and nothing else."""
+
+    def __init__(self, v2_reply: httpx.Response) -> None:
+        super().__init__()
+        self.v2_reply = v2_reply
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if "/openapi/v2/" in request.url.path:
+            self.requests.append(request)
+            return self.v2_reply
+        return super().__call__(request)
+
+
+@pytest.mark.asyncio
+async def test_clients_fall_back_to_v1_on_fusion_firmware_without_v2() -> None:
+    controller = _V2Answers(_fail(-1600, "Unsupported request path."))
+    with _patch(controller):
+        devices = await _fetch(infrastructure=False, clients=True)
+
+    assert len(devices) == 2
+    paths = [r.url.path for r in controller.requests]
+    assert sum("/openapi/v2/" in p for p in paths) == 1
+    assert f"/openapi/v1/{_CID}/sites/site-home/clients" in paths
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _fail(-1005, "Operation forbidden."),
+        _fail(-1001, "Invalid request parameters."),
+        httpx.Response(500, json={"errorCode": -1, "msg": "General error."}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_v2_client_list_refusal_is_reported_not_hidden_by_v1(reply: httpx.Response) -> None:
+    controller = _V2Answers(reply)
+    with _patch(controller), pytest.raises(ConnectionError, match="client list request failed"):
+        await _fetch(infrastructure=False, clients=True)
+
+    assert not any(
+        r.url.path.startswith(f"/openapi/v1/{_CID}/sites/") and r.url.path.endswith("/clients")
+        for r in controller.requests
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_v2_refusal_fails_the_connection_test_with_its_reason() -> None:
+    with _patch(_V2Answers(_fail(-1005, "Operation forbidden."))):
+        ok, message, _ = await check_connection(_URL, "", "client", "secret", clients=True)
+    assert ok is False
+    assert "Operation forbidden." in message
+
+
 @pytest.mark.asyncio
 async def test_a_device_also_listed_as_a_client_is_one_row_infrastructure_first() -> None:
     clients = {

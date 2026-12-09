@@ -50,6 +50,9 @@ _TYPE_MAP: dict[str, str] = {
 _NOT_ADOPTED_DETAIL = range(20, 28)
 _STATUS_PENDING = 2
 
+# errorCode of a controller (Fusion firmware) without the requested endpoint.
+_UNSUPPORTED_CODE = -1600
+
 _URL_HINT = (
     "use the controller's management address, e.g. https://192.168.0.2:8043 for a "
     "software controller, https://192.168.0.2 for an OC200/OC300, or the interface "
@@ -66,8 +69,25 @@ class OmadaApiError(ConnectionError):
 
     Covers a non-zero ``errorCode`` on a list call, a missing site and an
     unexpected HTTP status. Subclasses ConnectionError so the routes map it to
-    a 502 like any other upstream failure.
+    a 502 like any other upstream failure. ``http_status`` and ``error_code``
+    say what the controller answered, when it answered at all.
     """
+
+    def __init__(
+        self, message: str, *, http_status: int | None = None, error_code: Any = None
+    ) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.error_code = error_code
+
+    @property
+    def unsupported(self) -> bool:
+        """The controller has no such endpoint, as opposed to refusing the call.
+
+        A software controller answers 404; Fusion firmware answers HTTP 200
+        with error -1600.
+        """
+        return self.http_status == 404 or self.error_code == _UNSUPPORTED_CODE
 
 
 class OmadaConnectionError(ConnectionError):
@@ -174,7 +194,8 @@ class _OmadaSession:
             body = None
         if not isinstance(body, dict):
             raise OmadaApiError(
-                f"Omada {what}: HTTP {r.status_code} without an Open API answer — {_URL_HINT}"
+                f"Omada {what}: HTTP {r.status_code} without an Open API answer — {_URL_HINT}",
+                http_status=r.status_code,
             )
         return body
 
@@ -240,7 +261,11 @@ class _OmadaSession:
         code = body.get("errorCode")
         if r.status_code != 200 or code != 0:
             msg = body.get("msg") or f"HTTP {r.status_code}"
-            raise OmadaApiError(f"Omada {what} request failed: {msg} (error {code})")
+            raise OmadaApiError(
+                f"Omada {what} request failed: {msg} (error {code})",
+                http_status=r.status_code,
+                error_code=code,
+            )
         return body.get("result")
 
     async def _all_pages(
@@ -305,6 +330,11 @@ class _OmadaSession:
         try:
             return await self._all_pages("client list", fetch_v2)
         except OmadaApiError as exc:
+            # Only a missing endpoint means an older controller. Anything else
+            # (a missing permission, a bad site) is the real answer: v1 would
+            # hide it behind its own failure, or succeed on a different set.
+            if not exc.unsupported:
+                raise
             logger.debug("Omada v2 client list unavailable (%s), using v1", exc)
             self._v1_clients = True
         return await self._get_pages(v1_path, "client list")
