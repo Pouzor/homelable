@@ -403,6 +403,48 @@ async def test_a_record_without_a_mac_is_skipped() -> None:
         assert await _fetch() == []
 
 
+# detailStatus 20-27 per the Open API spec: Pending, Adopting, Adopt Failed and
+# Managed By Others, each wired and wireless.
+@pytest.mark.parametrize("detail", [20, 21, 22, 23, 24, 25, 26, 27])
+@pytest.mark.asyncio
+async def test_a_device_the_controller_does_not_manage_is_skipped(detail: int) -> None:
+    devices = {
+        "site-home": [
+            {"mac": "50-C7-BF-00-00-01", "type": "ap", "status": 1, "detailStatus": 14},
+            {"mac": "50-C7-BF-00-00-0F", "type": "ap", "status": 2, "detailStatus": detail},
+        ],
+        "site-lab": [],
+    }
+    with _patch(_Controller(devices=devices)):
+        found = await _fetch()
+        ok, _, counts = await check_connection(_URL, "", "client", "secret")
+
+    assert [d["mac"] for d in found] == ["50:c7:bf:00:00:01"]
+    assert ok is True
+    assert counts == {"infrastructure": 1}
+
+
+@pytest.mark.asyncio
+async def test_adopted_gear_stays_whatever_its_state_and_a_bare_pending_status_is_skipped() -> None:
+    devices = {
+        "site-home": [
+            # Disconnected, heartbeat missed, isolated: still adopted gear.
+            {"mac": "50-C7-BF-00-00-01", "type": "ap", "status": 0, "detailStatus": 0},
+            {"mac": "50-C7-BF-00-00-02", "type": "ap", "status": 3, "detailStatus": 30},
+            {"mac": "50-C7-BF-00-00-03", "type": "ap", "status": 4, "detailStatus": 40},
+            # No status fields at all: kept.
+            {"mac": "50-C7-BF-00-00-04", "type": "ap"},
+            # Pending, on a controller that sends no detailStatus.
+            {"mac": "50-C7-BF-00-00-05", "type": "ap", "status": 2},
+        ],
+        "site-lab": [],
+    }
+    with _patch(_Controller(devices=devices)):
+        macs = sorted(d["mac"] for d in await _fetch())
+
+    assert macs == [f"50:c7:bf:00:00:0{i}" for i in range(1, 5)]
+
+
 # ── sites ───────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio

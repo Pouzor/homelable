@@ -44,6 +44,12 @@ _TYPE_MAP: dict[str, str] = {
     "ap": "ap",
 }
 
+# The device list also holds gear the controller has seen but does not manage.
+# ``detailStatus`` 20-27: Pending, Adopting, Adopt Failed and Managed By Others
+# (wired and wireless); ``status`` 2 is Pending, for a record without the detail.
+_NOT_ADOPTED_DETAIL = range(20, 28)
+_STATUS_PENDING = 2
+
 _URL_HINT = (
     "use the controller's management address, e.g. https://192.168.0.2:8043 for a "
     "software controller, https://192.168.0.2 for an OC200/OC300, or the interface "
@@ -86,6 +92,18 @@ def normalize_omada_url(raw: str) -> str:
     if parts.query or parts.fragment:
         raise ValueError(f"The controller URL takes no query string: {raw!r}")
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+
+
+def _is_adopted(d: dict[str, Any]) -> bool:
+    """True unless the controller reports the device as not adopted by it.
+
+    An offline or isolated device is still adopted gear and stays. A record
+    with neither status field is kept: older controllers may omit them.
+    """
+    detail = d.get("detailStatus")
+    if isinstance(detail, int):
+        return detail not in _NOT_ADOPTED_DETAIL
+    return d.get("status") != _STATUS_PENDING
 
 
 def omada_target(url: str) -> str:
@@ -239,7 +257,9 @@ class _OmadaSession:
         return await self._get_pages(f"v1/{self.omadac_id}/sites", "site list")
 
     async def devices(self, site_id: str) -> list[dict[str, Any]]:
-        return await self._get_pages(f"v1/{self.omadac_id}/sites/{site_id}/devices", "device list")
+        """The adopted devices of a site; pending and foreign ones are left out."""
+        rows = await self._get_pages(f"v1/{self.omadac_id}/sites/{site_id}/devices", "device list")
+        return [d for d in rows if _is_adopted(d)]
 
     async def clients(self, site_id: str) -> list[dict[str, Any]]:
         """Clients online now.
