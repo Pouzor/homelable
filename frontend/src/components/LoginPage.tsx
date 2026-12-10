@@ -69,7 +69,6 @@ export function LoginPage() {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="bg-secondary border-border focus-visible:ring-primary/50 text-sm"
-                  placeholder="admin"
                   required
                 />
               </div>
