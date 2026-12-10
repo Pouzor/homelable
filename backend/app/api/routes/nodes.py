@@ -21,6 +21,7 @@ from app.services.inventory_sync import (
     facts_from_payload,
     facts_from_update,
     hydrated_node,
+    is_furniture,
     link_facts,
     load_devices_for,
     node_columns,
@@ -148,8 +149,28 @@ async def list_nodes(
     return [hydrated_node(n, devices.get(n.device_id or "")) for n in nodes]
 
 
+DEVICE_DESCRIPTION_DETAIL = (
+    "description is for canvas furniture only (group, groupRect, text). "
+    "On a device node, use notes, a visible property, or the node's documentation page."
+)
+
+
+def _reject_device_description(node_type: str | None, description: str | None) -> None:
+    """Refuse text a device node would drop: `link_facts` clears its `description`.
+
+    The field is furniture-only — a device's text lives on its inventory row. It
+    used to vanish behind a 2xx (#669); a script or MCP client now hears why.
+    Empty or null passes, so a client echoing a node back still round-trips.
+    `/canvas/save` keeps dropping it instead: the canvas sends the field on
+    every node, and a 422 there would fail the whole save.
+    """
+    if description and not is_furniture(node_type):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=DEVICE_DESCRIPTION_DETAIL)
+
+
 @router.post("", response_model=NodeResponse, status_code=status.HTTP_201_CREATED)
 async def create_node(body: NodeCreate, db: AsyncSession = Depends(get_db), _: str = Depends(get_current_user)) -> Any:
+    _reject_device_description(body.type, body.description)
     data = body.model_dump()
     # `force` bypasses the duplicate guard below; it is not a Node column.
     force = data.pop("force", False)
@@ -220,6 +241,7 @@ async def update_node(
     if not node:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     sent = body.model_dump(exclude_unset=True)
+    _reject_device_description(sent.get("type") or node.type, sent.get("description"))
     # A node can never be its own parent: the canvas' parent walks assume an
     # acyclic tree and a self-parent row freezes the node on screen (#370).
     # Dropped rather than rejected so the rest of the edit still lands.
