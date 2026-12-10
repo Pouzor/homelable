@@ -60,9 +60,13 @@ describe('DetailPanel', () => {
     } as unknown as ReturnType<typeof canvasStore.useCanvasStore>)
   })
 
-  it('renders nothing when no node is selected', () => {
-    const { container } = render(<DetailPanel onEdit={vi.fn()} />)
+  it('renders nothing with no node selected, or for a groupRect', () => {
+    const { container, unmount } = render(<DetailPanel onEdit={vi.fn()} />)
     expect(container.firstChild).toBeNull()
+    unmount()
+    setupStore({ type: 'groupRect', label: 'Zone' })
+    const zone = render(<DetailPanel onEdit={vi.fn()} />)
+    expect(zone.container.firstChild).toBeNull()
   })
 
   it('renders node label and status', () => {
@@ -72,11 +76,6 @@ describe('DetailPanel', () => {
     expect(screen.getByText('online')).toBeDefined()
   })
 
-  it('renders nothing for groupRect nodes', () => {
-    setupStore({ type: 'groupRect', label: 'Zone' })
-    const { container } = render(<DetailPanel onEdit={vi.fn()} />)
-    expect(container.firstChild).toBeNull()
-  })
 
   describe('Properties section', () => {
     it('renders empty state when no properties', () => {
@@ -775,28 +774,23 @@ describe('DetailPanel', () => {
       expect(img.src).toContain('dashboard-icons/svg/plex.svg')
     })
 
-    it('renders no icon image when the service has no icon', () => {
-      setupStore({ services: [{ port: 80, protocol: 'tcp', service_name: 'nginx' }] })
+    it.each([
+      ['no icon', undefined],
+      ['an unresolvable legacy icon key', 'bar-chart-2'],
+    ])('renders no icon image for a service with %s', (_, icon) => {
+      setupStore({ services: [{ port: 80, protocol: 'tcp', service_name: 'nginx', icon }] })
       render(<DetailPanel onEdit={vi.fn()} />)
-      expect(screen.queryByRole('img')).toBeNull()
+      expect(screen.queryByRole('img')).not.toBeInTheDocument()
     })
 
-    it('renders no icon image for an unresolvable legacy icon key', () => {
-      setupStore({ services: [{ port: 80, protocol: 'tcp', service_name: 'nginx', icon: 'bar-chart-2' }] })
-      render(<DetailPanel onEdit={vi.fn()} />)
-      expect(screen.queryByRole('img')).toBeNull()
-    })
-
-    it('renders path label when path is set', () => {
+    it('renders the path label only when a path is set', () => {
       setupStore({ services: [{ port: 80, protocol: 'tcp', service_name: 'web', path: '/admin' }] })
-      render(<DetailPanel onEdit={vi.fn()} />)
-      expect(screen.getByText('/admin')).toBeDefined()
-    })
-
-    it('renders no path text when path is empty', () => {
+      const { unmount } = render(<DetailPanel onEdit={vi.fn()} />)
+      expect(screen.getByText('/admin')).toBeInTheDocument()
+      unmount()
       setupStore({ services: [{ port: 80, protocol: 'tcp', service_name: 'web', path: '' }] })
       render(<DetailPanel onEdit={vi.fn()} />)
-      expect(screen.queryByText('/')).toBeNull()
+      expect(screen.queryByText('/')).not.toBeInTheDocument()
     })
 
     it('renders port/protocol omitted when port is absent', () => {

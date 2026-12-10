@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { EdgeModal } from '../EdgeModal'
 
 describe('EdgeModal', () => {
@@ -10,26 +10,16 @@ describe('EdgeModal', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull()
   })
 
-  it('renders form when open', () => {
+  it('creates with Connect and no Delete; edits with Save, Delete and its own title', () => {
     render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} />)
-    expect(screen.getByText('Connect Nodes')).toBeDefined()
-  })
-
-  it('uses custom title when provided', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} title="Edit Link" />)
-    expect(screen.getByText('Edit Link')).toBeDefined()
-  })
-
-  // ── Submit button label ───────────────────────────────────────────────────
-
-  it('shows "Connect" button when onDelete is not provided', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Connect' })).toBeDefined()
-  })
-
-  it('shows "Save" button when onDelete is provided', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} onDelete={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDefined()
+    expect(screen.getByText('Connect Nodes')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+    cleanup()
+    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} onDelete={vi.fn()} title="Edit Link" />)
+    expect(screen.getByText('Edit Link')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
   })
 
   // ── Default submit ────────────────────────────────────────────────────────
@@ -323,16 +313,6 @@ describe('EdgeModal', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  it('shows Delete button when onDelete is provided', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} onDelete={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeDefined()
-  })
-
-  it('does not show Delete button without onDelete', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} />)
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-  })
-
   it('calls onDelete and onClose when Delete is clicked', () => {
     const onDelete = vi.fn()
     const onClose = vi.fn()
@@ -344,19 +324,18 @@ describe('EdgeModal', () => {
 
   // ── Waypoints / Clear path ────────────────────────────────────────────────
 
-  it('does not show Clear path button when onClearWaypoints is not provided', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} initial={{ type: 'ethernet', waypoints: [{ x: 1, y: 2 }] }} />)
-    expect(screen.queryByText(/Clear path/)).toBeNull()
-  })
-
-  it('does not show Clear path button when waypoints are empty', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} onClearWaypoints={vi.fn()} initial={{ type: 'ethernet', waypoints: [] }} />)
-    expect(screen.queryByText(/Clear path/)).toBeNull()
-  })
-
-  it('does not show Clear path button when no initial waypoints', () => {
-    render(<EdgeModal open onClose={vi.fn()} onSubmit={vi.fn()} onClearWaypoints={vi.fn()} />)
-    expect(screen.queryByText(/Clear path/)).toBeNull()
+  it.each([
+    ['without onClearWaypoints', { onClearWaypoints: undefined, waypoints: [{ x: 1, y: 2 }] }],
+    ['with empty waypoints', { onClearWaypoints: vi.fn(), waypoints: [] }],
+    ['without waypoints', { onClearWaypoints: vi.fn(), waypoints: undefined }],
+  ])('offers no Clear path button %s', (_, { onClearWaypoints, waypoints }) => {
+    render(
+      <EdgeModal
+        open onClose={vi.fn()} onSubmit={vi.fn()} onClearWaypoints={onClearWaypoints}
+        initial={waypoints ? { type: 'ethernet', waypoints } : undefined}
+      />,
+    )
+    expect(screen.queryByText(/Clear path/)).not.toBeInTheDocument()
   })
 
   it('shows Clear path button with count when waypoints exist', () => {

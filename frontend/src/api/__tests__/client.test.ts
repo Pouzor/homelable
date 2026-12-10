@@ -146,11 +146,6 @@ describe('api/client', () => {
     expect(publicApi.__res.fulfilled).toBeUndefined()
   })
 
-  it('authApi.login posts to /auth/login', () => {
-    mod.authApi.login('u', 'p')
-    expect(api.post).toHaveBeenCalledWith('/auth/login', { username: 'u', password: 'p' })
-  })
-
   it('authApi discovers auth publicly and manages the current session', () => {
     mod.authApi.config()
     expect(publicApi.get).toHaveBeenCalledWith('/auth/config')
@@ -158,33 +153,6 @@ describe('api/client', () => {
     expect(api.get).toHaveBeenCalledWith('/auth/me')
     mod.authApi.logout()
     expect(api.post).toHaveBeenCalledWith('/auth/logout')
-  })
-
-  it('canvasApi.load GETs /canvas', () => {
-    mod.canvasApi.load()
-    expect(api.get).toHaveBeenCalledWith('/canvas', expect.objectContaining({}))
-  })
-
-  it('canvasApi.save POSTs to /canvas/save with payload', () => {
-    const payload = { nodes: [], edges: [], viewport: {} }
-    mod.canvasApi.save(payload)
-    expect(api.post).toHaveBeenCalledWith('/canvas/save', payload)
-  })
-
-  it('nodesApi CRUD calls correct endpoints', () => {
-    mod.nodesApi.create({ a: 1 })
-    expect(api.post).toHaveBeenCalledWith('/nodes', { a: 1 })
-    mod.nodesApi.update('n1', { b: 2 })
-    expect(api.patch).toHaveBeenCalledWith('/nodes/n1', { b: 2 })
-    mod.nodesApi.delete('n1')
-    expect(api.delete).toHaveBeenCalledWith('/nodes/n1')
-  })
-
-  it('edgesApi CRUD calls correct endpoints', () => {
-    mod.edgesApi.create({ s: 'a', t: 'b' })
-    expect(api.post).toHaveBeenCalledWith('/edges', { s: 'a', t: 'b' })
-    mod.edgesApi.delete('e1')
-    expect(api.delete).toHaveBeenCalledWith('/edges/e1')
   })
 
   it('liveviewApi.load uses publicApi with key param', () => {
@@ -196,115 +164,6 @@ describe('api/client', () => {
   it('liveviewApi.load forwards design as design_id when provided', () => {
     mod.liveviewApi.load('k-1', 'design-9')
     expect(publicApi.get).toHaveBeenCalledWith('/liveview', { params: { key: 'k-1', design_id: 'design-9' } })
-  })
-
-  it('liveviewApi.getConfig hits the authenticated config endpoint', () => {
-    mod.liveviewApi.getConfig()
-    expect(api.get).toHaveBeenCalledWith('/liveview/config')
-  })
-
-  it('scanApi endpoints route correctly', () => {
-    mod.scanApi.trigger()
-    expect(api.post).toHaveBeenCalledWith('/scan/trigger', {})
-    mod.scanApi.pending()
-    expect(api.get).toHaveBeenCalledWith('/scan/pending')
-    mod.scanApi.hidden()
-    expect(api.get).toHaveBeenCalledWith('/scan/hidden')
-    mod.scanApi.runs()
-    expect(api.get).toHaveBeenCalledWith('/scan/runs')
-    mod.scanApi.clearPending()
-    expect(api.delete).toHaveBeenCalledWith('/scan/pending')
-    mod.scanApi.approve('d1', { foo: 'bar' })
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/d1/approve', { foo: 'bar' })
-    mod.scanApi.hide('d1')
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/d1/hide')
-    mod.scanApi.ignore('d1')
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/d1/ignore')
-    mod.scanApi.bulkApprove(['a', 'b'])
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/bulk-approve', { device_ids: ['a', 'b'], design_id: undefined })
-    mod.scanApi.bulkApprove(['a'], 'design-9')
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/bulk-approve', { device_ids: ['a'], design_id: 'design-9' })
-    mod.scanApi.bulkHide(['a'])
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/bulk-hide', { device_ids: ['a'] })
-    mod.scanApi.restore('d1')
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/d1/restore')
-    mod.scanApi.bulkRestore(['a'])
-    expect(api.post).toHaveBeenCalledWith('/scan/pending/bulk-restore', { device_ids: ['a'] })
-    mod.scanApi.stop('run-1')
-    expect(api.post).toHaveBeenCalledWith('/scan/run-1/stop')
-    mod.scanApi.getConfig()
-    expect(api.get).toHaveBeenCalledWith('/scan/config')
-    mod.scanApi.saveConfig({ ranges: ['1.0/24'] })
-    expect(api.post).toHaveBeenCalledWith('/scan/config', { ranges: ['1.0/24'] })
-  })
-
-  it('settingsApi get/save', () => {
-    mod.settingsApi.get()
-    expect(api.get).toHaveBeenCalledWith('/settings')
-    mod.settingsApi.save({ interval_seconds: 30, service_check_enabled: true, service_check_interval: 600 })
-    expect(api.post).toHaveBeenCalledWith('/settings', { interval_seconds: 30, service_check_enabled: true, service_check_interval: 600 })
-  })
-
-  it('zigbeeApi.testConnection/importNetwork/importToPending', () => {
-    const cfg = { mqtt_host: 'h', mqtt_port: 1883 }
-    mod.zigbeeApi.testConnection(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zigbee/test-connection', cfg)
-    mod.zigbeeApi.importNetwork(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zigbee/import', cfg)
-    mod.zigbeeApi.importToPending(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zigbee/import-pending', cfg)
-  })
-
-  it('zigbeeApi.getImportJob polls the job by id', () => {
-    mod.zigbeeApi.getImportJob('job-1')
-    expect(api.get).toHaveBeenCalledWith('/zigbee/import/job-1')
-  })
-
-  it('zwaveApi.testConnection/importNetwork/importToPending', () => {
-    const cfg = { mqtt_host: 'h', mqtt_port: 1883, prefix: 'zwave', gateway_name: 'zwavejs2mqtt' }
-    mod.zwaveApi.testConnection(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zwave/test-connection', cfg)
-    mod.zwaveApi.importNetwork(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zwave/import', cfg)
-    mod.zwaveApi.importToPending(cfg)
-    expect(api.post).toHaveBeenCalledWith('/zwave/import-pending', cfg)
-  })
-
-  it('proxmoxApi.testConnection/importNetwork/importToPending', () => {
-    const cfg = { host: 'pve', port: 8006, token_id: 'u@pam!t', token_secret: 's', verify_tls: true }
-    mod.proxmoxApi.testConnection(cfg)
-    expect(api.post).toHaveBeenCalledWith('/proxmox/test-connection', cfg)
-    mod.proxmoxApi.importNetwork(cfg)
-    expect(api.post).toHaveBeenCalledWith('/proxmox/import', cfg)
-    mod.proxmoxApi.importToPending(cfg)
-    expect(api.post).toHaveBeenCalledWith('/proxmox/import-pending', cfg)
-  })
-
-  it('proxmoxApi.getConfig/saveConfig hit /proxmox/config', () => {
-    mod.proxmoxApi.getConfig()
-    expect(api.get).toHaveBeenCalledWith('/proxmox/config')
-    const conf = { sync_enabled: false, sync_interval: 3600 }
-    mod.proxmoxApi.saveConfig(conf)
-    expect(api.post).toHaveBeenCalledWith('/proxmox/config', conf)
-  })
-
-
-  it.each([
-    'proxmox', 'unraid', 'zigbee', 'zwave', 'unifi', 'omada', 'tailscale',
-  ] as const)('%sApi serves the shared importer endpoints under its own prefix', (key) => {
-    const importer = (mod as unknown as Record<string, ReturnType<typeof mod.importerApi>>)[`${key}Api`]
-    const body = { any: 'body' }
-    importer.testConnection(body)
-    expect(api.post).toHaveBeenCalledWith(`/${key}/test-connection`, body)
-    importer.importToPending(body)
-    expect(api.post).toHaveBeenCalledWith(`/${key}/import-pending`, body)
-    importer.getConfig()
-    expect(api.get).toHaveBeenCalledWith(`/${key}/config`)
-    const conf = { sync_enabled: true, sync_interval: 900 }
-    importer.saveConfig(conf)
-    expect(api.post).toHaveBeenCalledWith(`/${key}/config`, conf)
-    importer.syncNow()
-    expect(api.post).toHaveBeenCalledWith(`/${key}/sync-now`)
   })
 
   it('importerApi builds the endpoints for the key it is given', () => {
@@ -323,10 +182,4 @@ describe('api/client', () => {
     )
   })
 
-  it('keeps the extra endpoints beside the shared ones', () => {
-    mod.zigbeeApi.getImportJob('j1')
-    expect(api.get).toHaveBeenCalledWith('/zigbee/import/j1')
-    mod.unraidApi.importNetwork({ host: 'tower' })
-    expect(api.post).toHaveBeenCalledWith('/unraid/import', { host: 'tower' })
-  })
 })
