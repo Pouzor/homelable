@@ -29,6 +29,12 @@ describe('isValidParentNode', () => {
     expect(isValidParentNode('lxc', { type: 'group' })).toBe(true)
   })
 
+  it('accepts a zone for any child type (#629)', () => {
+    expect(isValidParentNode('server', { type: 'groupRect' })).toBe(true)
+    expect(isValidParentNode('router', { type: 'groupRect' })).toBe(true)
+    expect(isValidParentNode('lxc', { type: 'groupRect' })).toBe(true)
+  })
+
   it('accepts a container-mode node for any child type', () => {
     expect(isValidParentNode('server', { type: 'proxmox', container_mode: true })).toBe(true)
   })
@@ -42,9 +48,14 @@ describe('isValidParentNode', () => {
     expect(isValidParentNode('groupRect', { type: 'group' })).toBe(false)
   })
 
+  it('rejects a group or a zone as the child of a zone, as dragging does', () => {
+    expect(isValidParentNode('group', { type: 'groupRect' })).toBe(false)
+    expect(isValidParentNode('groupRect', { type: 'groupRect' })).toBe(false)
+  })
+
   it('rejects a non-container node that no type rule allows', () => {
     expect(isValidParentNode('server', { type: 'proxmox', container_mode: false })).toBe(false)
-    expect(isValidParentNode('server', { type: 'groupRect' })).toBe(false)
+    expect(isValidParentNode('server', { type: 'nas' })).toBe(false)
   })
 })
 
