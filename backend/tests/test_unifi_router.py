@@ -109,6 +109,27 @@ async def test_clients_persist_under_their_own_source(db_session: AsyncSession) 
     assert by_mac["bc:24:11:8d:26:ed"].suggested_type == "computer"
 
 
+async def test_sync_moves_a_client_to_its_new_last_ip(db_session: AsyncSession) -> None:
+    """Regression #671: on Network 10.x a client reports its lease only in
+    `last_ip`, so a DHCP move came through as ip=None and the row kept its stale
+    address — and the status checker kept pinging it."""
+    from app.services.unifi_service import _normalize_client
+
+    mac = "bc:24:11:00:00:71"
+    first = _normalize_client({"mac": mac, "name": "plug", "last_ip": "192.168.1.40"})
+    moved = _normalize_client({"mac": mac, "name": "plug", "last_ip": "192.168.1.77"})
+    assert first is not None and moved is not None
+
+    await _persist_devices(db_session, [first])
+    result = await _persist_devices(db_session, [moved])
+    assert result.pending_updated == 1
+
+    row = (
+        await db_session.execute(select(InventoryDevice).where(InventoryDevice.mac == mac))
+    ).scalar_one()
+    assert row.ip == "192.168.1.77"
+
+
 _ONE_DEVICE = [
     {
         "ieee_address": "unifi-00:27:22:e0:00:09",

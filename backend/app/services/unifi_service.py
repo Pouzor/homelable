@@ -574,8 +574,10 @@ def _normalize_client(d: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     name = d.get("name") or d.get("hostname") or d.get("display_name") or mac
-    # stat/sta carries the live lease; list/user only ever a reservation.
-    ip = d.get("ip") or d.get("fixed_ip") or None
+    # Network 10.x drops `ip` from both client endpoints and reports the lease
+    # in `last_ip` only (#671). `fixed_ip` comes last: UniFi keeps it after the
+    # reservation is switched off, so it can name an address the client left.
+    ip = d.get("ip") or d.get("last_ip") or d.get("fixed_ip") or None
     wired = d.get("is_wired")
 
     props: list[dict[str, Any]] = []
