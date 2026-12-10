@@ -32,7 +32,10 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'lcov'],
-      exclude: ['src/components/ui/**', 'src/test/**'],
+      // Every source file, not only those a test imports: otherwise an untested
+      // module silently leaves the total.
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/components/ui/**', 'src/test/**', 'src/**/__tests__/**', 'src/**/*.d.ts'],
     },
   },
   server: {
