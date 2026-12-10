@@ -37,6 +37,13 @@ _LXC_IP_RE = re.compile(r"(?:^|,)ip=([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:/\d+)?")
 # "..,hwaddr=BC:24:11:..,..". A bare 6-octet MAC match works for both forms.
 _NET_MAC_RE = re.compile(r"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})")
 _IPV4_RE = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
+# Container-internal bridges / virtual links whose addresses are not the
+# container's LAN address and repeat across guests (docker0 is 172.17.0.1 on
+# every Docker host). Skipped by the no-MAC fallback only.
+_VIRTUAL_IFACE_RE = re.compile(
+    r"^(?:docker\d*|br-|veth|cni|flannel|cali|vxlan|virbr|lxcbr|lxdbr|podman|tun|tap|wg|tailscale|zt)",
+    re.IGNORECASE,
+)
 
 
 def _sanitize_proxmox_error(exc: BaseException) -> str:
@@ -163,7 +170,7 @@ def _lxc_iface_ipv4(iface: Any) -> str | None:
     if not isinstance(inet, str):
         return None
     ip = inet.split("/", 1)[0].strip()
-    if not _IPV4_RE.fullmatch(ip) or ip.startswith("127."):
+    if not _IPV4_RE.fullmatch(ip) or ip.startswith(("127.", "169.254.")):
         return None
     return ip
 
@@ -176,9 +183,15 @@ def _extract_lxc_live_net(
     Covers ``ip=dhcp`` containers, whose config holds no address — e.g. a fixed
     address handed out by a router's static DHCP mapping. Prefer the interface
     whose ``hwaddr`` is the ``net0`` MAC: a container running Docker lists
-    ``docker0`` / ``br-*`` bridges whose addresses repeat across guests. Fall
-    back to the first non-loopback IPv4. The returned MAC is the one of the
-    interface the IP came from, so a ``net0`` without ``hwaddr`` still yields one.
+    ``docker0`` / ``br-*`` bridges whose addresses repeat across guests. If that
+    interface is listed but has no IPv4 yet (link still coming up), return no IP
+    so the caller keeps the static config address rather than a bridge's.
+
+    With no ``net0`` MAC, or none listed, fall back to the first usable IPv4 on
+    an interface that is not a known bridge / virtual link
+    (``_VIRTUAL_IFACE_RE``); loopback and link-local are never used. The
+    returned MAC is the one of the interface the IP came from, so a ``net0``
+    without ``hwaddr`` still yields one.
     """
     if not isinstance(payload, list):
         return None, None
@@ -186,10 +199,13 @@ def _extract_lxc_live_net(
     if wanted:
         for iface in payload:
             if isinstance(iface, dict) and normalize_mac(iface.get("hwaddr")) == wanted:
-                ip = _lxc_iface_ipv4(iface)
-                if ip:
-                    return ip, wanted
+                return _lxc_iface_ipv4(iface), wanted
     for iface in payload:
+        if not isinstance(iface, dict):
+            continue
+        name = iface.get("name")
+        if isinstance(name, str) and _VIRTUAL_IFACE_RE.match(name):
+            continue
         ip = _lxc_iface_ipv4(iface)
         if ip:
             return ip, normalize_mac(iface.get("hwaddr"))

@@ -112,8 +112,28 @@ def test_extract_lxc_live_net_prefers_net0_mac() -> None:
         "192.168.0.192",
         "bc:24:11:a1:7c:4f",
     )
-    # No MAC known (net0 without hwaddr) → first non-loopback IPv4, and its MAC.
-    assert svc._extract_lxc_live_net(payload) == ("172.17.0.1", "02:42:aa:bb:cc:dd")
+    # No MAC known (net0 without hwaddr) → docker0 is skipped, eth0 wins.
+    assert svc._extract_lxc_live_net(payload) == ("192.168.0.192", "bc:24:11:a1:7c:4f")
+
+
+def test_extract_lxc_live_net_fallback_skips_bridges_and_link_local() -> None:
+    """PR #675 review: with no net0 MAC, a Docker / k8s / VPN interface listed
+    first must not become the container's IP (172.17.0.1 repeats across guests)."""
+    payload = [
+        {"name": "lo", "inet": "127.0.0.1/8"},
+        {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
+        {"name": "br-1a2b3c", "hwaddr": "02:42:00:00:00:02", "inet": "172.18.0.1/16"},
+        {"name": "veth9f1", "hwaddr": "02:42:00:00:00:03", "inet": "172.19.0.1/16"},
+        {"name": "cni0", "hwaddr": "02:42:00:00:00:04", "inet": "10.42.0.1/24"},
+        {"name": "tailscale0", "inet": "100.64.0.5/32"},
+        {"name": "eth9", "hwaddr": "bc:24:11:00:00:09", "inet": "169.254.10.1/16"},
+        {"name": "eth0", "hwaddr": "bc:24:11:00:00:01", "inet": "172.20.5.10/24"},
+    ]
+    # A real LAN in 172.16.0.0/12 is still accepted — only the interface name
+    # marks a bridge, never the address range.
+    assert svc._extract_lxc_live_net(payload) == ("172.20.5.10", "bc:24:11:00:00:01")
+    # Only bridges → nothing rather than a shared bridge address.
+    assert svc._extract_lxc_live_net(payload[:6]) == (None, None)
 
 
 def test_extract_lxc_live_net_reporter_example_net0_without_hwaddr() -> None:
@@ -140,14 +160,49 @@ def test_extract_lxc_live_net_handles_junk() -> None:
             {"name": "eth2", "inet": "not-an-ip"},
         ]
     ) == (None, None)
-    # Matching MAC with no IPv4 → falls through to the next usable interface.
+    # Matching MAC listed with no IPv4 yet → no IP (caller keeps the static
+    # one), never another interface's address.
     assert svc._extract_lxc_live_net(
         [
+            {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
             {"name": "eth0", "hwaddr": "bc:24:11:00:00:01"},
             {"name": "eth1", "hwaddr": "bc:24:11:00:00:02", "inet": "10.0.0.9/24"},
         ],
         "bc:24:11:00:00:01",
+    ) == (None, "bc:24:11:00:00:01")
+    # net0 MAC not listed at all → the no-MAC fallback applies.
+    assert svc._extract_lxc_live_net(
+        [{"name": "eth1", "hwaddr": "bc:24:11:00:00:02", "inet": "10.0.0.9/24"}],
+        "bc:24:11:00:00:01",
     ) == ("10.0.0.9", "bc:24:11:00:00:02")
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_lxc_link_down_keeps_static_ip() -> None:
+    """PR #675 review: a running static container whose eth0 has no IPv4 yet
+    keeps its config IP instead of taking a Docker bridge address."""
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            return []
+        if path == "/nodes/pve1/lxc":
+            return [{"vmid": 200, "name": "ct", "status": "running"}]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:11:22:33,ip=10.0.0.6/24"}
+        if path == "/nodes/pve1/lxc/200/interfaces":
+            return [
+                {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
+                {"name": "eth0", "hwaddr": "bc:24:11:11:22:33"},
+            ]
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    ct = next(n for n in nodes if n["type"] == "lxc")
+    assert ct["ip"] == "10.0.0.6"
+    assert ct["mac"] == "bc:24:11:11:22:33"
 
 
 @pytest.mark.asyncio
