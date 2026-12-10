@@ -1,4 +1,4 @@
-"""Order of the canvas list (#461).
+"""Order of the canvas list.
 
 `designs.position` is the user's order. The list is read through `LIST_ORDER`,
 so a row with no position — written by something that predates the column —

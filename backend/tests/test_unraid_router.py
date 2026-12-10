@@ -220,7 +220,7 @@ async def test_background_import_records_the_vm_notice_on_the_run(db_session) ->
     await db_session.commit()
     inv = _fetched(_ct("plex"), notice="VMs were not imported: no access")
     with patch("app.api.routes.unraid.fetch_unraid_inventory", new=AsyncMock(return_value=inv)), \
-         patch("app.api.routes.status.broadcast_scan_update", new=AsyncMock()):
+         patch("app.services.import_runs.broadcast_scan_update", new=AsyncMock()):
         await run_import_job(run.id, "Unraid", _import_job("pearl", 80, "k", False, False, True))
     await db_session.refresh(run)
     assert run.status == "done"

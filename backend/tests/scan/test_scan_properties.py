@@ -75,7 +75,7 @@ async def test_bulk_approve_zigbee_populates_properties(
 
 
 def test_build_mac_property_returns_hidden_row():
-    from app.api.routes.scan import build_mac_property
+    from app.services.device_approval import build_mac_property
 
     assert build_mac_property("aa:bb:cc:dd:ee:ff") == [
         {"key": "MAC", "value": "aa:bb:cc:dd:ee:ff", "icon": None, "visible": False}
@@ -83,14 +83,14 @@ def test_build_mac_property_returns_hidden_row():
 
 
 def test_build_mac_property_empty_when_no_mac():
-    from app.api.routes.scan import build_mac_property
+    from app.services.device_approval import build_mac_property
 
     assert build_mac_property(None) == []
     assert build_mac_property("") == []
 
 
 def test_merge_mac_property_appends_when_absent():
-    from app.api.routes.scan import merge_mac_property
+    from app.services.device_approval import merge_mac_property
 
     existing = [{"key": "Custom", "value": "x", "icon": None, "visible": True}]
     merged = merge_mac_property(existing, "aa:bb:cc:dd:ee:ff")
@@ -100,7 +100,7 @@ def test_merge_mac_property_appends_when_absent():
 
 
 def test_merge_mac_property_idempotent_and_preserves_visibility():
-    from app.api.routes.scan import merge_mac_property
+    from app.services.device_approval import merge_mac_property
 
     existing = [{"key": "MAC", "value": "aa:bb:cc:dd:ee:ff", "icon": None, "visible": True}]
     merged = merge_mac_property(existing, "aa:bb:cc:dd:ee:ff")
@@ -111,7 +111,7 @@ def test_merge_mac_property_idempotent_and_preserves_visibility():
 
 
 def test_merge_mac_property_noop_without_mac():
-    from app.api.routes.scan import merge_mac_property
+    from app.services.device_approval import merge_mac_property
 
     existing = [{"key": "Custom", "value": "x", "icon": None, "visible": True}]
     assert merge_mac_property(existing, None) == existing

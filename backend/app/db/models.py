@@ -23,21 +23,17 @@ class Design(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     design_type: Mapped[str] = mapped_column(String, nullable=False, default="network")
     icon: Mapped[str | None] = mapped_column(String, nullable=True, default="dashboard")
-    # Place in the canvas list, 0 first. Nullable so a row written without one
-    # (an older client, raw SQL) still lists — last, by creation date.
+    # Place in the canvas list; NULL lists last, by creation date.
     position: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
 class Node(Base):
-    """How a device is drawn on one canvas.
+    """How a device is drawn on one canvas: presentation only.
 
-    A node owns presentation only — position, size, colours, icon, handles,
-    nesting. What the device *is* (addresses, services, properties, notes,
-    hardware, check method, live status) belongs to the `device_inventory` row
-    named by `device_id`, so one device reads the same on every canvas. The API
-    still reports both together: see `services/inventory_sync.hydrated_node`.
+    The device facts belong to the `device_inventory` row named by `device_id`;
+    the API reports both together (see `inventory_sync.hydrated_node`).
     """
 
     __tablename__ = "nodes"
@@ -46,20 +42,12 @@ class Node(Base):
     type: Mapped[str] = mapped_column(String, nullable=False)
     label: Mapped[str] = mapped_column(String, nullable=False)
     design_id: Mapped[str | None] = mapped_column(String, ForeignKey("designs.id", ondelete="SET NULL"), nullable=True)
-    # The Device Inventory row this node draws. NULL for canvas furniture
-    # (group / groupRect / text), which represents nothing physical. Deleting a
-    # node never deletes the device — the inventory outlives every canvas.
+    # NULL for canvas furniture. Deleting a node never deletes the device.
     device_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("device_inventory.id", ondelete="SET NULL"), index=True, nullable=True
     )
-    # How this canvas renders the device's list facts: which services and which
-    # properties it shows, and in what order. The facts themselves stay on the
-    # inventory row, so the same device drawn on two canvases can show two
-    # different subsets — a scanner-guessed service on one, none on the other.
-    #   {"services": [{"key": "443|tcp|https", "visible": true}, …],
-    #    "properties": [{"key": "rack", "visible": false}, …]}
-    # NULL only for canvas furniture and for a node with no inventory row yet;
-    # `inventory_sync.link_facts` fills both lists as soon as there is one.
+    # Which of the row's services/properties this canvas shows, and in what order:
+    #   {"services": [{"key": "443|tcp", "visible": true}, …], "properties": […]}
     display_view: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     pos_x: Mapped[float] = mapped_column(Float, default=0)
     pos_y: Mapped[float] = mapped_column(Float, default=0)
@@ -67,15 +55,10 @@ class Node(Base):
     container_mode: Mapped[bool] = mapped_column(Boolean, default=False)
     custom_colors: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     custom_icon: Mapped[str | None] = mapped_column(String, nullable=True)
-    # What this piece of canvas furniture is for, in the user's words. Furniture
-    # (group / groupRect / text) draws no device, so it has no inventory row to
-    # carry a `notes` field — this column is that text's only home. NULL on every
-    # node that does draw a device: its notes belong to the inventory row.
+    # Furniture only: a device node's text is the inventory row's `notes`.
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     show_port_numbers: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Text printed in place of a connection point's 1..N number, keyed by source
-    # handle ID ('top', 'bottom-3'…), so a node can carry the device's own port
-    # numbering (#495). NULL when every point shows its number.
+    # Text printed instead of a connection point's number, keyed by handle id ('bottom-3').
     port_labels: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     width: Mapped[float | None] = mapped_column(Float, nullable=True)
     height: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -100,9 +83,7 @@ class Edge(Base):
     label: Mapped[str | None] = mapped_column(String)
     vlan_id: Mapped[int | None] = mapped_column(Integer)
     speed: Mapped[str | None] = mapped_column(String)
-    # Link quality (Zigbee mesh). Measured per link, so it belongs to the edge
-    # rather than to either endpoint — see issue #496. Read-only: it is written
-    # by the import, never edited by hand, so `EdgeUpdate` deliberately omits it.
+    # Zigbee link quality, written by the import only (not in `EdgeUpdate`).
     lqi: Mapped[int | None] = mapped_column(Integer, nullable=True)
     custom_color: Mapped[str | None] = mapped_column(String)
     path_style: Mapped[str | None] = mapped_column(String)
@@ -127,13 +108,7 @@ class CanvasState(Base):
 
 
 class Rack(Base):
-    """A physical rack on a `design_type='rack'` canvas.
-
-    Racks live per design, like nodes and edges. Geometry is expressed in rack
-    units: `u_height` is the number of mountable U, and a device's `u_start` is
-    always counted from the bottom rail — `numbering` only changes the printed
-    labels.
-    """
+    """A physical rack on a `design_type='rack'` canvas; `u_start` always counts from the bottom rail."""
 
     __tablename__ = "racks"
 
@@ -157,16 +132,9 @@ class Rack(Base):
 class RackDevice(Base):
     """A piece of gear mounted in a rack.
 
-    Two independent, both-optional links back to the rest of the app:
-
-    * `device_id` — the Device Inventory entry (`device_inventory`). This is the
-      primary link: inventory rows survive approval *and* node deletion, so
-      unracking or deleting a canvas node never removes the inventory entry.
-    * `node_id` — the logical-canvas node, when one exists. Only used to resolve
-      live status and to seed cables from the network design's edges.
-
-    Both are ``SET NULL`` on delete and `label` is denormalized, so a rack keeps
-    rendering after an inventory purge.
+    `device_id` is the primary link (the inventory row); `node_id`, optional,
+    only serves live status and cable import. Both are ``SET NULL`` and `label`
+    is denormalized, so a rack renders after an inventory purge.
     """
 
     __tablename__ = "rack_devices"
@@ -187,13 +155,11 @@ class RackDevice(Base):
     col_span: Mapped[int] = mapped_column(Integer, default=12)
     faceplate_id: Mapped[str] = mapped_column(String, nullable=False, default="blank-1u")
     color: Mapped[str | None] = mapped_column(String, nullable=True)
-    # Plate label colour and port-bay (strip) colour overrides. NULL leaves the
-    # renderer in charge: a readable label colour, the template's bay fill.
+    # Colour overrides; NULL leaves the renderer's defaults.
     text_color: Mapped[str | None] = mapped_column(String, nullable=True)
     bay_color: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="unknown")
-    # When the plate draws its sockets: "auto" (the faceplate decides), "always"
-    # or "hover". A canvas display choice about the mount, not about the device.
+    # "auto" | "always" | "hover".
     port_visibility: Mapped[str] = mapped_column(String, default="auto")
     # [{id, label, type, x, y}] — positions are unit coordinates on the plate.
     ports: Mapped[list[Any]] = mapped_column(JSON, default=list)
@@ -202,11 +168,7 @@ class RackDevice(Base):
 
 
 class RackCable(Base):
-    """A patch between two rack device ports.
-
-    Not an `Edge`: rack cables are port-to-port and may cross racks, so they are
-    their own relation rather than a canvas edge.
-    """
+    """A port-to-port patch between rack devices, possibly across racks (not an `Edge`)."""
 
     __tablename__ = "rack_cables"
 
@@ -225,20 +187,17 @@ class RackCable(Base):
     label: Mapped[str | None] = mapped_column(String, nullable=True)
     # Print the label next to the run on the canvas.
     label_visible: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Where the user dragged the annotation plate, in canvas units from the run's
-    # midpoint — so the plate follows the cable when either end moves.
+    # Label plate offset from the run's midpoint, in canvas units.
     label_offset_x: Mapped[float] = mapped_column(Float, default=0.0)
     label_offset_y: Mapped[float] = mapped_column(Float, default=0.0)
-    # [{key, value, icon, visible}] — same records nodes carry; the visible ones
-    # are drawn beside the cable.
+    # [{key, value, icon, visible}], as on nodes.
     properties: Mapped[list[Any]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class InventoryDevice(Base):
     __tablename__ = "device_inventory"
-    # Permit the plain (non-Mapped[]) annotations on the transient request-only
-    # attributes below; without this SQLAlchemy 2.0 tries to map them as columns.
+    # Lets the transient, unmapped attributes below be annotated.
     __allow_unmapped__ = True
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
@@ -249,12 +208,8 @@ class InventoryDevice(Base):
     services: Mapped[list[Any]] = mapped_column(JSON, default=list)
     suggested_type: Mapped[str | None] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, default="pending")
-    # Origin/primary source (first discovery): "arp"/"mdns"/"zigbee"/"zwave"/
-    # "proxmox". Kept for back-compat; `discovery_sources` is the full set.
+    # First source; `discovery_sources` is the full set the UI reads.
     discovery_source: Mapped[str | None] = mapped_column(String)
-    # All sources that have observed this device. A device found by both an IP
-    # scan and a Proxmox import carries e.g. ["arp", "proxmox"] and shows under
-    # both inventory filters. Source of truth for the frontend source badges.
     discovery_sources: Mapped[list[Any]] = mapped_column(JSON, default=list)
     ieee_address: Mapped[str | None] = mapped_column(String, index=True, nullable=True, unique=True)
     friendly_name: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -262,17 +217,11 @@ class InventoryDevice(Base):
     model: Mapped[str | None] = mapped_column(String, nullable=True)
     vendor: Mapped[str | None] = mapped_column(String, nullable=True)
     lqi: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Display properties carried from discovery (e.g. Proxmox specs: CPU/RAM/Disk,
-    # VMID). Generic NodeProperty shape {key,value,icon,visible}; merged into the
-    # Node's properties on approve. Empty for scan/mesh sources that don't set it.
+    # NodeProperty records ({key, value, icon, visible}).
     properties: Mapped[list[Any]] = mapped_column(JSON, default=list)
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
-    # --- Curated device facts (3.3.0) -------------------------------------
-    # The inventory row, not the canvas node, owns what the device *is*. A node
-    # only says how it is drawn. `label`/`type` supersede friendly_name/
-    # suggested_type for a device that reached a canvas; the older pair is kept
-    # so discovery imports and the source filters keep working unchanged.
+    # Curated facts. `label`/`type` supersede friendly_name/suggested_type once drawn.
     label: Mapped[str | None] = mapped_column(String, nullable=True)
     type: Mapped[str | None] = mapped_column(String, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -283,9 +232,7 @@ class InventoryDevice(Base):
     show_hardware: Mapped[bool] = mapped_column(Boolean, default=False)
     check_method: Mapped[str | None] = mapped_column(String, nullable=True)
     check_target: Mapped[str | None] = mapped_column(String, nullable=True)
-    # Live reachability from the status checker. NOT `status` — that column holds
-    # the inventory lifecycle (pending/approved/hidden) and the two must not be
-    # conflated.
+    # Reachability; `status` is the lifecycle (pending/approved/hidden).
     status_live: Mapped[str] = mapped_column(String, default="unknown")
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_scan: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -294,12 +241,7 @@ class InventoryDevice(Base):
         DateTime(timezone=True), default=_now, onupdate=_now
     )
 
-    # --- Rack modelisation (owned here, not by the mount) ------------------
-    # A device wears the same front panel in every rack it is mounted in, so the
-    # inventory row — not `rack_devices` — owns the faceplate, its size and its
-    # ports. The mount keeps a denormalized copy so a rack still renders after an
-    # inventory purge; `/api/v1/racks` overlays these on load and `save` writes
-    # them back. NULL means "never modelled" — the mount's own copy then stands.
+    # Rack modelisation, the same in every rack; NULL = never modelled (the mount's copy stands).
     rack_faceplate_id: Mapped[str | None] = mapped_column(String, nullable=True)
     rack_u_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rack_col_span: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -309,11 +251,8 @@ class InventoryDevice(Base):
     # [{id, label, type, x, y}] — x/y are unit coordinates on the plate.
     rack_ports: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
 
-    # Transient (not persisted): populated per-request by the scan routes to report
-    # how many canvases this device already appears on. Not a mapped column.
+    # Transient, filled per request by `canvas_presence.with_canvas_counts`.
     canvas_count: int = 0
-    # Transient (not persisted): timestamps from the linked canvas node(s),
-    # correlated by ip / ieee_address. None when the device is not on any canvas.
     node_created_at: datetime | None = None
     node_last_scan: datetime | None = None
     node_last_modified: datetime | None = None
@@ -321,13 +260,7 @@ class InventoryDevice(Base):
 
 
 class InventoryDeviceLink(Base):
-    """Link between two Zigbee endpoints discovered during import.
-
-    Endpoints are addressed by IEEE (stable across re-imports). Either side may
-    already exist as a canvas Node (resolved via Node.ieee_address) or still be
-    a InventoryDevice. On approval, the matching Edge is auto-created when both
-    endpoints exist as canvas Nodes.
-    """
+    """A discovered link (mesh, Proxmox), addressed by IEEE; becomes an Edge once both ends are drawn."""
 
     __tablename__ = "device_inventory_links"
 
@@ -346,8 +279,7 @@ class ScanRun(Base):
     status: Mapped[str] = mapped_column(String, default="running")
     kind: Mapped[str] = mapped_column(String, default="ip", server_default="ip")
     ranges: Mapped[list[str]] = mapped_column(JSON, default=list)
-    # Which source a run covers, for display: the Proxmox endpoint's name, else
-    # its host. Tells apart the runs of one sync across several servers.
+    # The Proxmox endpoint's name, else its host.
     label: Mapped[str | None] = mapped_column(String)
     devices_found: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -356,22 +288,12 @@ class ScanRun(Base):
 
 
 class Document(Base):
-    """One markdown document.
+    """One markdown document: a Library page/folder, or the doc of one device, node or design.
 
-    A document either stands alone in the Library tree (`kind` page/folder,
-    placed by `parent_id`) or describes exactly one thing on the other side of
-    an optional link: a Device Inventory row (`device_id`), a piece of canvas
-    furniture such as a zone or a group (`node_id`), or a whole canvas
-    (`design_id`). Only one of the three is ever set, and each is enforced
-    unique by a partial index created in `database.init_db`.
-
-    Every link is `SET NULL` and `title` is denormalized, so deleting a device
-    or a canvas never destroys what the user wrote — the document survives as
-    an orphan and can be re-linked or filed away.
-
-    `body` is the whole markdown file, YAML frontmatter included, so a document
-    exports to disk as-is. `frontmatter` and `tags` are a parsed cache of that
-    block, kept only so listings can filter without reading every body.
+    At most one of `device_id`/`node_id`/`design_id` is set, each unique (partial
+    index). Links are `SET NULL` and `title` is denormalized, so a document
+    outlives what it described. `body` includes the frontmatter; `frontmatter`
+    and `tags` are a parsed cache of it.
     """
 
     __tablename__ = "documents"
@@ -382,8 +304,6 @@ class Document(Base):
     slug: Mapped[str] = mapped_column(String, nullable=False, index=True)
     icon: Mapped[str | None] = mapped_column(String, nullable=True)
 
-    # Library tree. Folders are documents too, so an empty folder is possible
-    # and a folder can carry an index body. Only page/folder set this.
     parent_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("documents.id", ondelete="CASCADE"), nullable=True, index=True
     )
@@ -403,28 +323,18 @@ class Document(Base):
     frontmatter: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
     starred: Mapped[bool] = mapped_column(Boolean, default=False)
-    # The page Documentation opens on. At most one row holds it — enforced by a
-    # partial unique index in `database.init_db` — and only a page may.
+    # At most one page (partial unique index).
     is_homepage: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     template_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
-    # The device facts as they read when this document was scaffolded or last
-    # reconciled. The header is generated once and then owned by the user, so
-    # this is what tells the UI the document has drifted from the device.
+    # Facts at scaffold/reconcile time: tells the UI the device has drifted.
     facts_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     facts_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
-    # The whole generated body as it read when this document was scaffolded or
-    # last reconciled. Together with `facts_snapshot` this is the baseline of a
-    # three-way update-from-device: `current <-> baseline <- fresh-generate`.
-    # It is *not* the merged body — only the freshly generated one, so a value
-    # the user deliberately kept is still noticed when the device moves again.
+    # The generated (not merged) body: base of the three-way update-from-device.
     baseline_body: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Set the first time the body is edited by hand. NULL means the document is
-    # still only what the template generated — which is what the coverage view
-    # counts as "not really documented yet". A timestamp comparison cannot say
-    # this: created_at and updated_at are two separate clock reads on insert.
+    # NULL = still only the template's output.
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -432,11 +342,7 @@ class Document(Base):
 
 
 class DocumentRevision(Base):
-    """A prior version of a document's body.
-
-    Written on every explicit save that actually changed the body, and pruned
-    to the most recent `REVISION_LIMIT` per document in the same transaction.
-    """
+    """A prior body, kept on each changing save; the last `REVISION_LIMIT` per document."""
 
     __tablename__ = "document_revisions"
 

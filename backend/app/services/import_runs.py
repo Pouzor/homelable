@@ -29,6 +29,7 @@ from app.core.config import settings
 from app.core.scheduler import reschedule_sync, set_sync_enabled
 from app.db import database
 from app.db.models import ScanRun
+from app.services.status_broadcast import broadcast_scan_update
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +80,6 @@ async def run_import_job(run_id: str, label: str, job: Job) -> None:
                 run.finished_at = datetime.now(timezone.utc)
                 run.error = outcome.notice
                 await db.commit()
-            from app.api.routes.status import broadcast_scan_update  # avoid circular import
             await broadcast_scan_update(run_id=run_id, devices_found=outcome.devices_found)
         except Exception as exc:
             logger.exception("%s import %s failed", label, run_id)

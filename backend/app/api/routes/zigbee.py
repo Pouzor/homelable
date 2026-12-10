@@ -81,14 +81,7 @@ async def import_zigbee_network(
 ) -> ZigbeeImportJob:
     """Start a canvas import and return a job id to poll.
 
-    Connects to the specified MQTT broker, publishes a networkmap request to
-    ``<base_topic>/bridge/request/networkmap`` and waits up to
-    ``ZIGBEE_NETWORKMAP_TIMEOUT`` seconds (default 300) for the response.
-
-    The fetch runs in the background and the result is collected from
-    ``GET /zigbee/import/{job_id}``: a 200+ device mesh takes minutes to answer,
-    which outlives the read timeout of any reverse proxy sitting in front of the
-    API. Polling keeps each request short.
+    Background + polling: a large mesh answers slower than a reverse proxy's read timeout.
     """
     job = create_job()
     background_tasks.add_task(_background_canvas_import, job.id, payload)
@@ -100,13 +93,7 @@ async def get_zigbee_import_job(
     job_id: str,
     _: str = Depends(get_current_user),
 ) -> ZigbeeImportJobResult:
-    """Poll a canvas import started by ``POST /zigbee/import``.
-
-    While running, returns ``status="running"`` with no payload. On success the
-    nodes and edges are carried in ``result``. A failed fetch is reported as the
-    status code the synchronous route used to raise, so the client keeps
-    distinguishing a bad broker (502) from a slow mesh (504).
-    """
+    """Poll a canvas import: ``running``, the result, or the failure's status (502 broker, 504 slow mesh)."""
     job = get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Import job not found or expired")
@@ -139,9 +126,7 @@ async def _background_canvas_import(job_id: str, payload: ZigbeeImportRequest) -
         fail_job(job_id, detail, status)
         return
 
-    # A canvas import is an import: the devices land in the Device Inventory
-    # too, and each node carries the id of the row it draws so the canvas save
-    # links to it instead of minting a second, IEEE-less row.
+    # Upsert the inventory first, so each node can carry the row it draws.
     try:
         async with AsyncSessionLocal() as db:
             await _persist_pending_import(db, nodes_raw, edges_raw)
@@ -168,23 +153,14 @@ async def import_zigbee_to_pending(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> ScanRun:
-    """Queue a Zigbee2MQTT pending import as a background scan run.
-
-    Returns the ScanRun row immediately so the UI can close the import
-    modal and surface progress under Scan History (kind=zigbee). The
-    actual MQTT fetch + pending upsert happens in the background.
-    """
+    """Queue a Zigbee2MQTT inventory import as a background scan run."""
     return await IMPORTER.queue(
         db, background_tasks, f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload)
     )
 
 
 def env_import_request() -> ZigbeeImportRequest:
-    """Build an import request from the server env config (for auto-sync).
-
-    MQTT credentials live in the env only — never in the request body or any
-    API response. The scheduled auto-sync job and ``/sync-now`` both source
-    their connection settings here so there is a single source of truth."""
+    """An import request from the env config, for auto-sync and ``/sync-now``."""
     return ZigbeeImportRequest(
         mqtt_host=settings.zigbee_mqtt_host,
         mqtt_port=settings.zigbee_mqtt_port,
@@ -193,8 +169,6 @@ def env_import_request() -> ZigbeeImportRequest:
         base_topic=settings.zigbee_base_topic,
         mqtt_tls=settings.zigbee_mqtt_tls,
         mqtt_tls_insecure=settings.zigbee_mqtt_tls_insecure,
-        # Parent tree only unless the user opted into the mesh in Settings —
-        # the neighbour links multiply the edge count.
         include_mesh_links=settings.zigbee_sync_include_mesh_links,
     )
 
@@ -205,12 +179,7 @@ async def sync_zigbee_now(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> ScanRun:
-    """Trigger an immediate Zigbee import using the server env config.
-
-    Same background flow as ``/import-pending`` but sources the MQTT connection
-    from ``settings`` (env) rather than the request body — the manual
-    counterpart to the scheduled auto-sync job. Requires the env host to be set.
-    """
+    """Run the env-configured import now (the manual auto-sync)."""
     IMPORTER.require_env()
     payload = env_import_request()
     return await IMPORTER.queue(
@@ -247,17 +216,11 @@ async def _persist_pending_import(
     nodes_raw: list[dict[str, Any]],
     edges_raw: list[dict[str, Any]],
 ) -> ZigbeeImportPendingResponse:
-    """Upsert nodes/edges into device_inventory + device_inventory_links.
-
-    Coordinator auto-approves to a canvas Node. Other devices upsert by IEEE.
-    This network's zigbee-source links are wiped and re-inserted from the new map.
-    """
-    # Repair any pre-existing duplicate nodes (same IEEE) before upserting, so
-    # the by-IEEE lookups below resolve to a single row.
+    """Upsert devices by IEEE into the inventory, and replace this network's links."""
+    # So the by-IEEE lookups below resolve to a single row.
     await dedupe_nodes_by_device(db)
 
-    # Coordinator is no longer auto-placed, so the response's coordinator fields
-    # stay unset — retained for backward-compatible response shape.
+    # Never set any more; kept in the response shape.
     coordinator_out: ZigbeeCoordinatorOut | None = None
     coordinator_existed = False
     pending_created = 0
@@ -271,14 +234,7 @@ async def _persist_pending_import(
             ieee, n.get("vendor"), n.get("model"), n.get("lqi")
         )
 
-        # The coordinator is no longer auto-placed on the canvas — it flows to
-        # the pending inventory like every other device, so the user approves it
-        # explicitly. Only the shared paths below run for it.
 
-        # Properties belong to the inventory row now, so one upsert serves
-        # every canvas drawing this device — there is no per-node refresh left
-        # to do. The row's status is never touched here: an approved device
-        # stays approved, a hidden one stays hidden.
         result = await db.execute(
             select(InventoryDevice).where(InventoryDevice.ieee_address == ieee)
         )
@@ -310,29 +266,18 @@ async def _persist_pending_import(
             if n.get("lqi") is not None:
                 pending.lqi = n.get("lqi")
             pending.properties = merge_zigbee_properties(list(pending.properties or []), props)
-            # Record the import among the row's sources: the UI files a device
-            # by that list, so a row a canvas save listed as ["canvas"] only
-            # would otherwise stay out of the zigbee filter for good.
             pending.discovery_sources = add_source(pending.discovery_sources, "zigbee")
             if pending.status == "approved" and not await _is_drawn(db, pending.id):
-                # Approved earlier but no canvas draws it any more — the node was
-                # deleted. Revive the row to "pending" so it reappears in the list
-                # on re-import instead of being silently swallowed. (Issue #167)
+                # Approved, but no longer drawn: back to pending.
                 pending.status = "pending"
             elif pending.status == "hidden":
-                # Re-imported a hidden device → leave it hidden, just refresh fields.
                 pass
             pending_updated += 1
 
-    # Replace this network's zigbee-source links with the freshly discovered
-    # set. Only links touching a device this import returned: one import is one
-    # Zigbee2MQTT instance, and wiping every zigbee link erased the map of a
-    # second network imported earlier.
+    # Only links touching this import's devices: one import is one network.
     imported = {n["ieee_address"] for n in nodes_raw if n.get("ieee_address")}
     await db.execute(
         sa_delete(InventoryDeviceLink).where(
-            # Both sources, or mesh links would pile up import after import:
-            # the wipe below is what keeps this a replace, not an append.
             InventoryDeviceLink.discovery_source.in_(["zigbee", "zigbee_mesh"]),
             or_(
                 InventoryDeviceLink.source_ieee.in_(imported),
@@ -354,8 +299,6 @@ async def _persist_pending_import(
                 source_ieee=src,
                 target_ieee=tgt,
                 lqi=e.get("lqi"),
-                # A neighbour link is tagged apart from the parent tree so the
-                # canvas can draw it in its own edge type on approval.
                 discovery_source=(
                     "zigbee_mesh" if e.get("kind") == "mesh" else "zigbee"
                 ),
@@ -402,8 +345,7 @@ async def test_zigbee_connection(
 
 @router.get("/config", response_model=ZigbeeConfig)
 async def get_zigbee_config(_: str = Depends(get_current_user)) -> ZigbeeConfig:
-    """Return non-secret Zigbee config. Never includes MQTT credentials — only
-    whether a host is configured on the server for auto-sync."""
+    """Non-secret Zigbee config: whether a host is configured, never the credentials."""
     return ZigbeeConfig(
         mqtt_host=settings.zigbee_mqtt_host,
         mqtt_port=settings.zigbee_mqtt_port,
@@ -421,13 +363,7 @@ async def save_zigbee_config(
     payload: ZigbeeSyncConfig,
     _: str = Depends(get_current_user),
 ) -> ZigbeeConfig:
-    """Persist the auto-sync activation (enabled, interval, mesh links) and apply it live.
-
-    This is the ONLY Zigbee config the app writes. Connection settings
-    (host/port/credentials/topic/tls) are env-only and are never accepted or
-    persisted here — enabling auto-sync requires the MQTT host already set in
-    the server env, since the scheduled job reads it from there.
-    """
+    """Persist and apply the auto-sync activation and mesh option; enabling it needs the env host."""
     IMPORTER.save_sync(
         enabled=payload.sync_enabled,
         interval=payload.sync_interval,

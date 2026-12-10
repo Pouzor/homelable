@@ -611,3 +611,29 @@ def test_sync_overrides_round_trip(tmp_path):
     for kind in SYNC_KINDS:
         assert getattr(fresh, f"{kind}_sync_enabled") is True
         assert getattr(fresh, f"{kind}_sync_interval") == 1800
+
+
+def test_load_overrides_without_a_file_keeps_defaults(tmp_path, caplog):
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    s.load_overrides()
+    assert s.status_checker_interval == 60
+    assert "Ignoring unreadable" not in caplog.text
+
+
+def test_load_overrides_logs_a_corrupt_file_instead_of_raising(tmp_path, caplog):
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    (tmp_path / "scan_config.json").write_text("{not json")
+    s.load_overrides()
+    assert s.status_checker_interval == 60
+    assert "Ignoring unreadable" in caplog.text
+
+
+async def test_update_settings_failure_hides_the_exception_text(client: AsyncClient, headers):
+    def boom() -> None:
+        raise OSError("/app/data/scan_config.json: Permission denied")
+
+    with patch("app.api.routes.settings.settings") as mock_settings:
+        mock_settings.save_overrides = boom
+        res = await client.post("/api/v1/settings", json={"interval_seconds": 120}, headers=headers)
+    assert res.status_code == 500
+    assert res.json()["detail"] == "Could not apply the settings"

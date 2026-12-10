@@ -1,13 +1,6 @@
-"""Proxmox VE inventory service: fetch hosts + VMs + LXC via the PVE REST API.
+"""Proxmox VE inventory: hosts, VMs and LXC via ``/api2/json`` with an API token.
 
-Mirrors the Zigbee/Z-Wave import pipeline, but talks to the Proxmox VE REST API
-(``/api2/json``) over HTTPS with an API token instead of MQTT. It returns plain
-homelable node dicts + parent→child edge hints; DB persistence lives in the
-route layer (``app.api.routes.proxmox``).
-
-Auth uses a Proxmox **API token** (never a password):
-``Authorization: PVEAPIToken=<token_id>=<secret>`` where ``token_id`` looks like
-``user@realm!tokenname``. A read-only ``PVEAuditor`` role is all that is needed.
+Returns node dicts and host→guest edge hints; persistence is in the route.
 """
 
 from __future__ import annotations
@@ -23,8 +16,6 @@ from app.services.zigbee_service import merge_zigbee_properties
 
 logger = logging.getLogger(__name__)
 
-# Reuse the zigbee property-merge contract verbatim (same NodeProperty shape +
-# visibility-preservation rules) for re-sync updates.
 merge_proxmox_properties = merge_zigbee_properties
 
 _CONNECT_TIMEOUT = 8.0
@@ -33,13 +24,10 @@ _BYTES_PER_GB = 1024 ** 3
 
 # net0 config line: "name=eth0,bridge=vmbr0,ip=192.168.1.5/24,gw=..."
 _LXC_IP_RE = re.compile(r"(?:^|,)ip=([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:/\d+)?")
-# NIC MAC inside a net0 string — qemu "virtio=BC:24:11:..,bridge=.." or lxc
-# "..,hwaddr=BC:24:11:..,..". A bare 6-octet MAC match works for both forms.
+# NIC MAC in a qemu ("virtio=BC:24:…") or lxc ("hwaddr=BC:24:…") net0 string.
 _NET_MAC_RE = re.compile(r"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})")
 _IPV4_RE = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
-# Container-internal bridges / virtual links whose addresses are not the
-# container's LAN address and repeat across guests (docker0 is 172.17.0.1 on
-# every Docker host). Skipped by the no-MAC fallback only.
+# Bridges whose addresses repeat across guests (docker0 is always 172.17.0.1).
 _VIRTUAL_IFACE_RE = re.compile(
     r"^(?:docker\d*|br-|veth|cni|flannel|cali|vxlan|virbr|lxcbr|lxdbr|podman|tun|tap|wg|tailscale|zt)",
     re.IGNORECASE,
@@ -47,13 +35,7 @@ _VIRTUAL_IFACE_RE = re.compile(
 
 
 def _sanitize_proxmox_error(exc: BaseException) -> str:
-    """Return a generic, credential-free message for a Proxmox/HTTP error.
-
-    Raw httpx errors can echo the request URL and, worse, an
-    ``Authorization: PVEAPIToken=...=<secret>`` header in some stacks. Map known
-    patterns to coarse categories so the token never reaches an API client. The
-    original exception is logged at WARNING for operators.
-    """
+    """A credential-free message for a Proxmox/HTTP error (the raw one can echo the token header)."""
     logger.warning("Proxmox error (sanitized for client): %r", exc)
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
@@ -119,14 +101,9 @@ def _iface_ipv4(iface: Any) -> str | None:
 def _extract_qemu_ip(
     agent_payload: dict[str, Any] | None, mac: str | None = None
 ) -> str | None:
-    """The guest's LAN IPv4 from a qemu guest-agent interfaces reply.
+    """The guest's LAN IPv4 from a qemu agent reply: the NIC MAC's interface, else the first non-loopback.
 
-    Prefer the interface whose ``hardware-address`` is the NIC MAC from the
-    guest ``/config`` — the agent lists every interface, and on a guest running
-    Docker/k8s the bridge (``cni0``, ``flannel``, ``docker0``) can come first.
-    Those addresses repeat across guests, and a shared address is what let one
-    guest's import land on another's inventory row. Fall back to the first
-    non-loopback IPv4 when no MAC is known or none matches.
+    A Docker/k8s bridge may be listed first, and its address repeats across guests.
     """
     if not agent_payload:
         return None
@@ -178,20 +155,11 @@ def _lxc_iface_ipv4(iface: Any) -> str | None:
 def _extract_lxc_live_net(
     payload: Any, mac: str | None = None
 ) -> tuple[str | None, str | None]:
-    """Live ``(ip, mac)`` of a running container from ``/lxc/{vmid}/interfaces``.
+    """Live ``(ip, mac)`` of a running container, for ``ip=dhcp`` configs.
 
-    Covers ``ip=dhcp`` containers, whose config holds no address — e.g. a fixed
-    address handed out by a router's static DHCP mapping. Prefer the interface
-    whose ``hwaddr`` is the ``net0`` MAC: a container running Docker lists
-    ``docker0`` / ``br-*`` bridges whose addresses repeat across guests. If that
-    interface is listed but has no IPv4 yet (link still coming up), return no IP
-    so the caller keeps the static config address rather than a bridge's.
-
-    With no ``net0`` MAC, or none listed, fall back to the first usable IPv4 on
-    an interface that is not a known bridge / virtual link
-    (``_VIRTUAL_IFACE_RE``); loopback and link-local are never used. The
-    returned MAC is the one of the interface the IP came from, so a ``net0``
-    without ``hwaddr`` still yields one.
+    The ``net0`` MAC's interface wins (no IP if it has none yet); without it, the
+    first usable IPv4 off a bridge (``_VIRTUAL_IFACE_RE``). The MAC returned is
+    that interface's.
     """
     if not isinstance(payload, list):
         return None, None
@@ -213,11 +181,7 @@ def _extract_lxc_live_net(
 
 
 def _extract_net_mac(config_payload: dict[str, Any] | None) -> str | None:
-    """Parse the NIC MAC from a qemu/lxc ``net0`` config string (normalized).
-
-    Works agent-free for both guest kinds and for stopped guests — the sole
-    identity we can reliably cross-match against an ARP-scanned device.
-    """
+    """The normalized NIC MAC from a ``net0`` string — agent-free, so stopped guests have one too."""
     if not config_payload:
         return None
     net0 = config_payload.get("net0")
@@ -296,11 +260,7 @@ def _guest_node(
 
 
 def build_proxmox_properties(node: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build a NodeProperty list for a Proxmox device (specs + identity).
-
-    Icons match the existing hardware-property convention (``Cpu`` /
-    ``MemoryStick`` / ``HardDrive``). All rows default ``visible=False`` — the
-    user opts in from the right panel, same as the mesh importers."""
+    """NodeProperty rows for a Proxmox device (specs + identity), hidden by default."""
     props: list[dict[str, Any]] = []
     vmid = node.get("vmid")
     if vmid is not None:
@@ -318,13 +278,9 @@ def build_proxmox_properties(node: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def build_proxmox_cluster_links(nodes: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """Chain host nodes (``type == 'proxmox'``) into cluster links.
+    """Chain one import's hosts into host↔host cluster links; ``[]`` for a single host.
 
-    Hosts from one import belong to the same cluster, so they are linked
-    host↔host (rendered as ``cluster`` edges via left/right handles, distinct
-    from the vertical host→guest ``virtual`` edges). Returns consecutive
-    ``(source_ieee, target_ieee)`` pairs, or ``[]`` for a single host. Mirrors
-    the frontend ``buildProxmoxClusterEdges``.
+    Mirrors the frontend ``buildProxmoxClusterEdges``.
     """
     hosts = [n["ieee_address"] for n in nodes if n.get("type") == "proxmox" and n.get("ieee_address")]
     if len(hosts) < 2:
@@ -337,12 +293,7 @@ def _parse_inventory(
     guests_by_host: dict[str, list[dict[str, Any]]],
     scope: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Assemble (nodes, edges) from fetched host + guest data.
-
-    ``guests_by_host`` maps host name → list of already-normalized guest node
-    dicts. Edges are one host→guest link per guest (materialized as canvas
-    edges on approval, mirroring the zigbee/zwave link mechanism).
-    """
+    """Assemble (nodes, edges) from hosts and their normalized guests; one host→guest edge per guest."""
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -373,14 +324,9 @@ async def _get_json(client: httpx.AsyncClient, path: str) -> Any:
 
 
 async def _token_has_permissions(client: httpx.AsyncClient) -> bool:
-    """True if the API token holds *any* ACL.
+    """True if the token holds any ACL (without ``VM.Audit`` guest lists come back empty, not 403).
 
-    Proxmox list endpoints (``/qemu``, ``/lxc``) silently return an empty
-    ``200`` when the token lacks ``VM.Audit`` — indistinguishable from a host
-    that genuinely has no guests. ``GET /access/permissions`` returns ``{}`` for
-    a token with no ACL at all, which is the common misconfiguration (a
-    privilege-separated token created without its own permission). Best-effort:
-    on any error assume permissions exist so we never block a valid import.
+    Assumes True on error, so a valid import is never blocked.
     """
     try:
         perms = await _get_json(client, "/access/permissions")
@@ -461,14 +407,10 @@ async def _fetch_host_guests(
 async def _resolve_guest_net(
     client: httpx.AsyncClient, host_name: str, kind: str, raw: dict[str, Any]
 ) -> tuple[str | None, str | None]:
-    """Best-effort (ip, mac) for a guest. Never raises.
+    """Best-effort (ip, mac) for a guest; never raises, keeps partial results.
 
-    - MAC comes from the guest ``/config`` net0 line for both kinds (agent-free,
-      works for stopped guests) — the cross-source dedup key.
-    - IP: qemu → guest agent (running only); lxc → live ``/interfaces`` when
-      running (covers ``ip=dhcp``), else the static net0 config.
-    Partial results are returned even if a later call fails (e.g. config MAC is
-    kept when the qemu agent call errors).
+    MAC from ``/config``; IP from the agent (qemu) or ``/interfaces`` then
+    ``net0`` (lxc), for running guests only.
     """
     vmid = raw.get("vmid")
     if vmid is None:
@@ -494,8 +436,7 @@ async def _resolve_guest_net(
                 ip = live_ip or ip
                 mac = mac or live_mac
     except httpx.HTTPError:
-        # Guest agent not installed / container stopped / no perms / PVE too old
-        # for /interfaces. Keep whatever was resolved before the failure.
+        # No agent, no permission, or PVE without /interfaces.
         pass
     return ip, mac
 

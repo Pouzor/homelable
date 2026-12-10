@@ -104,11 +104,8 @@ def _sanitize_unraid_error(exc: BaseException) -> str:
 def _graphql_errors(payload: dict[str, Any]) -> None:
     """Raise for GraphQL-level errors. The API answers auth failures with HTTP 200.
 
-    A field-level error comes with partial ``data``: GraphQL nulls the failing
-    field and answers the rest. Unraid does that for one container's computed
-    field (``lanIpPorts`` on a host-network container fails its own IP check,
-    #646), so such errors are logged and the partial data kept - one container
-    must not abort the whole import. Only an error with no data raises.
+    A field-level error comes with partial ``data`` (e.g. ``lanIpPorts`` on a
+    host-network container): logged, data kept. Only an error with no data raises.
     """
     errors = payload.get("errors")
     if not errors:

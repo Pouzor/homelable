@@ -5,8 +5,7 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_va
 
 from app.schemas.utils import SIDES, clamp_handles, normalize_port_labels, prune_port_labels
 
-# `description` is advertised on every node schema, so OpenAPI has to say what
-# the code does with it — #669 read the bare field as writable on any node.
+# OpenAPI must say `description` is furniture-only.
 DESCRIPTION_FIELD_DOC = (
     "Canvas furniture only (group, groupRect, text): what the zone or group is for. "
     "Rejected with 422 on a node that draws a device — use `notes`, a visible "
@@ -52,10 +51,7 @@ class NodeBase(BaseModel):
     left_handles: int = 0
     right_handles: int = 0
 
-    # Connection-point counts are clamped to 0..64 here rather than in the route:
-    # the frontend clamps them again at render (handleUtils.clampHandles), so an
-    # unclamped row would draw a different node than it stores. See #435 — the MCP
-    # write tools reach these fields without the canvas UI's own bounds.
+    # Clamped like the frontend's clampHandles, so the stored node is the drawn one.
     @field_validator('bottom_handles', 'top_handles', 'left_handles', 'right_handles', mode='before')
     @classmethod
     def clamp_handle_count(cls, v: object, info: ValidationInfo) -> object:
@@ -123,10 +119,7 @@ class NodeUpdate(BaseModel):
     left_handles: int | None = None
     right_handles: int | None = None
 
-    # Connection-point counts are clamped to 0..64 here rather than in the route:
-    # the frontend clamps them again at render (handleUtils.clampHandles), so an
-    # unclamped row would draw a different node than it stores. See #435 — the MCP
-    # write tools reach these fields without the canvas UI's own bounds.
+    # Clamped like the frontend's clampHandles, so the stored node is the drawn one.
     @field_validator('bottom_handles', 'top_handles', 'left_handles', 'right_handles', mode='before')
     @classmethod
     def clamp_handle_count(cls, v: object, info: ValidationInfo) -> object:

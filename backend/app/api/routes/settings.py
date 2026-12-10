@@ -1,4 +1,6 @@
 """App-level settings (status checker interval, etc.)."""
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -11,6 +13,7 @@ from app.core.scheduler import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class AppSettings(BaseModel):
@@ -60,4 +63,5 @@ async def update_settings(
             reschedule_service_checks(payload.service_check_interval)
         return _out(payload)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Could not apply the settings")
+        raise HTTPException(status_code=500, detail="Could not apply the settings") from exc

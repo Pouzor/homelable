@@ -85,7 +85,7 @@ async def test_a_job_closes_its_run_done_with_its_notice_and_broadcasts(db_sessi
     async def job(db: AsyncSession) -> JobOutcome:
         return JobOutcome(3, "2 guests hidden")
 
-    with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock) as broadcast:
+    with patch("app.services.import_runs.broadcast_scan_update", new_callable=AsyncMock) as broadcast:
         await run_import_job(run.id, "Proxmox", job)
     await db_session.refresh(run)
     assert (run.status, run.devices_found, run.error) == ("done", 3, "2 guests hidden")
@@ -100,7 +100,7 @@ async def test_a_failed_job_rolls_back_and_marks_its_run(db_session: AsyncSessio
         await db.flush()
         raise RuntimeError("API answered garbage")
 
-    with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock) as broadcast:
+    with patch("app.services.import_runs.broadcast_scan_update", new_callable=AsyncMock) as broadcast:
         await run_import_job(run.id, "Unraid", job)
     await db_session.refresh(run)
     assert (run.status, run.error) == ("error", "API answered garbage")
@@ -110,7 +110,7 @@ async def test_a_failed_job_rolls_back_and_marks_its_run(db_session: AsyncSessio
 
 async def test_an_env_sync_opens_a_run_then_runs_the_fetch_and_persist(db_session: AsyncSession):
     job = fetch_then_persist(lambda: _fetch([{"ieee_address": "unifi-a"}, {"ieee_address": "unifi-b"}]), _persist)
-    with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+    with patch("app.services.import_runs.broadcast_scan_update", new_callable=AsyncMock):
         await IMPORTER.sync_from_env("unifi.lan:443", job, run_label="Home")
     [run] = await _runs(db_session)
     assert (run.kind, run.status, run.devices_found, run.label) == ("unifi", "done", 2, "Home")
@@ -159,7 +159,7 @@ async def test_queue_opens_a_running_run_and_runs_the_job_after_the_response(db_
 
     tasks = BackgroundTasks()
     job = fetch_then_persist(lambda: _fetch([{"ieee_address": "aa"}]), _persist)
-    with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+    with patch("app.services.import_runs.broadcast_scan_update", new_callable=AsyncMock):
         run = await IMPORTER.queue(db_session, tasks, "unifi.lan:443", job, label="lab")
         (stored,) = await _runs(db_session)
         assert stored.id == run.id

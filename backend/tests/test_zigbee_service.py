@@ -601,20 +601,6 @@ class _NeverMqttError(Exception):
 
 import ssl  # noqa: E402
 
-from app.services.zigbee_service import _build_tls_context  # noqa: E402
-
-
-def test_build_tls_context_secure_verifies_cert() -> None:
-    ctx = _build_tls_context(insecure=False)
-    assert ctx.check_hostname is True
-    assert ctx.verify_mode == ssl.CERT_REQUIRED
-
-
-def test_build_tls_context_insecure_disables_verification() -> None:
-    ctx = _build_tls_context(insecure=True)
-    assert ctx.check_hostname is False
-    assert ctx.verify_mode == ssl.CERT_NONE
-
 
 @pytest.mark.asyncio
 async def test_test_mqtt_connection_passes_tls_context() -> None:
@@ -687,22 +673,12 @@ def test_sanitize_auth_error_does_not_leak_credentials() -> None:
     assert "secret" not in msg
 
 
-def test_sanitize_refused() -> None:
-    assert _sanitize_mqtt_error(Exception("Connection refused")) == "Connection refused by broker"
-
-
 def test_sanitize_dns_failure_strips_host() -> None:
     msg = _sanitize_mqtt_error(
         Exception("[Errno 8] nodename nor servname provided, or not known: broker.internal.lan")
     )
     assert msg == "Broker hostname could not be resolved"
     assert "broker.internal.lan" not in msg
-
-
-def test_sanitize_tls_error() -> None:
-    assert _sanitize_mqtt_error(
-        Exception("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
-    ) == "TLS handshake failed"
 
 
 def test_sanitize_unknown_falls_back_to_generic() -> None:

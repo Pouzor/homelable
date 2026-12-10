@@ -9,7 +9,5 @@ pydantic-settings>=2.0
 
 # Test-only, kept here for the same reason backend/requirements.txt carries its
 # own: CI installs a single requirements file then runs pytest.
-# pytest-anyio provides the `anyio` marker and parametrises asyncio + trio.
+# The `anyio` marker comes from anyio's own pytest plugin.
 pytest>=9.0
-pytest-anyio>=0.0.0
-trio>=0.27

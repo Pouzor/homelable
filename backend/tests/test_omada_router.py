@@ -270,6 +270,6 @@ async def test_sync_now_uses_the_env_controller_and_modes(client: AsyncClient, h
 
 # --- auto-sync job -------------------------------------------------------------
 
-_BROADCAST = "app.api.routes.status.broadcast_scan_update"
+_BROADCAST = "app.services.import_runs.broadcast_scan_update"
 
 

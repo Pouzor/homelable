@@ -1,13 +1,8 @@
-"""FastAPI router for Proxmox VE import + auto-sync config.
+"""Proxmox VE import + auto-sync config.
 
-Fetches hosts/VMs/LXC from the Proxmox REST API and upserts them into the
-pending inventory (same review→approve flow as scans and mesh imports).
-
-Credentials: the API token comes from the request body when provided, else
-falls back to the token of the env-configured endpoint (``PROXMOX_HOST`` or a
-``PROXMOX_ENDPOINTS`` entry) — only for that endpoint's host and port, and
-never with TLS verification off when the server keeps it on.
-The token is never persisted by the app and never returned by any endpoint.
+The token comes from the request, else from the env endpoint with that exact
+host and port (never with weaker TLS than the env's). It is never persisted
+nor returned.
 """
 
 import logging
@@ -63,9 +58,7 @@ IMPORTER = Importer(
 # 'virtual' edges; host↔host cluster links render as 'cluster' edges.
 _PROXMOX_GUEST_SOURCE = "proxmox"
 _PROXMOX_CLUSTER_SOURCE = "proxmox_cluster"
-# Every imported guest/host carries a synthetic ieee under this prefix
-# (``pve-node-{host}`` / ``pve-{host}-{vmid}``, or scoped by the endpoint name),
-# built in proxmox_service.
+# Prefix of the synthetic ieee every imported host/guest carries.
 _PVE_IEEE_PREFIX = "pve-"
 
 
@@ -86,29 +79,22 @@ def _configured_endpoint(host: str, port: int) -> ProxmoxEndpoint | None:
 
 
 def _resolve_credentials(payload: ProxmoxConnectionRequest) -> tuple[str, str, str]:
-    """Resolve ``(token_id, token_secret, name)`` without sending server
-    secrets to custom hosts.
+    """Resolve ``(token_id, token_secret, name)``; env secrets only go to their own endpoint.
 
-    Environment credentials are only valid for the configured Proxmox endpoint.
-    A custom endpoint must provide both token fields explicitly. ``name`` is
-    the configured endpoint's, also with a request token, so a GUI import of a
-    configured server files its devices under the same ids auto-sync does.
+    ``name`` is the configured endpoint's even with a request token, so a GUI
+    import files devices under the same ids as auto-sync.
     """
     endpoint = _configured_endpoint(payload.host, payload.port)
     name = endpoint.name if endpoint else ""
     if bool(payload.token_id) != bool(payload.token_secret):
         raise HTTPException(status_code=400, detail="Provide both Proxmox token fields")
 
-    # PROXMOX_HOST set without its token still names the env's own endpoint:
-    # the request is then told no token is configured, not to bring its own.
     legacy_host = normalize_host(settings.proxmox_host)
     is_legacy_host = bool(legacy_host) and (normalize_host(payload.host), payload.port) == (
         legacy_host,
         settings.proxmox_port,
     )
-    # Verifying more strictly than configured is fine (the modal's checkbox
-    # defaults to on, over a self-signed env setup); turning off verification
-    # the server keeps on would hand the env token to an unverified peer.
+    # Stricter than the env is fine; looser would hand the env token to an unverified peer.
     credential = resolve_credential(
         (payload.token_id, payload.token_secret) if payload.token_id and payload.token_secret else None,
         env_secret=(endpoint.token_id, endpoint.token_secret) if endpoint else None,
@@ -165,9 +151,7 @@ async def import_proxmox(
         logger.exception("Unexpected error during Proxmox import")
         raise HTTPException(status_code=500, detail="Unexpected error during Proxmox import") from exc
 
-    # A canvas import is an import: the guests land in the Device Inventory too,
-    # and each node carries the id of the row it draws so the canvas save links
-    # to it instead of minting a second row for the same guest.
+    # Upsert the inventory first, so each node can carry the row it draws.
     await _persist_pending_import(db, nodes_raw, edges_raw)
     nodes_raw = await attach_device_ids(db, nodes_raw)
 
@@ -198,18 +182,8 @@ async def sync_proxmox_now(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> list[ScanRun]:
-    """Trigger an immediate Proxmox inventory sync using the server env config.
-
-    Same background flow as ``/import-pending`` but sources hosts + tokens from
-    ``settings`` (env) rather than the request body — the manual counterpart to
-    the scheduled auto-sync job. Requires at least one configured endpoint.
-
-    Queues one scan run per endpoint, so each server's outcome shows on its own
-    in Scan history, and returns them in sync order.
-    """
+    """Sync every env endpoint now: one background scan run per endpoint, returned in order."""
     IMPORTER.require_env()
-    # One run per endpoint, labelled with its name (else its host) so Scan
-    # history tells the servers apart.
     return [
         await IMPORTER.queue(
             db, background_tasks, f"{endpoint.host}:{endpoint.port}",
@@ -264,13 +238,9 @@ def _import_job(
 
 
 def _guest_visibility_advisory(nodes_raw: list[dict[str, Any]]) -> str | None:
-    """Non-fatal advisory when hosts import but no VMs/LXC were visible.
+    """Advisory when hosts import but no guests do: usually a token without ``VM.Audit``.
 
-    A Proxmox API token that lacks ``VM.Audit`` sees empty ``qemu``/``lxc`` lists
-    (HTTP 200, no error), so only host nodes come through. The usual cause is a
-    privilege-separated token whose effective rights are the *intersection* with
-    the user's rights — granting PVEAuditor to the token alone is not enough when
-    the user has none. Surface that instead of a silent success.
+    A privilege-separated token's rights are intersected with its user's.
     """
     hosts = sum(1 for n in nodes_raw if n.get("type") == "proxmox")
     guests = len(nodes_raw) - hosts
@@ -289,16 +259,9 @@ async def _persist_pending_import(
     nodes_raw: list[dict[str, Any]],
     edges_raw: list[dict[str, Any]],
 ) -> ProxmoxImportPendingResponse:
-    """Upsert Proxmox nodes/edges into device_inventory + device_inventory_links.
+    """Upsert Proxmox nodes/edges into the inventory and its links (identity: see ``_find_pending``).
 
-    Two-tier identity (order matters) — see ``_find_pending``:
-      1. Match by the synthetic ``ieee_address`` (``pve-{host}-{vmid}``), the
-         only key that identifies a guest.
-      2. Else match an existing pending row by MAC, then IP, to merge into a
-         device a scan found first — never duplicate. Rows already claimed by
-         another Proxmox guest are excluded.
-
-    Update-in-place only. Nothing is ever deleted; hidden rows stay hidden.
+    Nothing is deleted; hidden rows stay hidden.
     """
     await dedupe_nodes_by_device(db)
 
@@ -316,11 +279,7 @@ async def _persist_pending_import(
         mac = normalize_mac(n.get("mac"))
         props = build_proxmox_properties(n)
 
-        # Match by ieee OR ip OR mac (the cross-source dedup key — a stopped VM
-        # has no IP but its configured NIC MAC still matches an ARP-scanned
-        # device). The inventory row owns the facts, so the import merges into
-        # it whether or not the device is drawn anywhere; a node only needs its
-        # cluster handles adjusted. Do NOT stomp user-set type/status.
+        # Never stomp a user-set type or status.
         pending = await _find_pending(db, ieee, ip, mac)
         drawn = bool(
             pending
@@ -334,8 +293,7 @@ async def _persist_pending_import(
             pending_created += 1
         else:
             if drawn:
-                # Already on a canvas: refresh the facts but leave the lifecycle
-                # alone (_refresh_pending would revive it as pending).
+                # Drawn: refresh facts, leave the lifecycle alone.
                 await _ensure_inventory_row(db, ieee, ip, mac, n, props, approved=True)
             else:
                 _refresh_pending(pending, ieee, ip, mac, n, props)
@@ -344,9 +302,7 @@ async def _persist_pending_import(
             pending.disk_gb = pending.disk_gb or n.get("disk_gb")
             pending_updated += 1
 
-            # A cluster host needs one left + one right handle for the cluster
-            # edge endpoints (both default to 0) — the one piece of this that is
-            # genuinely about how the node is drawn.
+            # A cluster host needs side handles for its cluster edges.
             if ieee in cluster_members:
                 for en in (
                     await db.execute(select(Node).where(Node.device_id == pending.id))
@@ -354,10 +310,7 @@ async def _persist_pending_import(
                     en.left_handles = max(en.left_handles or 0, 1)
                     en.right_handles = max(en.right_handles or 0, 1)
 
-    # Fold in any row this import just proved to be the same device: a guest
-    # matched here by its synthetic ieee can share a MAC or an IP with a row an
-    # earlier scan (or an older canvas node) minted before either side carried
-    # the address that would have matched them.
+    # Fold in rows this import just proved to be the same device.
     await reconcile_duplicates(db)
 
     imported = {n["ieee_address"] for n in nodes_raw if n.get("ieee_address")}
@@ -375,26 +328,11 @@ async def _persist_pending_import(
 async def _find_pending(
     db: AsyncSession, ieee: str, ip: str | None, mac: str | None
 ) -> InventoryDevice | None:
-    """The inventory row this guest *is*, in strict precedence order.
+    """The inventory row this guest *is*: synthetic ieee, else NIC MAC, else IP. Oldest wins.
 
-    1. The synthetic ``ieee_address`` (``pve-{host}-{vmid}``). Unique per guest
-       and the only key that identifies one.
-    2. Else the NIC MAC, else the IP — merging into a row an IP/ARP scan found
-       first, or into this same guest under its previous host name.
-
-    An IP is not an identity: a duplicated static lease, a re-used DHCP address,
-    two guests behind one NAT, or a container-bridge address several guests
-    report to the agent all make one address describe several machines. So the
-    IP fallback skips any row already claimed by a Proxmox guest — matching one
-    used to overwrite that guest's hostname, VMID and specs, and
-    non-deterministically, since one flat OR with no ordering returned whichever
-    row the database yielded first. Oldest row wins, so a re-import is stable.
-
-    A MAC *is* an identity, so its fallback matches a claimed row too. It has to:
-    the synthetic ieee embeds the host name, and a live migration or a node
-    rename changes it for what is the same guest (``pve-pve1-802`` →
-    ``pve-pve2-802``). Excluding claimed rows there would file the migrated
-    guest as a new device and orphan its old row. See ``_adopted_ieee``.
+    The IP fallback skips rows another guest claims (an IP is not an identity).
+    The MAC fallback does not: a migrated guest's ieee changes host name, and
+    its row must follow (see ``_adopted_ieee``).
     """
     exact = (
         await db.execute(
@@ -428,14 +366,7 @@ async def _find_pending(
 
 
 def _adopted_ieee(current: str | None, ieee: str) -> str:
-    """The ``ieee_address`` a row should carry once this guest merges into it.
-
-    Re-point a row that already belongs to a Proxmox guest: matched by NIC MAC,
-    it is this same guest under a stale host name (migrated, or the node was
-    renamed). Links are rebuilt keyed on the ieee, so a row left on the old one
-    stops resolving as a host→guest endpoint. A mesh ieee is a real hardware
-    address and is never overwritten.
-    """
+    """The ieee a row should carry once this guest merges in: a stale ``pve-`` one is replaced, a mesh one never."""
     if not current or current.startswith(_PVE_IEEE_PREFIX):
         return ieee
     return current
@@ -459,8 +390,6 @@ def _new_pending(
         vendor=n.get("vendor"),
         model=n.get("model"),
         properties=props,
-        # Specs the guest reports. They used to land only on the canvas node;
-        # the inventory row owns them now.
         cpu_count=n.get("cpu_count"),
         ram_gb=n.get("ram_gb"),
         disk_gb=n.get("disk_gb"),
@@ -471,14 +400,9 @@ def _new_pending(
 
 
 def _sources_after_merge(row: InventoryDevice) -> list[str]:
-    """Discovery sources for an inventory row after a Proxmox import merges in.
+    """Discovery sources after a Proxmox merge, keeping a prior scan origin (legacy rows included).
 
-    Must run BEFORE the ``pve-`` ieee is adopted onto the row, so it can tell
-    whether the row was originally a scanned device. Preserves the prior scan
-    origin — including legacy rows created before ``discovery_sources`` existed
-    (empty list) and possibly with a NULL ``discovery_source`` — so the IP tag
-    survives the merge. A row that carries an IP but was not itself a Proxmox
-    device (no ``pve-`` ieee) was found by a scan; keep an IP-scan source.
+    Call before the ``pve-`` ieee is adopted: it tells a scanned row apart.
     """
     sources = add_source(row.discovery_sources, row.discovery_source)
     was_scanned = not (row.ieee_address or "").startswith(_PVE_IEEE_PREFIX)
@@ -507,7 +431,7 @@ def _refresh_pending(
     pending.model = n.get("model") or pending.model
     pending.properties = merge_proxmox_properties(list(pending.properties or []), props)
     if pending.status == "approved":
-        # Approved earlier but the canvas Node is gone — revive so it reappears.
+        # Approved, but no longer drawn: back to pending.
         pending.status = "pending"
     # hidden stays hidden.
 
@@ -521,8 +445,7 @@ async def _ensure_inventory_row(
     props: list[dict[str, Any]],
     approved: bool,
 ) -> None:
-    """Ensure an inventory row exists for a device already on a canvas, so it
-    shows in the inventory with an 'In N canvas' badge. Never changes status."""
+    """Ensure an inventory row exists for a drawn device. Never changes status."""
     inv = await _find_pending(db, ieee, ip, mac)
     if inv is None:
         db.add(_new_pending(ieee, ip, mac, n, props, status="approved" if approved else "pending"))
@@ -543,17 +466,10 @@ async def _replace_links(
     edges_raw: list[dict[str, Any]],
     cluster_pairs: list[tuple[str, str]],
 ) -> int:
-    """Wipe this import's proxmox-source links and re-insert the fresh set.
+    """Replace this import's host→guest and host↔host links.
 
-    Two link shapes: host→guest (``proxmox`` → 'virtual' edges) and host↔host
-    (``proxmox_cluster`` → 'cluster' edges).
-
-    Only links touching a device in ``imported`` (the ieees this import
-    returned) are wiped. One import is one Proxmox endpoint, not the whole
-    truth: a second standalone server imported after the first used to erase
-    the first one's host→guest links, since the wipe covered every proxmox
-    link in the table. A guest that moved to another host of the same cluster
-    still loses its old link — its previous host is part of this import.
+    Only links touching ``imported`` are wiped: one import is one endpoint, not
+    every Proxmox server.
     """
     await db.execute(
         sa_delete(InventoryDeviceLink).where(
@@ -585,8 +501,7 @@ async def _replace_links(
 
 @router.get("/config", response_model=ProxmoxConfig)
 async def get_proxmox_config(_: str = Depends(get_current_user)) -> ProxmoxConfig:
-    """Return non-secret Proxmox config. Never includes a token — only whether
-    one is configured on the server."""
+    """Non-secret Proxmox config: whether a token is configured, never the token."""
     endpoints = proxmox_sync_endpoints(settings)
     return ProxmoxConfig(
         host=settings.proxmox_host,
@@ -609,14 +524,7 @@ async def save_proxmox_config(
     payload: ProxmoxSyncConfig,
     _: str = Depends(get_current_user),
 ) -> ProxmoxConfig:
-    """Persist the auto-sync activation (enabled + interval) and apply it live.
-
-    This is the ONLY Proxmox config the app writes. Connection settings
-    (host, port, token, verify_tls) are env-only and are never accepted or
-    persisted here — enabling auto-sync requires at least one endpoint (host +
-    token) already set in the server env, since the scheduled job reads them
-    from there.
-    """
+    """Persist and apply the auto-sync activation; enabling it needs an env endpoint."""
     IMPORTER.save_sync(
         enabled=payload.sync_enabled,
         interval=payload.sync_interval,

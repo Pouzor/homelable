@@ -86,15 +86,9 @@ class NodeSave(BaseModel):
 
     @model_validator(mode="after")
     def drop_self_parent(self) -> "NodeSave":
-        """A node can never be its own parent.
+        """A node can never be its own parent (the canvas assumes an acyclic tree).
 
-        Every parent walk on the canvas — waypoint propagation, ordering
-        parents before children, collapse — assumes an acyclic tree, and a
-        self-parent row makes the node undraggable once it is reloaded (#370).
-
-        Dropped rather than rejected: a canvas that already carries the bad row
-        must still be able to save, and a 422 here would cost the user the whole
-        save. The startup repair clears what is already persisted.
+        Dropped rather than rejected, so a canvas already carrying one still saves.
         """
         if self.parent_id is not None and self.parent_id == self.id:
             self.parent_id = None
@@ -109,9 +103,7 @@ class EdgeSave(BaseModel):
     label: str | None = None
     vlan_id: int | None = None
     speed: str | None = None
-    # Measured link quality (#496). The canvas save path has its own edge
-    # schema, so a field added to `EdgeBase` alone would be dropped here and
-    # the save would overwrite the stored LQI with NULL.
+    # Must be listed here too, or a canvas save would null the stored LQI.
     lqi: int | None = None
     custom_color: str | None = None
     path_style: str | None = None

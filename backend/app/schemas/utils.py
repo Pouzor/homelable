@@ -114,11 +114,8 @@ def parse_side_handle(handle: str) -> tuple[str, int] | None:
 
 
 # ---------------------------------------------------------------------------
-# Port labels
-# ---------------------------------------------------------------------------
-# The text printed next to a connection point in place of its 1..N number, so a
-# node can carry the numbering of the real device (#495). Keyed by source handle
-# ID. Mirrors normalizePortLabels / prunePortLabels in handleUtils.ts.
+# Port labels: text printed instead of a connection point's number, keyed by
+# handle id. Mirrors normalizePortLabels / prunePortLabels in handleUtils.ts.
 
 MAX_PORT_LABEL_LENGTH = 8
 
