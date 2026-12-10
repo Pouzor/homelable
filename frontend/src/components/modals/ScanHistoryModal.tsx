@@ -7,6 +7,9 @@ import { scanApi } from '@/api/client'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { IMPORTERS, importerOfRun, type ImporterKey } from '@/utils/importers'
 import { toast } from 'sonner'
+import { useThemeStore } from '@/stores/themeStore'
+import { THEMES } from '@/utils/themes'
+import { runStatusColor } from '@/utils/scanRunStatus'
 
 export interface ScanRun {
   id: string
@@ -54,14 +57,6 @@ const KIND_FILTERS: { key: KindFilter; label: string }[] = [
   ...IMPORTERS.map((i) => ({ key: i.key, label: i.name })),
 ]
 
-function statusColor(s: string): string {
-  return s === 'done' ? '#39d353'
-    : s === 'running' ? '#e3b341'
-    : s === 'error' ? '#f85149'
-    : s === 'cancelled' ? '#8b949e'
-    : '#8b949e'
-}
-
 function parseUtc(ts: string): number {
   return new Date(ts.endsWith('Z') ? ts : ts + 'Z').getTime()
 }
@@ -90,6 +85,7 @@ export function ScanHistoryModal({ open, onClose, demoRuns }: ScanHistoryModalPr
   const [kindFilter, setKindFilter] = useState<KindFilter>('all')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [now, setNow] = useState(() => Date.now())
+  const statusColors = THEMES[useThemeStore((s) => s.activeTheme)].colors.statusColors
   const prevRunsRef = useRef<ScanRun[]>([])
 
   const load = useCallback(async () => {
@@ -247,7 +243,7 @@ export function ScanHistoryModal({ open, onClose, demoRuns }: ScanHistoryModalPr
             return (
               <div key={r.id} className="rounded-lg border border-border bg-popover p-3">
                 <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: statusColor(r.status) }} />
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: runStatusColor(r.status, statusColors) }} />
                   <span className="font-mono text-sm text-foreground capitalize">{r.status}</span>
                   {r.status === 'running' && <Loader2 size={12} className="animate-spin text-warning" />}
                   <span

@@ -26,7 +26,7 @@ from app.schemas.zwave import (
     ZwaveTestConnectionResponse,
 )
 from app.services.discovery_sources import add_source
-from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
+from app.services.import_runs import Importer, Job, JobOutcome
 from app.services.inventory_sync import attach_device_ids
 from app.services.node_dedupe import dedupe_nodes_by_device
 from app.services.zwave_service import (
@@ -110,9 +110,9 @@ async def import_zwave_to_pending(
     _: str = Depends(get_current_user),
 ) -> ScanRun:
     """Queue a Z-Wave pending import as a background scan run (kind=zwave)."""
-    run = await open_run(db, "zwave", f"{payload.mqtt_host}:{payload.mqtt_port}")
-    background_tasks.add_task(_background_zwave_import, run.id, payload)
-    return run
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload)
+    )
 
 
 def env_import_request() -> ZwaveImportRequest:
@@ -147,9 +147,9 @@ async def sync_zwave_now(
     """
     IMPORTER.require_env()
     payload = env_import_request()
-    run = await open_run(db, "zwave", f"{payload.mqtt_host}:{payload.mqtt_port}")
-    background_tasks.add_task(_background_zwave_import, run.id, payload)
-    return run
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload)
+    )
 
 
 async def auto_sync() -> None:
@@ -174,10 +174,6 @@ def _import_job(payload: ZwaveImportRequest) -> Job:
         result = await _persist_pending_import(db, nodes_raw, edges_raw)
         return JobOutcome(result.device_count)
     return job
-
-
-async def _background_zwave_import(run_id: str, payload: ZwaveImportRequest) -> None:
-    await run_import_job(run_id, "Z-Wave", _import_job(payload))
 
 
 async def _persist_pending_import(

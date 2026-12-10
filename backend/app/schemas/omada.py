@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.sync import SyncConfigBase
 from app.services.omada_service import normalize_omada_url
 
 
@@ -80,7 +81,6 @@ class OmadaConfig(BaseModel):
     modes: OmadaImportModes
 
 
-class OmadaSyncConfig(BaseModel):
-    sync_enabled: bool
-    sync_interval: int = Field(3600, ge=300, le=86400)
+class OmadaSyncConfig(SyncConfigBase):
+    sync_enabled: bool  # required here, unlike the base
     modes: OmadaImportModes = Field(default_factory=_default_modes)

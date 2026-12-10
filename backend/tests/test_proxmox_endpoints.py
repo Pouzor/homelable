@@ -251,7 +251,8 @@ async def test_sync_now_queues_one_run_per_endpoint(
 ) -> None:
     _legacy()
     settings.proxmox_endpoints = [_endpoint("pve2.lan", name="lab2")]
-    with patch("app.api.routes.proxmox._background_proxmox_import", new_callable=AsyncMock) as bg:
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock) as run_job, \
+         patch("app.api.routes.proxmox._import_job") as make_job:
         res = await client.post("/api/v1/proxmox/sync-now", headers=headers)
     assert res.status_code == 200, res.text
     assert [r["ranges"] for r in res.json()] == [["pve.lan:8006"], ["pve2.lan:8006"]]
@@ -260,8 +261,11 @@ async def test_sync_now_queues_one_run_per_endpoint(
 
     runs = (await db_session.execute(select(ScanRun))).scalars().all()
     assert sorted(r.ranges[0] for r in runs) == ["pve.lan:8006", "pve2.lan:8006"]
-    # (run_id, host, port, token_id, token_secret, verify_tls, name)
-    assert [(c.args[1], c.args[6]) for c in bg.await_args_list] == [("pve.lan", ""), ("pve2.lan", "lab2")]
+    # _import_job(host, port, token_id, token_secret, verify_tls, name), one per endpoint
+    assert [(c.args[0], c.args[5]) for c in make_job.call_args_list] == [("pve.lan", ""), ("pve2.lan", "lab2")]
+    # Each run gets its own endpoint's job.
+    assert sorted(c.args[0] for c in run_job.await_args_list) == sorted(r.id for r in runs)
+    assert [c.args[2] for c in run_job.await_args_list] == [make_job.return_value] * 2
 
 
 @pytest.mark.asyncio
@@ -302,7 +306,7 @@ async def test_gui_pending_import_labels_its_run(
     client: AsyncClient, headers: dict, host: str, label: str
 ) -> None:
     settings.proxmox_endpoints = [_endpoint("pve2.lan", name="lab2")]
-    with patch("app.api.routes.proxmox._background_proxmox_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post(
             "/api/v1/proxmox/import-pending",
             json={"host": host, "port": 8006, "token_id": "x@pam!t", "token_secret": "x"},

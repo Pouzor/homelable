@@ -30,6 +30,13 @@ describe('LoginPage', () => {
     expect(screen.getByLabelText('Password')).toBeDefined()
   })
 
+  it('shows no placeholder in the username field, so it never looks pre-filled', () => {
+    render(<LoginPage />)
+    const input = screen.getByLabelText('Username') as HTMLInputElement
+    expect(input.placeholder).toBe('')
+    expect(input.value).toBe('')
+  })
+
   it('renders a Sign in button', () => {
     render(<LoginPage />)
     expect(screen.getByRole('button', { name: /sign in/i })).toBeDefined()

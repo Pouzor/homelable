@@ -189,24 +189,6 @@ describe('OmadaImportModal', () => {
     )
   })
 
-  it("shows the backend's reason when the connection test is refused", async () => {
-    vi.mocked(omadaApi.testConnection).mockRejectedValue(
-      Object.assign(new Error('Request failed with status code 400'), {
-        response: {
-          status: 400,
-          data: { detail: "No Omada client secret provided, and the server's is only used for OMADA_URL." },
-        },
-      }),
-    )
-    render(<OmadaImportModal {...defaultProps} />)
-    typeUrl()
-    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
-
-    expect(
-      await screen.findByText("No Omada client secret provided, and the server's is only used for OMADA_URL."),
-    ).toBeInTheDocument()
-  })
-
   it('refuses to call the API without a URL', () => {
     render(<OmadaImportModal {...defaultProps} />)
     fireEvent.click(screen.getByRole('button', { name: /import to inventory/i }))

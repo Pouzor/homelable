@@ -151,3 +151,37 @@ def test_save_sync_disabling_needs_no_env_and_does_not_reschedule():
     s.save_overrides.assert_called_once_with()
     set_enabled.assert_called_once_with("unifi", False)
     reschedule.assert_not_called()
+
+
+
+async def test_queue_opens_a_running_run_and_runs_the_job_after_the_response(db_session: AsyncSession):
+    from fastapi import BackgroundTasks
+
+    tasks = BackgroundTasks()
+    job = fetch_then_persist(lambda: _fetch([{"ieee_address": "aa"}]), _persist)
+    with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+        run = await IMPORTER.queue(db_session, tasks, "unifi.lan:443", job, label="lab")
+        (stored,) = await _runs(db_session)
+        assert stored.id == run.id
+        assert (stored.kind, stored.status, stored.ranges, stored.label) == (
+            "unifi", "running", ["unifi.lan:443"], "lab"
+        )
+        # Queued, not run: nothing is imported until the response is sent.
+        assert (await db_session.execute(select(InventoryDevice))).scalars().first() is None
+        await tasks()
+
+    await db_session.refresh(stored)
+    assert (stored.status, stored.devices_found) == ("done", 1)
+    assert (await db_session.execute(select(InventoryDevice))).scalars().one().ieee_address == "aa"
+
+
+async def test_queue_hands_the_job_to_run_import_job_under_its_label(db_session: AsyncSession):
+    from fastapi import BackgroundTasks
+
+    tasks = BackgroundTasks()
+    job = AsyncMock()
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock) as run_job:
+        run = await IMPORTER.queue(db_session, tasks, "unifi.lan:443", job)
+        await tasks()
+    run_job.assert_awaited_once_with(run.id, "UniFi", job)
+    assert run.label is None

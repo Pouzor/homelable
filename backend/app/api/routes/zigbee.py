@@ -29,7 +29,7 @@ from app.schemas.zigbee import (
 )
 from app.services.discovery_sources import add_source
 from app.services.import_jobs import create_job, fail_job, finish_job, get_job
-from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
+from app.services.import_runs import Importer, Job, JobOutcome
 from app.services.inventory_sync import attach_device_ids
 from app.services.node_dedupe import dedupe_nodes_by_device
 from app.services.zigbee_service import (
@@ -174,9 +174,9 @@ async def import_zigbee_to_pending(
     modal and surface progress under Scan History (kind=zigbee). The
     actual MQTT fetch + pending upsert happens in the background.
     """
-    run = await open_run(db, "zigbee", f"{payload.mqtt_host}:{payload.mqtt_port}")
-    background_tasks.add_task(_background_zigbee_import, run.id, payload)
-    return run
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload)
+    )
 
 
 def env_import_request() -> ZigbeeImportRequest:
@@ -213,9 +213,9 @@ async def sync_zigbee_now(
     """
     IMPORTER.require_env()
     payload = env_import_request()
-    run = await open_run(db, "zigbee", f"{payload.mqtt_host}:{payload.mqtt_port}")
-    background_tasks.add_task(_background_zigbee_import, run.id, payload)
-    return run
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.mqtt_host}:{payload.mqtt_port}", _import_job(payload)
+    )
 
 
 async def auto_sync() -> None:
@@ -240,10 +240,6 @@ def _import_job(payload: ZigbeeImportRequest) -> Job:
         result = await _persist_pending_import(db, nodes_raw, edges_raw)
         return JobOutcome(result.device_count)
     return job
-
-
-async def _background_zigbee_import(run_id: str, payload: ZigbeeImportRequest) -> None:
-    await run_import_job(run_id, "Zigbee", _import_job(payload))
 
 
 async def _persist_pending_import(

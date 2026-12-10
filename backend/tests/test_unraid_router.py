@@ -9,9 +9,10 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.api.routes.unraid import _background_unraid_import, _persist_pending_import
+from app.api.routes.unraid import _import_job, _persist_pending_import
 from app.core.config import settings
 from app.db.models import InventoryDevice, InventoryDeviceLink, Node
+from app.services.import_runs import run_import_job
 
 HOST = "unraid-host-abc"
 
@@ -135,12 +136,13 @@ async def test_env_key_refused_with_tls_verification_off(client: AsyncClient, he
 
 @pytest.mark.asyncio
 async def test_import_pending_creates_scan_run(client: AsyncClient, headers: dict) -> None:
-    with patch("app.api.routes.unraid._background_unraid_import", new_callable=AsyncMock) as bg:
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock), \
+         patch("app.api.routes.unraid._import_job") as make_job:
         res = await client.post("/api/v1/unraid/import-pending", json={**BODY, "include_offline": False}, headers=headers)
     assert res.status_code == 200
     assert res.json()["kind"] == "unraid"
     # include_offline is the last positional argument.
-    assert bg.call_args.args[-1] is False
+    assert make_job.call_args.args[-1] is False
 
 
 @pytest.mark.asyncio
@@ -219,7 +221,7 @@ async def test_background_import_records_the_vm_notice_on_the_run(db_session) ->
     inv = _fetched(_ct("plex"), notice="VMs were not imported: no access")
     with patch("app.api.routes.unraid.fetch_unraid_inventory", new=AsyncMock(return_value=inv)), \
          patch("app.api.routes.status.broadcast_scan_update", new=AsyncMock()):
-        await _background_unraid_import(run.id, "pearl", 80, "k", False, False, True)
+        await run_import_job(run.id, "Unraid", _import_job("pearl", 80, "k", False, False, True))
     await db_session.refresh(run)
     assert run.status == "done"
     assert run.error == "VMs were not imported: no access"

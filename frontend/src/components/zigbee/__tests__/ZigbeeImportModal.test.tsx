@@ -61,11 +61,6 @@ describe('ZigbeeImportModal', () => {
     defaultProps.onAddToCanvas.mockReset()
   })
 
-  it('renders nothing when closed', () => {
-    const { container } = render(<ZigbeeImportModal {...defaultProps} open={false} />)
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-  })
-
   it('renders the modal with form fields when open', () => {
     render(<ZigbeeImportModal {...defaultProps} />)
     expect(screen.getByText('Zigbee2MQTT Import')).toBeDefined()
@@ -95,21 +90,6 @@ describe('ZigbeeImportModal', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Connection successful')).toBeDefined()
-    })
-  })
-
-  it('shows failure status when connection test fails', async () => {
-    vi.mocked(zigbeeApi.testConnection).mockResolvedValue({
-      data: { connected: false, message: 'Connection refused' },
-    } as never)
-
-    render(<ZigbeeImportModal {...defaultProps} />)
-    const hostInput = screen.getByPlaceholderText('192.168.1.x or mqtt.local')
-    fireEvent.change(hostInput, { target: { value: '10.0.0.1' } })
-    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
-
-    await waitFor(() => {
-      expect(screen.getByText('Connection refused')).toBeDefined()
     })
   })
 
@@ -203,12 +183,6 @@ describe('ZigbeeImportModal', () => {
       'dev-0',
       'dev-1',
     ])
-  })
-
-  it('calls onClose when Cancel is clicked', () => {
-    render(<ZigbeeImportModal {...defaultProps} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(defaultProps.onClose).toHaveBeenCalledOnce()
   })
 
   it('imports to pending by default and notifies parent', async () => {

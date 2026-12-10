@@ -358,7 +358,7 @@ async def test_import_pending_endpoint_creates_zigbee_scan_run(
     from unittest.mock import AsyncMock
 
     with patch(
-        "app.api.routes.zigbee._background_zigbee_import",
+        "app.services.import_runs.run_import_job",
         new_callable=AsyncMock,
     ):
         res = await client.post(
@@ -961,7 +961,7 @@ async def test_sync_now_creates_scan_run(
     client: AsyncClient, headers: dict, _restore_zigbee_env
 ) -> None:
     settings.zigbee_mqtt_host = "broker"
-    with patch("app.api.routes.zigbee._background_zigbee_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post("/api/v1/zigbee/sync-now", headers=headers)
     assert res.status_code == 200
     data = res.json()

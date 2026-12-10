@@ -1,13 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
-import { Network, Router, Cpu, CheckCircle2, XCircle, Loader2, Plus } from 'lucide-react'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
+import { Network, Router, Cpu } from 'lucide-react'
+import { ImportModalShell } from '@/components/import/ImportModalShell'
+import { ImportDestination, type ImportDestinationMode } from '@/components/import/ImportDestination'
+import { AddToCanvasButton, DevicePickList, type DeviceGroup } from '@/components/import/DevicePickList'
+import { MqttConnectionFields } from '@/components/import/MqttConnectionFields'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { zigbeeApi } from '@/api/client'
 import { pollImportJob, PollAbortedError } from '@/utils/importJobPoll'
+import { useConnectionTest } from '@/hooks/useConnectionTest'
+import { useDevicePick } from '@/hooks/useDevicePick'
+import { IMPORTER } from '@/utils/importers'
+import { DEFAULT_MQTT, mqttPayload, type MqttConnection } from '@/utils/mqttConnection'
+import { apiErrorDetail } from '@/utils/apiError'
 import { toast } from 'sonner'
 import type { ZigbeeNode, ZigbeeEdge } from './types'
+
+const ACCENT = IMPORTER.zigbee.accent
 
 interface ZigbeeImportModalProps {
   open: boolean
@@ -18,131 +27,38 @@ interface ZigbeeImportModalProps {
   ) => void
 }
 
-type ImportMode = 'pending' | 'canvas'
-
-interface ConnectionForm {
-  mqtt_host: string
-  mqtt_port: string
-  mqtt_username: string
-  mqtt_password: string
-  base_topic: string
-  mqtt_tls: boolean
-  mqtt_tls_insecure: boolean
-  include_mesh_links: boolean
-  port_user_edited: boolean
-}
-
-const DEFAULT_FORM: ConnectionForm = {
-  mqtt_host: '',
-  mqtt_port: '1883',
-  mqtt_username: '',
-  mqtt_password: '',
-  base_topic: 'zigbee2mqtt',
-  mqtt_tls: false,
-  mqtt_tls_insecure: false,
-  include_mesh_links: false,
-  port_user_edited: false,
-}
-
-const DEVICE_TYPE_ICON = {
-  zigbee_coordinator: Network,
-  zigbee_router: Router,
-  zigbee_enddevice: Cpu,
-} as const
-
-const DEVICE_TYPE_LABEL = {
-  zigbee_coordinator: 'Coordinator',
-  zigbee_router: 'Router',
-  zigbee_enddevice: 'End Device',
-} as const
-
-const DEVICE_TYPE_COLOR = {
-  zigbee_coordinator: '#00d4ff',
-  zigbee_router: '#39d353',
-  zigbee_enddevice: '#e3b341',
-} as const
+const GROUPS: readonly DeviceGroup<ZigbeeNode['type']>[] = [
+  { type: 'zigbee_coordinator', label: 'Coordinator', icon: Network, color: '#00d4ff' },
+  { type: 'zigbee_router', label: 'Router', icon: Router, color: '#39d353' },
+  { type: 'zigbee_enddevice', label: 'End Device', icon: Cpu, color: '#e3b341' },
+]
 
 export function ZigbeeImportModal({ open, onClose, onAddToCanvas, onInventoryImported }: ZigbeeImportModalProps) {
-  const [form, setForm] = useState<ConnectionForm>(DEFAULT_FORM)
-  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle')
-  const [connectionMsg, setConnectionMsg] = useState('')
+  const [mqtt, setMqtt] = useState<MqttConnection>(DEFAULT_MQTT)
+  const [baseTopic, setBaseTopic] = useState('zigbee2mqtt')
+  const [includeMeshLinks, setIncludeMeshLinks] = useState(false)
+  const connection = useConnectionTest('Request failed — check broker address')
   const [loading, setLoading] = useState(false)
-  const [devices, setDevices] = useState<ZigbeeNode[]>([])
-  const [edges, setEdges] = useState<ZigbeeEdge[]>([])
-  const [checked, setChecked] = useState<Set<string>>(new Set())
-  const [importMode, setImportMode] = useState<ImportMode>('pending')
+  const pick = useDevicePick<ZigbeeNode, ZigbeeEdge>()
+  const [importMode, setImportMode] = useState<ImportDestinationMode>('pending')
   // Aborts the canvas-import poll loop when the modal closes or unmounts.
   const pollAbort = useRef<AbortController | null>(null)
 
   useEffect(() => () => pollAbort.current?.abort(), [])
 
-  const updateField = (field: keyof ConnectionForm, value: string) =>
-    setForm((f) => ({
-      ...f,
-      [field]: value,
-      ...(field === 'mqtt_port' ? { port_user_edited: true } : {}),
-    }))
-
-  const toggleTls = (next: boolean) =>
-    setForm((f) => {
-      const port = f.port_user_edited
-        ? f.mqtt_port
-        : next
-          ? '8883'
-          : '1883'
-      return {
-        ...f,
-        mqtt_tls: next,
-        mqtt_tls_insecure: next ? f.mqtt_tls_insecure : false,
-        mqtt_port: port,
-      }
-    })
-
   const buildPayload = () => ({
-    mqtt_host: form.mqtt_host.trim(),
-    mqtt_port: Number(form.mqtt_port) || (form.mqtt_tls ? 8883 : 1883),
-    mqtt_username: form.mqtt_username.trim() || undefined,
-    mqtt_password: form.mqtt_password || undefined,
-    base_topic: form.base_topic.trim() || 'zigbee2mqtt',
-    mqtt_tls: form.mqtt_tls,
-    mqtt_tls_insecure: form.mqtt_tls_insecure,
-    include_mesh_links: form.include_mesh_links,
+    ...mqttPayload(mqtt),
+    base_topic: baseTopic.trim() || 'zigbee2mqtt',
+    include_mesh_links: includeMeshLinks,
   })
 
   const handleTestConnection = async () => {
-    if (!form.mqtt_host.trim()) { toast.error('Enter a broker hostname'); return }
-    setConnectionStatus('testing')
-    try {
-      const res = await zigbeeApi.testConnection({
-        mqtt_host: form.mqtt_host.trim(),
-        mqtt_port: Number(form.mqtt_port) || (form.mqtt_tls ? 8883 : 1883),
-        mqtt_username: form.mqtt_username.trim() || undefined,
-        mqtt_password: form.mqtt_password || undefined,
-        mqtt_tls: form.mqtt_tls,
-        mqtt_tls_insecure: form.mqtt_tls_insecure,
-      })
-      if (res.data.connected) {
-        setConnectionStatus('ok')
-        setConnectionMsg(res.data.message)
-      } else {
-        setConnectionStatus('fail')
-        setConnectionMsg(res.data.message)
-      }
-    } catch {
-      setConnectionStatus('fail')
-      setConnectionMsg('Request failed — check broker address')
-    }
-  }
-
-  const extractError = (err: unknown): string | undefined => {
-    if (err && typeof err === 'object' && 'response' in err) {
-      return (err as { response?: { data?: { detail?: string } } }).response?.data?.detail
-    }
-    return undefined
+    if (!mqtt.host.trim()) { toast.error('Enter a broker hostname'); return }
+    await connection.run(async () => (await zigbeeApi.testConnection(mqttPayload(mqtt))).data)
   }
 
   const handleFetchDevices = async () => {
-    if (!form.mqtt_host.trim()) { toast.error('Enter a broker hostname'); return }
+    if (!mqtt.host.trim()) { toast.error('Enter a broker hostname'); return }
     setLoading(true)
     try {
       if (importMode === 'pending') {
@@ -161,9 +77,7 @@ export function ZigbeeImportModal({ open, onClose, onAddToCanvas, onInventoryImp
           async () => (await zigbeeApi.getImportJob(start.data.job_id)).data,
           { signal: controller.signal },
         )
-        setDevices(result.nodes)
-        setEdges(result.edges)
-        setChecked(new Set(result.nodes.map((n) => n.id)))
+        pick.load(result.nodes, result.edges)
         if (result.device_count === 0) {
           toast.info('No Zigbee devices found in the network map')
         } else {
@@ -172,27 +86,14 @@ export function ZigbeeImportModal({ open, onClose, onAddToCanvas, onInventoryImp
       }
     } catch (err: unknown) {
       if (err instanceof PollAbortedError) return
-      toast.error(extractError(err) ?? 'Failed to fetch Zigbee devices')
+      toast.error(apiErrorDetail(err, 'Failed to fetch Zigbee devices'))
     } finally {
       setLoading(false)
     }
   }
 
-  const toggleCheck = (id: string) =>
-    setChecked((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-
-  const toggleAll = () => {
-    setChecked(checked.size === devices.length ? new Set() : new Set(devices.map((d) => d.id)))
-  }
-
   const handleAddToCanvas = () => {
-    const selectedDevices = devices.filter((d) => checked.has(d.id))
-    const selectedIds = new Set(selectedDevices.map((d) => d.id))
-    const selectedEdges = edges.filter((e) => selectedIds.has(e.source) && selectedIds.has(e.target))
+    const { nodes: selectedDevices, edges: selectedEdges } = pick.selection()
     onAddToCanvas(selectedDevices, selectedEdges)
     toast.success(`Added ${selectedDevices.length} device${selectedDevices.length !== 1 ? 's' : ''} to canvas`)
     onClose()
@@ -201,284 +102,98 @@ export function ZigbeeImportModal({ open, onClose, onAddToCanvas, onInventoryImp
   const handleClose = () => {
     pollAbort.current?.abort()
     pollAbort.current = null
-    setDevices([])
-    setEdges([])
-    setChecked(new Set())
-    setConnectionStatus('idle')
-    setConnectionMsg('')
+    pick.clear()
+    connection.reset()
     setImportMode('pending')
     onClose()
   }
 
-  const groupedDevices = {
-    zigbee_coordinator: devices.filter((d) => d.type === 'zigbee_coordinator'),
-    zigbee_router: devices.filter((d) => d.type === 'zigbee_router'),
-    zigbee_enddevice: devices.filter((d) => d.type === 'zigbee_enddevice'),
-  } as const
-
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && handleClose()}>
-      <DialogContent className="bg-popover border-border max-w-2xl max-h-[85vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="text-foreground flex items-center gap-2">
-            <Network size={16} className="text-primary" />
-            Zigbee2MQTT Import
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="flex-1 overflow-y-auto space-y-4 py-2 min-h-0">
-          {/* Connection Form */}
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <div className="col-span-2 space-y-1">
-                <Label className="text-xs text-muted-foreground">Broker Host</Label>
-                <Input
-                  value={form.mqtt_host}
-                  onChange={(e) => updateField('mqtt_host', e.target.value)}
-                  placeholder="192.168.1.x or mqtt.local"
-                  className="font-mono text-sm bg-background border-border"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Port</Label>
-                <Input
-                  value={form.mqtt_port}
-                  onChange={(e) => updateField('mqtt_port', e.target.value)}
-                  placeholder="1883"
-                  type="number"
-                  className="font-mono text-sm bg-background border-border"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Base Topic</Label>
-                <Input
-                  value={form.base_topic}
-                  onChange={(e) => updateField('base_topic', e.target.value)}
-                  placeholder="zigbee2mqtt"
-                  className="font-mono text-sm bg-background border-border"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Username (optional)</Label>
-                <Input
-                  value={form.mqtt_username}
-                  onChange={(e) => updateField('mqtt_username', e.target.value)}
-                  placeholder="mqtt_user"
-                  className="text-sm bg-background border-border"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Password (optional)</Label>
-                <Input
-                  value={form.mqtt_password}
-                  onChange={(e) => updateField('mqtt_password', e.target.value)}
-                  placeholder="••••••••"
-                  type="password"
-                  autoComplete="new-password"
-                  className="text-sm bg-background border-border"
-                />
-              </div>
-              <div className="col-span-2 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.mqtt_tls}
-                    onChange={(e) => toggleTls(e.target.checked)}
-                    className="w-3 h-3 accent-primary cursor-pointer"
-                  />
-                  Use TLS (port 8883)
-                </label>
-                <label
-                  className={`flex items-center gap-1.5 text-xs cursor-pointer ${
-                    form.mqtt_tls ? 'text-destructive' : 'text-muted-foreground/40 cursor-not-allowed'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={form.mqtt_tls_insecure}
-                    disabled={!form.mqtt_tls}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, mqtt_tls_insecure: e.target.checked }))
-                    }
-                    className="w-3 h-3 accent-destructive cursor-pointer disabled:cursor-not-allowed"
-                  />
-                  Skip cert verify (self-signed only)
-                </label>
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.include_mesh_links}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, include_mesh_links: e.target.checked }))
-                    }
-                    className="w-3 h-3 accent-[#a855f7] cursor-pointer"
-                  />
-                  Import mesh links
-                  <span className="text-muted-foreground/50">(neighbour links — many more edges)</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Connection status indicator */}
-            {connectionStatus !== 'idle' && (
-              <div className={`flex items-center gap-1.5 text-xs px-2 py-1.5 rounded-md border ${
-                connectionStatus === 'ok'
-                  ? 'bg-success/10 border-success/30 text-success'
-                  : connectionStatus === 'fail'
-                  ? 'bg-destructive/10 border-destructive/30 text-destructive'
-                  : 'bg-warning/10 border-warning/30 text-warning'
-              }`}>
-                {connectionStatus === 'testing' && <Loader2 size={12} className="animate-spin" />}
-                {connectionStatus === 'ok' && <CheckCircle2 size={12} />}
-                {connectionStatus === 'fail' && <XCircle size={12} />}
-                <span>{connectionStatus === 'testing' ? 'Testing…' : connectionMsg}</span>
-              </div>
-            )}
-
-            <div className="space-y-2 rounded-md border border-border bg-background/60 px-3 py-2.5">
-              <span className="block text-xs text-muted-foreground">Send devices to</span>
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
-                <label className="flex items-center gap-1.5 cursor-pointer text-foreground">
-                  <input
-                    type="radio"
-                    name="zigbee-import-mode"
-                    checked={importMode === 'pending'}
-                    onChange={() => setImportMode('pending')}
-                    className="accent-primary cursor-pointer"
-                  />
-                  Device inventory only
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer text-foreground">
-                  <input
-                    type="radio"
-                    name="zigbee-import-mode"
-                    checked={importMode === 'canvas'}
-                    onChange={() => setImportMode('canvas')}
-                    className="accent-primary cursor-pointer"
-                  />
-                  Inventory + canvas
-                </label>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button
-                size="sm"
-                variant="ghost"
-                className="gap-1.5 text-muted-foreground hover:text-foreground border border-border hover:bg-secondary"
-                onClick={handleTestConnection}
-                disabled={connectionStatus === 'testing' || loading}
-              >
-                {connectionStatus === 'testing'
-                  ? <Loader2 size={13} className="animate-spin" />
-                  : <CheckCircle2 size={13} />}
-                Test Connection
-              </Button>
-              <Button
-                size="sm"
-                style={{ background: '#00d4ff', color: '#0d1117' }}
-                className="gap-1.5"
-                onClick={handleFetchDevices}
-                disabled={loading || connectionStatus === 'testing'}
-              >
-                {loading ? <Loader2 size={13} className="animate-spin" /> : <Network size={13} />}
-                {importMode === 'pending' ? 'Import to Inventory' : 'Fetch Devices'}
-              </Button>
-            </div>
-            <p className="text-[11px] text-muted-foreground italic">
-              Fetching the network map can take several minutes on large meshes.
-            </p>
-          </div>
-
-          {/* Device List */}
-          {devices.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={checked.size === devices.length}
-                    ref={(el) => { if (el) el.indeterminate = checked.size > 0 && checked.size < devices.length }}
-                    onChange={toggleAll}
-                    className="w-3 h-3 accent-primary cursor-pointer"
-                    title="Select all"
-                  />
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                    Devices ({checked.size}/{devices.length} selected)
-                  </span>
+    <ImportModalShell
+      importer="zigbee"
+      title="Zigbee2MQTT Import"
+      open={open}
+      onClose={handleClose}
+      connection={connection}
+      onTest={handleTestConnection}
+      action={{ label: importMode === 'pending' ? 'Import to Inventory' : 'Fetch Devices', icon: Network, onClick: handleFetchDevices }}
+      busy={loading}
+      options={
+        <>
+          <ImportDestination name="zigbee-import-mode" value={importMode} onChange={setImportMode} accent={ACCENT} />
+        </>
+      }
+      hint={
+        <>
+          Fetching the network map can take several minutes on large meshes.
+        </>
+      }
+      results={
+        <DevicePickList
+          devices={pick.devices}
+          checked={pick.checked}
+          onToggle={pick.toggle}
+          onToggleAll={pick.toggleAll}
+          groups={GROUPS}
+          groupOf={(d) => d.type}
+          accent={ACCENT}
+          renderRow={(device) => (
+            <>
+              <div className="text-foreground font-medium truncate">{device.friendly_name}</div>
+              <div className="font-mono text-[10px] text-muted-foreground truncate">{device.ieee_address}</div>
+              {(device.model || device.vendor) && (
+                <div className="text-[10px] text-muted-foreground truncate">
+                  {[device.vendor, device.model].filter(Boolean).join(' · ')}
                 </div>
-              </div>
-
-              {(Object.entries(groupedDevices) as [keyof typeof groupedDevices, ZigbeeNode[]][])
-                .filter(([, group]) => group.length > 0)
-                .map(([type, group]) => {
-                  const Icon = DEVICE_TYPE_ICON[type]
-                  const color = DEVICE_TYPE_COLOR[type]
-                  return (
-                    <div key={type}>
-                      <div className="flex items-center gap-1.5 mb-1">
-                        <Icon size={11} style={{ color }} />
-                        <span className="text-[10px] font-medium uppercase tracking-wider" style={{ color }}>
-                          {DEVICE_TYPE_LABEL[type]} ({group.length})
-                        </span>
-                      </div>
-                      {group.map((device) => (
-                        <div
-                          key={device.id}
-                          className={`flex items-start gap-2 p-2 mb-1 rounded-md text-xs cursor-pointer transition-colors border ${
-                            checked.has(device.id)
-                              ? 'bg-secondary border-primary/40'
-                              : 'bg-secondary border-transparent hover:bg-border'
-                          }`}
-                          onClick={() => toggleCheck(device.id)}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked.has(device.id)}
-                            onChange={() => toggleCheck(device.id)}
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-3 h-3 mt-0.5 accent-primary cursor-pointer shrink-0"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-foreground font-medium truncate">{device.friendly_name}</div>
-                            <div className="font-mono text-[10px] text-muted-foreground truncate">{device.ieee_address}</div>
-                            {(device.model || device.vendor) && (
-                              <div className="text-[10px] text-muted-foreground truncate">
-                                {[device.vendor, device.model].filter(Boolean).join(' · ')}
-                              </div>
-                            )}
-                          </div>
-                          {device.lqi != null && (
-                            <span
-                              className="text-[9px] font-mono px-1 py-0.5 rounded border shrink-0"
-                              style={{ color: '#8b949e', borderColor: '#8b949e40' }}
-                            >
-                              LQI {device.lqi}
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })}
-            </div>
+              )}
+            </>
           )}
-        </div>
-
-        <DialogFooter className="gap-2 shrink-0 pt-2 border-t border-border">
-          <Button variant="ghost" onClick={handleClose}>Cancel</Button>
-          {devices.length > 0 && (
-            <Button
-              onClick={handleAddToCanvas}
-              disabled={checked.size === 0}
-              style={{ background: '#00d4ff', color: '#0d1117' }}
-              className="gap-1.5"
+          renderTrailing={(device) => device.lqi != null && (
+            <span
+              className="text-[9px] font-mono px-1 py-0.5 rounded border shrink-0"
+              style={{ color: '#8b949e', borderColor: '#8b949e40' }}
             >
-              <Plus size={13} />
-              Add {checked.size} to Canvas
-            </Button>
+              LQI {device.lqi}
+            </span>
           )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        />
+      }
+      footer={pick.devices.length > 0 && (
+        <AddToCanvasButton
+          count={pick.checked.size}
+          onClick={handleAddToCanvas}
+          accent={ACCENT}
+          onAccent={IMPORTER.zigbee.onAccent}
+        />
+      )}
+    >
+      <MqttConnectionFields
+        value={mqtt}
+        onChange={setMqtt}
+        accent={ACCENT}
+        options={
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeMeshLinks}
+              onChange={(e) => setIncludeMeshLinks(e.target.checked)}
+              className="w-3 h-3 accent-[#a855f7] cursor-pointer"
+            />
+            Import mesh links
+            <span className="text-muted-foreground/50">(neighbour links — many more edges)</span>
+          </label>
+        }
+      >
+        <div className="space-y-1">
+          <Label className="text-xs text-muted-foreground">Base Topic</Label>
+          <Input
+            value={baseTopic}
+            onChange={(e) => setBaseTopic(e.target.value)}
+            placeholder="zigbee2mqtt"
+            className="font-mono text-sm bg-background border-border"
+          />
+        </div>
+      </MqttConnectionFields>
+    </ImportModalShell>
   )
 }

@@ -7,6 +7,8 @@ carries a token; secrets are kept out of responses by structural omission.
 
 from pydantic import BaseModel, Field
 
+from app.schemas.sync import SyncConfigBase
+
 
 class ProxmoxConnectionRequest(BaseModel):
     host: str = Field(..., description="Proxmox VE host or IP")
@@ -94,10 +96,7 @@ class ProxmoxConfig(BaseModel):
     endpoints: list[ProxmoxEndpointOut] = []
 
 
-class ProxmoxSyncConfig(BaseModel):
+class ProxmoxSyncConfig(SyncConfigBase):
     """User-editable auto-sync config (POST body). The ONLY persisted Proxmox
     settings. Connection fields (host/port/token/verify_tls) are env-only and
     are deliberately not accepted here."""
-
-    sync_enabled: bool = False
-    sync_interval: int = Field(3600, ge=300)

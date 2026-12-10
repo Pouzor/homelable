@@ -1,15 +1,14 @@
 import { useState } from 'react'
-import { Waypoints, CheckCircle2, XCircle, Loader2, Download } from 'lucide-react'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ImportModalShell } from '@/components/import/ImportModalShell'
 import { tailscaleApi, type TailscaleConnection } from '@/api/client'
-import { SOURCE_META } from '@/utils/deviceSources'
+import { useConnectionTest } from '@/hooks/useConnectionTest'
+import { IMPORTER } from '@/utils/importers'
 import { apiErrorDetail } from '@/utils/apiError'
 import { toast } from 'sonner'
 
-const TAILSCALE_ACCENT = SOURCE_META.tailscale.color
+const TAILSCALE_ACCENT = IMPORTER.tailscale.accent
 
 type CredentialKind = 'oauth' | 'api_key'
 
@@ -46,8 +45,7 @@ function parseTags(raw: string): string[] {
 
 export function TailscaleImportModal({ open, onClose, onInventoryImported }: TailscaleImportModalProps) {
   const [form, setForm] = useState<ConnectionForm>(DEFAULT_FORM)
-  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle')
-  const [connectionMsg, setConnectionMsg] = useState('')
+  const connection = useConnectionTest()
   const [importing, setImporting] = useState(false)
 
   const update = <K extends keyof ConnectionForm>(field: K, value: ConnectionForm[K]) =>
@@ -72,22 +70,13 @@ export function TailscaleImportModal({ open, onClose, onInventoryImported }: Tai
 
   const handleClose = () => {
     setForm(DEFAULT_FORM)
-    setConnectionStatus('idle')
-    setConnectionMsg('')
+    connection.reset()
     onClose()
   }
 
   const handleTestConnection = async () => {
     if (halfOauth) { toast.error('Enter both the client id and the client secret'); return }
-    setConnectionStatus('testing')
-    try {
-      const res = await tailscaleApi.testConnection(buildPayload())
-      setConnectionStatus(res.data.connected ? 'ok' : 'fail')
-      setConnectionMsg(res.data.message)
-    } catch (e) {
-      setConnectionStatus('fail')
-      setConnectionMsg(apiErrorDetail(e, 'Connection failed'))
-    }
+    await connection.run(async () => (await tailscaleApi.testConnection(buildPayload())).data)
   }
 
   const handleImport = async () => {
@@ -124,172 +113,125 @@ export function TailscaleImportModal({ open, onClose, onInventoryImported }: Tai
   )
 
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && handleClose()}>
-      <DialogContent className="bg-popover border-border max-w-2xl max-h-[85vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="text-foreground flex items-center gap-2">
-            <Waypoints size={16} style={{ color: TAILSCALE_ACCENT }} />
-            Tailscale Import
-          </DialogTitle>
-        </DialogHeader>
+    <ImportModalShell
+      importer="tailscale"
+      open={open}
+      onClose={handleClose}
+      connection={connection}
+      onTest={handleTestConnection}
+      action={{ label: 'Import to Inventory', onClick: handleImport }}
+      busy={importing}
+      hint={
+        <>
+          Leave the credential blank to use the one in the server .env. Each device lands in the
+          device inventory as pending with its tailnet address. Tailscale reports no MAC address,
+          so a machine an IP scan also found is merged by hand once; later syncs keep it merged.
+        </>
+      }
+    >
+      <div className="flex items-center gap-3">
+        <span className="text-xs text-muted-foreground">Credential</span>
+        <div className="flex">
+          {kindButton('oauth', 'OAuth client')}
+          {kindButton('api_key', 'API access token')}
+        </div>
+      </div>
 
-        <div className="flex-1 overflow-y-auto space-y-4 py-2 min-h-0">
-          <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-muted-foreground">Credential</span>
-              <div className="flex">
-                {kindButton('oauth', 'OAuth client')}
-                {kindButton('api_key', 'API access token')}
-              </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+        {form.kind === 'oauth' ? (
+          <>
+            <div className="space-y-1">
+              <Label htmlFor="ts-client-id" className="text-xs text-muted-foreground">
+                Client ID (optional)
+              </Label>
+              <Input
+                id="ts-client-id"
+                value={form.client_id}
+                onChange={(e) => update('client_id', e.target.value)}
+                autoComplete="off"
+                className="font-mono text-sm bg-background border-border"
+              />
             </div>
-
-            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-              {form.kind === 'oauth' ? (
-                <>
-                  <div className="space-y-1">
-                    <Label htmlFor="ts-client-id" className="text-xs text-muted-foreground">
-                      Client ID (optional)
-                    </Label>
-                    <Input
-                      id="ts-client-id"
-                      value={form.client_id}
-                      onChange={(e) => update('client_id', e.target.value)}
-                      autoComplete="off"
-                      className="font-mono text-sm bg-background border-border"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="ts-client-secret" className="text-xs text-muted-foreground">
-                      Client secret (optional)
-                    </Label>
-                    <Input
-                      id="ts-client-secret"
-                      value={form.client_secret}
-                      onChange={(e) => update('client_secret', e.target.value)}
-                      placeholder="tskey-client-…"
-                      type="password"
-                      autoComplete="new-password"
-                      className="font-mono text-sm bg-background border-border"
-                    />
-                  </div>
-                  <p className="col-span-2 text-[11px] text-muted-foreground/60">
-                    Create it under Settings → Trust credentials → + Credential → OAuth in the Tailscale
-                    admin console, with the <code className="font-mono">devices:core:read</code> scope
-                    (add <code className="font-mono">routes:read</code> for subnet routes). It cannot
-                    change anything and does not expire.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <div className="col-span-2 space-y-1">
-                    <Label htmlFor="ts-api-key" className="text-xs text-muted-foreground">
-                      API access token (optional)
-                    </Label>
-                    <Input
-                      id="ts-api-key"
-                      value={form.api_key}
-                      onChange={(e) => update('api_key', e.target.value)}
-                      placeholder="tskey-api-…"
-                      type="password"
-                      autoComplete="new-password"
-                      className="font-mono text-sm bg-background border-border"
-                    />
-                  </div>
-                  <p className="col-span-2 text-[11px] text-muted-foreground/60">
-                    An access token carries its owner&apos;s full rights and expires after at most
-                    90 days. Prefer a read-only OAuth client.
-                  </p>
-                </>
-              )}
-
-              <div className="space-y-1">
-                <Label htmlFor="ts-tailnet" className="text-xs text-muted-foreground">Tailnet</Label>
-                <Input
-                  id="ts-tailnet"
-                  value={form.tailnet}
-                  onChange={(e) => update('tailnet', e.target.value)}
-                  placeholder="-"
-                  className="font-mono text-sm bg-background border-border"
-                />
-                <p className="text-[11px] text-muted-foreground/60">Blank: the credential&apos;s own tailnet</p>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="ts-tags" className="text-xs text-muted-foreground">Only these tags (optional)</Label>
-                <Input
-                  id="ts-tags"
-                  value={form.tags}
-                  onChange={(e) => update('tags', e.target.value)}
-                  placeholder="tag:server"
-                  className="font-mono text-sm bg-background border-border"
-                />
-                <p className="text-[11px] text-muted-foreground/60">Blank imports every device</p>
-              </div>
-
-              <div className="col-span-2 pt-1">
-                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={form.include_shared}
-                    onChange={(e) => update('include_shared', e.target.checked)}
-                    className="w-3 h-3 cursor-pointer"
-                    style={{ accentColor: TAILSCALE_ACCENT }}
-                  />
-                  Include devices shared in from other tailnets
-                </label>
-              </div>
+            <div className="space-y-1">
+              <Label htmlFor="ts-client-secret" className="text-xs text-muted-foreground">
+                Client secret (optional)
+              </Label>
+              <Input
+                id="ts-client-secret"
+                value={form.client_secret}
+                onChange={(e) => update('client_secret', e.target.value)}
+                placeholder="tskey-client-…"
+                type="password"
+                autoComplete="new-password"
+                className="font-mono text-sm bg-background border-border"
+              />
             </div>
-
-            {connectionStatus !== 'idle' && (
-              <div className={`flex items-center gap-1.5 text-xs px-2 py-1.5 rounded-md border ${
-                connectionStatus === 'ok'
-                  ? 'bg-success/10 border-success/30 text-success'
-                  : connectionStatus === 'fail'
-                  ? 'bg-destructive/10 border-destructive/30 text-destructive'
-                  : 'bg-warning/10 border-warning/30 text-warning'
-              }`}>
-                {connectionStatus === 'testing' && <Loader2 size={12} className="animate-spin" />}
-                {connectionStatus === 'ok' && <CheckCircle2 size={12} />}
-                {connectionStatus === 'fail' && <XCircle size={12} />}
-                <span>{connectionStatus === 'testing' ? 'Testing…' : connectionMsg}</span>
-              </div>
-            )}
-
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button
-                size="sm"
-                variant="ghost"
-                className="gap-1.5 text-muted-foreground hover:text-foreground border border-border hover:bg-secondary"
-                onClick={handleTestConnection}
-                disabled={connectionStatus === 'testing' || importing}
-              >
-                {connectionStatus === 'testing'
-                  ? <Loader2 size={13} className="animate-spin" />
-                  : <CheckCircle2 size={13} />}
-                Test Connection
-              </Button>
-              <Button
-                size="sm"
-                style={{ background: TAILSCALE_ACCENT, color: '#ffffff' }}
-                className="gap-1.5"
-                onClick={handleImport}
-                disabled={importing || connectionStatus === 'testing'}
-              >
-                {importing ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                Import to Inventory
-              </Button>
-            </div>
-            <p className="text-[11px] text-muted-foreground italic">
-              Leave the credential blank to use the one in the server .env. Each device lands in the
-              device inventory as pending with its tailnet address. Tailscale reports no MAC address,
-              so a machine an IP scan also found is merged by hand once; later syncs keep it merged.
+            <p className="col-span-2 text-[11px] text-muted-foreground/60">
+              Create it under Settings → Trust credentials → + Credential → OAuth in the Tailscale
+              admin console, with the <code className="font-mono">devices:core:read</code> scope
+              (add <code className="font-mono">routes:read</code> for subnet routes). It cannot
+              change anything and does not expire.
             </p>
-          </div>
+          </>
+        ) : (
+          <>
+            <div className="col-span-2 space-y-1">
+              <Label htmlFor="ts-api-key" className="text-xs text-muted-foreground">
+                API access token (optional)
+              </Label>
+              <Input
+                id="ts-api-key"
+                value={form.api_key}
+                onChange={(e) => update('api_key', e.target.value)}
+                placeholder="tskey-api-…"
+                type="password"
+                autoComplete="new-password"
+                className="font-mono text-sm bg-background border-border"
+              />
+            </div>
+            <p className="col-span-2 text-[11px] text-muted-foreground/60">
+              An access token carries its owner&apos;s full rights and expires after at most
+              90 days. Prefer a read-only OAuth client.
+            </p>
+          </>
+        )}
+
+        <div className="space-y-1">
+          <Label htmlFor="ts-tailnet" className="text-xs text-muted-foreground">Tailnet</Label>
+          <Input
+            id="ts-tailnet"
+            value={form.tailnet}
+            onChange={(e) => update('tailnet', e.target.value)}
+            placeholder="-"
+            className="font-mono text-sm bg-background border-border"
+          />
+          <p className="text-[11px] text-muted-foreground/60">Blank: the credential&apos;s own tailnet</p>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="ts-tags" className="text-xs text-muted-foreground">Only these tags (optional)</Label>
+          <Input
+            id="ts-tags"
+            value={form.tags}
+            onChange={(e) => update('tags', e.target.value)}
+            placeholder="tag:server"
+            className="font-mono text-sm bg-background border-border"
+          />
+          <p className="text-[11px] text-muted-foreground/60">Blank imports every device</p>
         </div>
 
-        <DialogFooter className="gap-2 shrink-0 pt-2 border-t border-border">
-          <Button variant="ghost" onClick={handleClose}>Cancel</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        <div className="col-span-2 pt-1">
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.include_shared}
+              onChange={(e) => update('include_shared', e.target.checked)}
+              className="w-3 h-3 cursor-pointer"
+              style={{ accentColor: TAILSCALE_ACCENT }}
+            />
+            Include devices shared in from other tailnets
+          </label>
+        </div>
+      </div>
+    </ImportModalShell>
   )
 }

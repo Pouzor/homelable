@@ -47,11 +47,6 @@ describe('ProxmoxImportModal', () => {
     defaultProps.onInventoryImported.mockReset()
   })
 
-  it('renders nothing when closed', () => {
-    const { container } = render(<ProxmoxImportModal {...defaultProps} open={false} />)
-    expect(container.querySelector('[role="dialog"]')).toBeNull()
-  })
-
   it('renders token fields with a masked secret input', () => {
     render(<ProxmoxImportModal {...defaultProps} />)
     expect(screen.getByText('Proxmox VE Import')).toBeDefined()

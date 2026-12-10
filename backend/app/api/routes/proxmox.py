@@ -34,9 +34,10 @@ from app.schemas.proxmox import (
     ProxmoxTestConnectionResponse,
 )
 from app.schemas.scan import ScanRunResponse
+from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.device_merge import reconcile_duplicates
 from app.services.discovery_sources import add_source
-from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
+from app.services.import_runs import Importer, Job, JobOutcome
 from app.services.inventory_sync import attach_device_ids
 from app.services.mac_utils import normalize_mac
 from app.services.node_dedupe import dedupe_nodes_by_device
@@ -68,6 +69,13 @@ _PROXMOX_CLUSTER_SOURCE = "proxmox_cluster"
 _PVE_IEEE_PREFIX = "pve-"
 
 
+_CREDENTIAL_ERRORS = CredentialErrors(
+    other_target="Custom Proxmox hosts require an explicit API token",
+    missing="No Proxmox API token provided and none configured on the server.",
+    weaker_tls="The server-configured Proxmox token requires TLS verification",
+)
+
+
 def _configured_endpoint(host: str, port: int) -> ProxmoxEndpoint | None:
     """The env-configured endpoint at this host and port, if any."""
     wanted = (normalize_host(host), port)
@@ -88,37 +96,31 @@ def _resolve_credentials(payload: ProxmoxConnectionRequest) -> tuple[str, str, s
     """
     endpoint = _configured_endpoint(payload.host, payload.port)
     name = endpoint.name if endpoint else ""
-    has_request_token = bool(payload.token_id or payload.token_secret)
-    if has_request_token:
-        if not payload.token_id or not payload.token_secret:
-            raise HTTPException(status_code=400, detail="Provide both Proxmox token fields")
-        return payload.token_id, payload.token_secret, name
+    if bool(payload.token_id) != bool(payload.token_secret):
+        raise HTTPException(status_code=400, detail="Provide both Proxmox token fields")
 
-    if endpoint is None:
-        legacy_host = normalize_host(settings.proxmox_host)
-        if (
-            legacy_host
-            and normalize_host(payload.host) == legacy_host
-            and payload.port == settings.proxmox_port
-        ):
-            # PROXMOX_HOST is set but its token is not.
-            raise HTTPException(
-                status_code=400,
-                detail="No Proxmox API token provided and none configured on the server.",
-            )
-        raise HTTPException(
-            status_code=400,
-            detail="Custom Proxmox hosts require an explicit API token",
-        )
+    # PROXMOX_HOST set without its token still names the env's own endpoint:
+    # the request is then told no token is configured, not to bring its own.
+    legacy_host = normalize_host(settings.proxmox_host)
+    is_legacy_host = bool(legacy_host) and (normalize_host(payload.host), payload.port) == (
+        legacy_host,
+        settings.proxmox_port,
+    )
     # Verifying more strictly than configured is fine (the modal's checkbox
     # defaults to on, over a self-signed env setup); turning off verification
     # the server keeps on would hand the env token to an unverified peer.
-    if endpoint.verify_tls and not payload.verify_tls:
-        raise HTTPException(
-            status_code=400,
-            detail="The server-configured Proxmox token requires TLS verification",
-        )
-    return endpoint.token_id, endpoint.token_secret, name
+    credential = resolve_credential(
+        (payload.token_id, payload.token_secret) if payload.token_id and payload.token_secret else None,
+        env_secret=(endpoint.token_id, endpoint.token_secret) if endpoint else None,
+        env_configured=bool(proxmox_sync_endpoints(settings)),
+        for_env_target=endpoint is not None or is_legacy_host,
+        verify_tls=payload.verify_tls,
+        env_verify_tls=endpoint.verify_tls if endpoint else settings.proxmox_verify_tls,
+        weaker_tls="refuse",
+        errors=_CREDENTIAL_ERRORS,
+    )
+    token_id, token_secret = credential.secret
+    return token_id, token_secret, name
 
 
 @router.post("/test-connection", response_model=ProxmoxTestConnectionResponse)
@@ -183,18 +185,11 @@ async def import_proxmox_to_pending(
 ) -> ScanRun:
     """Queue a Proxmox pending import as a background scan run (kind=proxmox)."""
     token_id, token_secret, name = _resolve_credentials(payload)
-    run = await open_run(db, "proxmox", f"{payload.host}:{payload.port}", label=name or payload.host)
-    background_tasks.add_task(
-        _background_proxmox_import,
-        run.id,
-        payload.host,
-        payload.port,
-        token_id,
-        token_secret,
-        payload.verify_tls,
-        name,
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.host}:{payload.port}",
+        _import_job(payload.host, payload.port, token_id, token_secret, payload.verify_tls, name),
+        label=name or payload.host,
     )
-    return run
 
 
 @router.post("/sync-now", response_model=list[ScanRunResponse])
@@ -213,12 +208,16 @@ async def sync_proxmox_now(
     in Scan history, and returns them in sync order.
     """
     IMPORTER.require_env()
-    runs = []
-    for endpoint in proxmox_sync_endpoints(settings):
-        run = await _open_endpoint_run(db, endpoint)
-        background_tasks.add_task(_background_proxmox_import, run.id, *_endpoint_args(endpoint))
-        runs.append(run)
-    return runs
+    # One run per endpoint, labelled with its name (else its host) so Scan
+    # history tells the servers apart.
+    return [
+        await IMPORTER.queue(
+            db, background_tasks, f"{endpoint.host}:{endpoint.port}",
+            _import_job(*_endpoint_args(endpoint)),
+            label=endpoint.name or endpoint.host,
+        )
+        for endpoint in proxmox_sync_endpoints(settings)
+    ]
 
 
 async def auto_sync() -> None:
@@ -234,14 +233,6 @@ async def auto_sync() -> None:
             _import_job(*_endpoint_args(endpoint)),
             run_label=endpoint.name or endpoint.host,
         )
-
-
-async def _open_endpoint_run(db: AsyncSession, endpoint: ProxmoxEndpoint) -> ScanRun:
-    """A running run for one endpoint, labelled with its name (else its host)
-    so Scan history tells the servers apart."""
-    return await open_run(
-        db, "proxmox", f"{endpoint.host}:{endpoint.port}", label=endpoint.name or endpoint.host
-    )
 
 
 def _endpoint_args(endpoint: ProxmoxEndpoint) -> tuple[str, int, str, str, bool, str]:
@@ -270,20 +261,6 @@ def _import_job(
         result = await _persist_pending_import(db, nodes_raw, edges_raw)
         return JobOutcome(result.device_count, _guest_visibility_advisory(nodes_raw))
     return job
-
-
-async def _background_proxmox_import(
-    run_id: str,
-    host: str,
-    port: int,
-    token_id: str,
-    token_secret: str,
-    verify_tls: bool,
-    name: str = "",
-) -> None:
-    await run_import_job(
-        run_id, "Proxmox", _import_job(host, port, token_id, token_secret, verify_tls, name)
-    )
 
 
 def _guest_visibility_advisory(nodes_raw: list[dict[str, Any]]) -> str | None:

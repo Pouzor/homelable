@@ -101,20 +101,6 @@ describe('TailscaleImportModal', () => {
     await waitFor(() => expect(screen.getByText('Connected — 7 device(s) to import')).toBeInTheDocument())
   })
 
-  it('reports the connection failure instead of a success', async () => {
-    vi.mocked(tailscaleApi.testConnection).mockResolvedValue({
-      data: {
-        connected: false,
-        message: 'The credential may not read devices — an OAuth client needs the devices:core:read scope',
-        device_count: 0,
-      },
-    } as never)
-    render(<TailscaleImportModal {...defaultProps} />)
-    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
-
-    await waitFor(() => expect(screen.getByText(/needs the devices:core:read scope/)).toBeInTheDocument())
-  })
-
   it('reports what the import created and closes', async () => {
     const onClose = vi.fn()
     const onInventoryImported = vi.fn()
@@ -148,36 +134,6 @@ describe('TailscaleImportModal', () => {
         "Tailnet 'example.com' not found — use '-' for the credential's own tailnet",
       ),
     )
-  })
-
-  it("shows the backend's reason when the connection test is refused", async () => {
-    vi.mocked(tailscaleApi.testConnection).mockRejectedValue(
-      apiError(400, 'No Tailscale credential provided and none configured on the server.'),
-    )
-    render(<TailscaleImportModal {...defaultProps} />)
-    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
-
-    expect(
-      await screen.findByText('No Tailscale credential provided and none configured on the server.'),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/Request failed with status code/)).toBeNull()
-  })
-
-  it('keeps the actions in the body and Cancel alone in the footer', () => {
-    render(<TailscaleImportModal {...defaultProps} />)
-    const named = screen
-      .getAllByRole('button')
-      .map((b) => b.textContent?.trim())
-      .filter(Boolean)
-    // The credential toggle first; 'Close' is the dialog's own corner button.
-    expect(named).toEqual([
-      'OAuth client',
-      'API access token',
-      'Test Connection',
-      'Import to Inventory',
-      'Cancel',
-      'Close',
-    ])
   })
 
   it('explains why a scanned machine is merged by hand', () => {

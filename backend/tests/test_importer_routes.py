@@ -235,3 +235,51 @@ async def test_auto_sync_opens_a_run_for_its_job(
     assert (run_id, label) == (run.id, SYNC_IMPORTERS[case.kind])
     assert callable(work)
 
+
+
+@BY_KIND
+@pytest.mark.parametrize("interval", [299, 86401])
+async def test_save_config_refuses_an_interval_outside_5_min_to_24_h(
+    client: AsyncClient, headers: dict, case: Case, monkeypatch: pytest.MonkeyPatch, interval: int
+):
+    _configure(monkeypatch, case, ready=True)
+    with patch.object(type(settings), "save_overrides") as save:
+        res = await client.post(
+            f"/api/v1/{case.kind}/config", headers=headers,
+            json={"sync_enabled": False, "sync_interval": interval, **case.sync_extra},
+        )
+    assert res.status_code == 422
+    save.assert_not_called()
+
+
+@BY_KIND
+@pytest.mark.parametrize("interval", [300, 86400])
+async def test_save_config_accepts_both_interval_bounds(
+    client: AsyncClient, headers: dict, case: Case, monkeypatch: pytest.MonkeyPatch, interval: int
+):
+    _configure(monkeypatch, case, ready=True)
+    for name in (f"{case.kind}_sync_enabled", f"{case.kind}_sync_interval", *case.saved):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    with patch.object(type(settings), "save_overrides"), \
+         patch("app.services.import_runs.set_sync_enabled"), \
+         patch("app.services.import_runs.reschedule_sync"):
+        res = await client.post(
+            f"/api/v1/{case.kind}/config", headers=headers,
+            json={"sync_enabled": False, "sync_interval": interval, **case.sync_extra},
+        )
+    assert res.status_code == 200, res.text
+    assert getattr(settings, f"{case.kind}_sync_interval") == interval
+
+
+@BY_KIND
+def test_every_sync_config_extends_the_shared_base(case: Case):
+    from app.schemas.sync import SyncConfigBase
+
+    module = importlib.import_module(f"app.api.routes.{case.kind}")
+    bodies = [
+        a for a in vars(module).values()
+        if isinstance(a, type) and a.__name__.endswith("SyncConfig")
+    ]
+    assert bodies, f"no *SyncConfig imported by app.api.routes.{case.kind}"
+    for body in bodies:
+        assert issubclass(body, SyncConfigBase)

@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.sync import SyncConfigBase
+
 
 class UnifiImportModes(BaseModel):
     """Which of the controller's three inventories to import.
@@ -84,7 +86,6 @@ class UnifiConfig(BaseModel):
     modes: UnifiImportModes
 
 
-class UnifiSyncConfig(BaseModel):
-    sync_enabled: bool
-    sync_interval: int = Field(3600, ge=300)
+class UnifiSyncConfig(SyncConfigBase):
+    sync_enabled: bool  # required here, unlike the base
     modes: UnifiImportModes = Field(default_factory=_default_modes)
