@@ -1,9 +1,9 @@
 from typing import Any
 
-from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from app.schemas.edges import EdgeResponse
-from app.schemas.nodes import NodeResponse
+from app.schemas.nodes import DESCRIPTION_FIELD_DOC, NodeResponse
 from app.schemas.utils import (
     SIDES,
     clamp_handles,
@@ -40,7 +40,7 @@ class NodeSave(BaseModel):
     notes: str | None = None
     # Canvas furniture only: the zone or group's own description. Furniture has no
     # inventory row, so this is the one place the text can live.
-    description: str | None = None
+    description: str | None = Field(default=None, description=DESCRIPTION_FIELD_DOC)
     parent_id: str | None = None
     container_mode: bool = False
     custom_colors: dict[str, Any] | None = None

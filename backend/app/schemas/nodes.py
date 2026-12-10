@@ -1,9 +1,18 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from app.schemas.utils import SIDES, clamp_handles, normalize_port_labels, prune_port_labels
+
+# `description` is advertised on every node schema, so OpenAPI has to say what
+# the code does with it — #669 read the bare field as writable on any node.
+DESCRIPTION_FIELD_DOC = (
+    "Canvas furniture only (group, groupRect, text): what the zone or group is for. "
+    "Rejected with 422 on a node that draws a device — use `notes`, a visible "
+    "property, or the node's documentation page. Dropped on a device node by "
+    "`POST /canvas/save`."
+)
 
 
 class NodeBase(BaseModel):
@@ -20,7 +29,7 @@ class NodeBase(BaseModel):
     notes: str | None = None
     # Canvas furniture only (group / groupRect / text): what the zone or group is
     # for. A node that draws a device keeps its text on the inventory row instead.
-    description: str | None = None
+    description: str | None = Field(default=None, description=DESCRIPTION_FIELD_DOC)
     pos_x: float = 0
     pos_y: float = 0
     parent_id: str | None = None
@@ -92,7 +101,7 @@ class NodeUpdate(BaseModel):
     check_target: str | None = None
     services: list[Any] | None = None
     notes: str | None = None
-    description: str | None = None
+    description: str | None = Field(default=None, description=DESCRIPTION_FIELD_DOC)
     pos_x: float | None = None
     pos_y: float | None = None
     parent_id: str | None = None

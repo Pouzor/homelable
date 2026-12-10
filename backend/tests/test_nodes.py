@@ -507,21 +507,66 @@ async def test_update_a_zone_description_leaves_the_label_alone(client: AsyncCli
 
 async def test_a_device_node_never_keeps_a_description(client: AsyncClient, headers: dict):
     # `description` is furniture-only: a node that draws a device writes what it
-    # is for to the inventory row, as `notes`.
+    # is for to the inventory row, as `notes`. Sending one is refused rather than
+    # dropped behind a 2xx (#669).
     create = await client.post(
         "/api/v1/nodes",
         json={"type": "nas", "label": "nas-01", "ip": "192.168.1.20", "description": "Not here."},
         headers=headers,
     )
-    assert create.json()["description"] is None
+    assert create.status_code == 422
+    assert "furniture only" in create.json()["detail"]
+    assert (await client.get("/api/v1/nodes", headers=headers)).json() == []
 
+    create = await client.post(
+        "/api/v1/nodes", json={"type": "nas", "label": "nas-01", "ip": "192.168.1.20"}, headers=headers
+    )
+    node_id = create.json()["id"]
     res = await client.patch(
-        f"/api/v1/nodes/{create.json()['id']}",
+        f"/api/v1/nodes/{node_id}",
         json={"description": "Still not here.", "notes": "Backs up nightly."},
         headers=headers,
     )
+    assert res.status_code == 422
+    # Nothing of the refused edit landed — not even the valid `notes`.
+    assert (await client.get(f"/api/v1/nodes/{node_id}", headers=headers)).json()["notes"] is None
+
+    res = await client.patch(f"/api/v1/nodes/{node_id}", json={"notes": "Backs up nightly."}, headers=headers)
+    assert res.status_code == 200
     assert res.json()["description"] is None
     assert res.json()["notes"] == "Backs up nightly."
+
+
+@pytest.mark.parametrize("description", [None, ""])
+async def test_an_empty_description_on_a_device_node_is_accepted(
+    client: AsyncClient, headers: dict, description: str | None
+):
+    # A client echoing a node back sends `description: null` (or ""): nothing is
+    # lost, so nothing to refuse.
+    create = await client.post(
+        "/api/v1/nodes", json={"type": "server", "label": "srv", "description": description}, headers=headers
+    )
+    assert create.status_code == 201
+    res = await client.patch(
+        f"/api/v1/nodes/{create.json()['id']}", json={"label": "srv-2", "description": description}, headers=headers
+    )
+    assert res.status_code == 200
+    assert res.json()["label"] == "srv-2"
+
+
+async def test_turning_furniture_into_a_device_with_a_description_is_refused(client: AsyncClient, headers: dict):
+    # The guard reads the type the node will have, not the one it had.
+    create = await client.post("/api/v1/nodes", json={"type": "group", "label": "Cluster"}, headers=headers)
+    res = await client.patch(
+        f"/api/v1/nodes/{create.json()['id']}", json={"type": "server", "description": "x"}, headers=headers
+    )
+    assert res.status_code == 422
+
+
+async def test_openapi_says_description_is_furniture_only(client: AsyncClient):
+    schemas = (await client.get("/openapi.json")).json()["components"]["schemas"]
+    for name in ("NodeCreate", "NodeUpdate", "NodeSave"):
+        assert "furniture only" in schemas[name]["properties"]["description"]["description"], name
 
 
 # ---------------------------------------------------------------------------
