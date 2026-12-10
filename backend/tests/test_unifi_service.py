@@ -330,6 +330,35 @@ async def test_a_client_without_a_mac_is_skipped() -> None:
     assert _normalize_client({"name": "ghost"}) is None
 
 
+# ── client IP precedence (#671) ─────────────────────────────────────────────
+
+_MAC = "aa:bb:cc:dd:ee:10"
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        # Network 10.x: no `ip` on stat/sta nor list/user, only `last_ip`.
+        ({"last_ip": "192.168.1.60", "fixed_ip": None}, "192.168.1.60"),
+        # Older controllers send `ip`; it keeps precedence.
+        ({"ip": "192.168.1.61", "last_ip": "192.168.1.50"}, "192.168.1.61"),
+        # A reservation left behind must not pin the client to an old address.
+        ({"last_ip": "192.168.1.62", "fixed_ip": "192.168.1.20"}, "192.168.1.62"),
+        # A reservation is still the best guess when nothing else is known.
+        ({"fixed_ip": "192.168.1.20"}, "192.168.1.20"),
+        ({}, None),
+    ],
+)
+def test_client_ip_prefers_ip_then_last_ip_then_fixed_ip(
+    record: dict, expected: str | None
+) -> None:
+    from app.services.unifi_service import _normalize_client
+
+    dev = _normalize_client({"mac": _MAC, **record})
+    assert dev is not None
+    assert dev["ip"] == expected
+
+
 @pytest.mark.asyncio
 async def test_test_connection_counts_only_the_requested_sources() -> None:
     ctx, factory = _patch(_full_controller())
