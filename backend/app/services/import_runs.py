@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Protocol, TypeVar
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -127,6 +127,22 @@ class Importer:
             return True
         logger.warning("%s auto-sync enabled but %s - skipping", self.label, self.missing)
         return False
+
+    async def queue(
+        self,
+        db: AsyncSession,
+        background_tasks: BackgroundTasks,
+        target: str,
+        job: Job,
+        *,
+        label: str | None = None,
+    ) -> ScanRun:
+        """For ``/import-pending`` and ``/sync-now``: open a ``running`` run and
+        run ``job`` in the background once the response is sent. The run comes
+        back at once so the UI can follow it in Scan History."""
+        run = await open_run(db, self.kind, target, label=label)
+        background_tasks.add_task(run_import_job, run.id, self.label, job)
+        return run
 
     async def sync_from_env(self, target: str, job: Job, *, run_label: str | None = None) -> None:
         """One background pass: open the run, then run the job."""

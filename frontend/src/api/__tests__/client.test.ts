@@ -287,4 +287,46 @@ describe('api/client', () => {
     mod.proxmoxApi.saveConfig(conf)
     expect(api.post).toHaveBeenCalledWith('/proxmox/config', conf)
   })
+
+
+  it.each([
+    'proxmox', 'unraid', 'zigbee', 'zwave', 'unifi', 'omada', 'tailscale',
+  ] as const)('%sApi serves the shared importer endpoints under its own prefix', (key) => {
+    const importer = (mod as unknown as Record<string, ReturnType<typeof mod.importerApi>>)[`${key}Api`]
+    const body = { any: 'body' }
+    importer.testConnection(body)
+    expect(api.post).toHaveBeenCalledWith(`/${key}/test-connection`, body)
+    importer.importToPending(body)
+    expect(api.post).toHaveBeenCalledWith(`/${key}/import-pending`, body)
+    importer.getConfig()
+    expect(api.get).toHaveBeenCalledWith(`/${key}/config`)
+    const conf = { sync_enabled: true, sync_interval: 900 }
+    importer.saveConfig(conf)
+    expect(api.post).toHaveBeenCalledWith(`/${key}/config`, conf)
+    importer.syncNow()
+    expect(api.post).toHaveBeenCalledWith(`/${key}/sync-now`)
+  })
+
+  it('importerApi builds the endpoints for the key it is given', () => {
+    const custom = mod.importerApi<{
+      connection: { host: string }
+      test: { connected: boolean; message: string }
+      config: object
+      save: object
+      imported: unknown
+      synced: unknown
+    }>('unraid')
+    custom.syncNow()
+    expect(api.post).toHaveBeenCalledWith('/unraid/sync-now')
+    expect(Object.keys(custom).sort()).toEqual(
+      ['getConfig', 'importToPending', 'saveConfig', 'syncNow', 'testConnection'],
+    )
+  })
+
+  it('keeps the extra endpoints beside the shared ones', () => {
+    mod.zigbeeApi.getImportJob('j1')
+    expect(api.get).toHaveBeenCalledWith('/zigbee/import/j1')
+    mod.unraidApi.importNetwork({ host: 'tower' })
+    expect(api.post).toHaveBeenCalledWith('/unraid/import', { host: 'tower' })
+  })
 })

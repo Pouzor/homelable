@@ -7,6 +7,8 @@ ever carries a credential.
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.sync import SyncConfigBase
+
 
 def _clean_tags(tags: list[str]) -> list[str]:
     """Trim, drop blanks and duplicates, and add the ``tag:`` prefix if missing."""
@@ -66,8 +68,5 @@ class TailscaleConfig(BaseModel):
     credentials_configured: bool
 
 
-class TailscaleSyncConfig(TailscaleFilters):
+class TailscaleSyncConfig(TailscaleFilters, SyncConfigBase):
     """User-editable auto-sync config (POST body). Credentials are env-only."""
-
-    sync_enabled: bool = False
-    sync_interval: int = Field(3600, ge=300, le=86400)

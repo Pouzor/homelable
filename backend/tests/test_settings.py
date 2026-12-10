@@ -553,3 +553,61 @@ def test_tailscale_credentials_configured_needs_a_whole_credential(tmp_path):
     s.tailscale_oauth_client_secret = ""
     s.tailscale_api_key = "tskey-api-x"
     assert s.tailscale_credentials_configured is True
+
+
+def test_sync_kinds_match_the_scheduler_registry():
+    """config.SYNC_KINDS drives what is persisted; the scheduler drives what runs."""
+    from app.core.config import SYNC_KINDS
+    from app.core.scheduler import SYNC_IMPORTERS
+
+    assert set(SYNC_KINDS) == set(SYNC_IMPORTERS)
+    assert len(SYNC_KINDS) == len(set(SYNC_KINDS))
+
+
+def test_save_overrides_writes_every_importer_sync_key_by_its_legacy_name(tmp_path):
+    """Older installs read these exact keys back; the loop must not rename them."""
+    from app.core.config import SYNC_KINDS
+
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    for i, kind in enumerate(SYNC_KINDS):
+        setattr(s, f"{kind}_sync_enabled", i % 2 == 0)
+        setattr(s, f"{kind}_sync_interval", 300 + i)
+    s.save_overrides()
+    written = json.loads((tmp_path / "scan_config.json").read_text())
+    for i, kind in enumerate(SYNC_KINDS):
+        assert written[f"{kind}_sync_enabled"] is (i % 2 == 0)
+        assert written[f"{kind}_sync_interval"] == 300 + i
+
+
+def test_load_overrides_reads_a_pre_refactor_file_for_every_importer(tmp_path):
+    """A scan_config.json written by the hand-listed save_overrides still loads."""
+    legacy = {
+        "proxmox_sync_enabled": True, "proxmox_sync_interval": 601,
+        "unraid_sync_enabled": True, "unraid_sync_interval": 602, "unraid_sync_include_offline": False,
+        "zigbee_sync_enabled": True, "zigbee_sync_interval": 603, "zigbee_sync_include_mesh_links": True,
+        "zwave_sync_enabled": True, "zwave_sync_interval": 604,
+        "unifi_sync_enabled": True, "unifi_sync_interval": 605, "unifi_import_known_clients": True,
+        "omada_sync_enabled": True, "omada_sync_interval": 606, "omada_import_clients": True,
+        "tailscale_sync_enabled": True, "tailscale_sync_interval": 607,
+        "tailscale_include_shared": True, "tailscale_tag_filter": ["tag:server"],
+    }
+    (tmp_path / "scan_config.json").write_text(json.dumps(legacy))
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    s.load_overrides()
+    for key, value in legacy.items():
+        assert getattr(s, key) == value, key
+
+
+def test_sync_overrides_round_trip(tmp_path):
+    from app.core.config import SYNC_KINDS
+
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    for kind in SYNC_KINDS:
+        setattr(s, f"{kind}_sync_enabled", True)
+        setattr(s, f"{kind}_sync_interval", 1800)
+    s.save_overrides()
+    fresh = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    fresh.load_overrides()
+    for kind in SYNC_KINDS:
+        assert getattr(fresh, f"{kind}_sync_enabled") is True
+        assert getattr(fresh, f"{kind}_sync_interval") == 1800

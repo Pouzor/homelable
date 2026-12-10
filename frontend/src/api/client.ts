@@ -3,6 +3,7 @@ import { API_BASE_URL } from '@/utils/basePath'
 import { useAuthStore } from '@/stores/authStore'
 import type { AuthMode, AuthUser } from '@/stores/authStore'
 import type { InventoryEntry } from '@/types'
+import type { ImporterKey } from '@/utils/importers'
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -311,6 +312,60 @@ export const gitSyncApi = {
   sync: () => api.post<GitSyncResult>('/git-sync'),
 }
 
+// Shape returned by every background-scan trigger (import-pending / sync-now).
+interface ScanRunResult {
+  id: string
+  status: string
+  kind: string
+  ranges: string[]
+  devices_found: number
+  started_at: string
+  finished_at: string | null
+  error: string | null
+}
+
+interface ConnectionTestResult {
+  connected: boolean
+  message: string
+}
+
+/** What every importer persists from Settings → auto-sync. */
+interface SyncSettings {
+  sync_enabled: boolean
+  sync_interval: number
+}
+
+/** The wire types of one importer's five shared endpoints. */
+interface ImporterShape {
+  /** Body of /test-connection and /import-pending. */
+  connection: object
+  test: ConnectionTestResult
+  /** GET/POST /config response. */
+  config: object
+  /** POST /config fields beyond `sync_enabled` / `sync_interval`. */
+  save: object
+  /** /import-pending response: a background run, or an inline result. */
+  imported: unknown
+  /** /sync-now response. */
+  synced: unknown
+}
+
+/**
+ * The endpoints every importer route module serves under `/<key>/…`
+ * (backend `tests/test_importer_routes.py` holds them to it). Only the
+ * auto-sync activation and the importer's own options are ever saved —
+ * connection config and credentials are env-only and never sent.
+ */
+export function importerApi<T extends ImporterShape>(key: ImporterKey) {
+  return {
+    testConnection: (data: T['connection']) => api.post<T['test']>(`/${key}/test-connection`, data),
+    importToPending: (data: T['connection']) => api.post<T['imported']>(`/${key}/import-pending`, data),
+    getConfig: () => api.get<T['config']>(`/${key}/config`),
+    saveConfig: (data: SyncSettings & T['save']) => api.post<T['config']>(`/${key}/config`, data),
+    syncNow: () => api.post<T['synced']>(`/${key}/sync-now`),
+  }
+}
+
 export interface ProxmoxConnection {
   host: string
   port: number
@@ -339,8 +394,15 @@ export interface ProxmoxConfigData {
 }
 
 export const proxmoxApi = {
-  testConnection: (data: ProxmoxConnection) =>
-    api.post<{ connected: boolean; message: string }>('/proxmox/test-connection', data),
+  ...importerApi<{
+    connection: ProxmoxConnection
+    test: ConnectionTestResult
+    config: ProxmoxConfigData
+    save: object
+    imported: ScanRunResult
+    /** One scan run per configured server, in sync order. */
+    synced: ScanRunResult[]
+  }>('proxmox'),
 
   importNetwork: (data: ProxmoxConnection) =>
     api.post<{
@@ -348,37 +410,6 @@ export const proxmoxApi = {
       edges: import('@/components/proxmox/types').ProxmoxEdge[]
       device_count: number
     }>('/proxmox/import', data),
-
-  importToPending: (data: ProxmoxConnection) =>
-    api.post<{
-      id: string
-      status: string
-      kind: string
-      ranges: string[]
-      devices_found: number
-      started_at: string
-      finished_at: string | null
-      error: string | null
-    }>('/proxmox/import-pending', data),
-
-  getConfig: () => api.get<ProxmoxConfigData>('/proxmox/config'),
-  // Only the auto-sync activation is persisted. Connection config
-  // (host/port/token/verify_tls) is env-only and never sent.
-  saveConfig: (data: { sync_enabled: boolean; sync_interval: number }) =>
-    api.post<ProxmoxConfigData>('/proxmox/config', data),
-
-  /** One scan run per configured server, in sync order. */
-  syncNow: () =>
-    api.post<{
-      id: string
-      status: string
-      kind: string
-      ranges: string[]
-      devices_found: number
-      started_at: string
-      finished_at: string | null
-      error: string | null
-    }[]>('/proxmox/sync-now'),
 }
 
 export interface UnraidConnection {
@@ -404,21 +435,17 @@ export interface UnraidConfigData {
 }
 
 export const unraidApi = {
-  testConnection: (data: UnraidConnection) =>
-    api.post<{ connected: boolean; message: string }>('/unraid/test-connection', data),
+  ...importerApi<{
+    connection: UnraidConnection
+    test: ConnectionTestResult
+    config: UnraidConfigData
+    save: { include_offline: boolean }
+    imported: ScanRunResult
+    synced: ScanRunResult
+  }>('unraid'),
 
   importNetwork: (data: UnraidConnection) =>
     api.post<import('@/components/unraid/types').UnraidImportResponse>('/unraid/import', data),
-
-  importToPending: (data: UnraidConnection) =>
-    api.post<ScanRunResult>('/unraid/import-pending', data),
-
-  getConfig: () => api.get<UnraidConfigData>('/unraid/config'),
-  // Only the auto-sync activation is persisted; connection config is env-only.
-  saveConfig: (data: { sync_enabled: boolean; sync_interval: number; include_offline: boolean }) =>
-    api.post<UnraidConfigData>('/unraid/config', data),
-
-  syncNow: () => api.post<ScanRunResult>('/unraid/sync-now'),
 }
 
 export const designsApi = {
@@ -523,6 +550,16 @@ export const racksApi = {
 
 export type ZigbeeImportJobStatus = 'running' | 'done' | 'error'
 
+/** The MQTT broker fields both mesh importers (Zigbee, Z-Wave) send. */
+export interface MqttConnection {
+  mqtt_host: string
+  mqtt_port: number
+  mqtt_username?: string
+  mqtt_password?: string
+  mqtt_tls?: boolean
+  mqtt_tls_insecure?: boolean
+}
+
 export interface ZigbeeConfigData {
   mqtt_host: string
   mqtt_port: number
@@ -545,39 +582,22 @@ export interface ZwaveConfigData {
   host_configured: boolean
 }
 
-// Shape returned by every background-scan trigger (import-pending / sync-now).
-interface ScanRunResult {
-  id: string
-  status: string
-  kind: string
-  ranges: string[]
-  devices_found: number
-  started_at: string
-  finished_at: string | null
-  error: string | null
+export interface ZigbeeConnection extends MqttConnection {
+  base_topic?: string
+  include_mesh_links?: boolean
 }
 
 export const zigbeeApi = {
-  testConnection: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-  }) =>
-    api.post<{ connected: boolean; message: string }>('/zigbee/test-connection', data),
+  ...importerApi<{
+    connection: ZigbeeConnection
+    test: ConnectionTestResult
+    config: ZigbeeConfigData
+    save: { include_mesh_links: boolean }
+    imported: ScanRunResult
+    synced: ScanRunResult
+  }>('zigbee'),
 
-  importNetwork: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    base_topic?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-    include_mesh_links?: boolean
-  }) =>
+  importNetwork: (data: ZigbeeConnection) =>
     api.post<{ job_id: string; status: ZigbeeImportJobStatus }>('/zigbee/import', data),
 
   // Poll a canvas import started by importNetwork. The fetch runs server-side
@@ -592,90 +612,29 @@ export const zigbeeApi = {
         device_count: number
       } | null
     }>(`/zigbee/import/${jobId}`),
+}
 
-  importToPending: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    base_topic?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-    include_mesh_links?: boolean
-  }) =>
-    api.post<{
-      id: string
-      status: string
-      kind: string
-      ranges: string[]
-      devices_found: number
-      started_at: string
-      finished_at: string | null
-      error: string | null
-    }>('/zigbee/import-pending', data),
-
-  getConfig: () => api.get<ZigbeeConfigData>('/zigbee/config'),
-  // Only the auto-sync activation is persisted. MQTT connection config
-  // (host/port/credentials/topic/tls) is env-only and never sent.
-  saveConfig: (data: { sync_enabled: boolean; sync_interval: number; include_mesh_links: boolean }) =>
-    api.post<ZigbeeConfigData>('/zigbee/config', data),
-  syncNow: () => api.post<ScanRunResult>('/zigbee/sync-now'),
+export interface ZwaveConnection extends MqttConnection {
+  prefix?: string
+  gateway_name?: string
 }
 
 export const zwaveApi = {
-  testConnection: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-  }) =>
-    api.post<{ connected: boolean; message: string }>('/zwave/test-connection', data),
+  ...importerApi<{
+    connection: ZwaveConnection
+    test: ConnectionTestResult
+    config: ZwaveConfigData
+    save: object
+    imported: ScanRunResult
+    synced: ScanRunResult
+  }>('zwave'),
 
-  importNetwork: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    prefix?: string
-    gateway_name?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-  }) =>
+  importNetwork: (data: ZwaveConnection) =>
     api.post<{
       nodes: import('@/components/zwave/types').ZwaveNode[]
       edges: import('@/components/zwave/types').ZwaveEdge[]
       device_count: number
     }>('/zwave/import', data),
-
-  importToPending: (data: {
-    mqtt_host: string
-    mqtt_port: number
-    mqtt_username?: string
-    mqtt_password?: string
-    prefix?: string
-    gateway_name?: string
-    mqtt_tls?: boolean
-    mqtt_tls_insecure?: boolean
-  }) =>
-    api.post<{
-      id: string
-      status: string
-      kind: string
-      ranges: string[]
-      devices_found: number
-      started_at: string
-      finished_at: string | null
-      error: string | null
-    }>('/zwave/import-pending', data),
-
-  getConfig: () => api.get<ZwaveConfigData>('/zwave/config'),
-  // Only the auto-sync activation is persisted. MQTT connection config
-  // (host/port/credentials/prefix/gateway/tls) is env-only and never sent.
-  saveConfig: (data: { sync_enabled: boolean; sync_interval: number }) =>
-    api.post<ZwaveConfigData>('/zwave/config', data),
-  syncNow: () => api.post<ScanRunResult>('/zwave/sync-now'),
 }
 
 export interface UnifiImportModes {
@@ -715,30 +674,16 @@ export interface UnifiImportResult {
   client_count: number
 }
 
-export const unifiApi = {
+export const unifiApi = importerApi<{
+  connection: UnifiConnection
   // `counts` holds a row count per source queried, so the import UI can show
   // what a box would pull in before it is ticked.
-  testConnection: (data: UnifiConnection) =>
-    api.post<{
-      connected: boolean
-      message: string
-      counts: Partial<Record<keyof UnifiImportModes, number>>
-    }>('/unifi/test-connection', data),
-
-  importToPending: (data: UnifiConnection) =>
-    api.post<UnifiImportResult>('/unifi/import-pending', data),
-
-  getConfig: () => api.get<UnifiConfigData>('/unifi/config'),
-  // Only auto-sync activation and the import modes are persisted. Connection
-  // config (host/port/credentials/site) is env-only and never sent.
-  saveConfig: (data: {
-    sync_enabled: boolean
-    sync_interval: number
-    modes: UnifiImportModes
-  }) => api.post<UnifiConfigData>('/unifi/config', data),
-
-  syncNow: () => api.post<UnifiImportResult>('/unifi/sync-now'),
-}
+  test: ConnectionTestResult & { counts: Partial<Record<keyof UnifiImportModes, number>> }
+  config: UnifiConfigData
+  save: { modes: UnifiImportModes }
+  imported: UnifiImportResult
+  synced: UnifiImportResult
+}>('unifi')
 
 export interface OmadaImportModes {
   infrastructure: boolean
@@ -774,30 +719,16 @@ export interface OmadaImportResult {
   client_count: number
 }
 
-export const omadaApi = {
+export const omadaApi = importerApi<{
+  connection: OmadaConnection
   // `counts` holds a row count per source queried, so the import UI can show
   // what a box would pull in before it is ticked.
-  testConnection: (data: OmadaConnection) =>
-    api.post<{
-      connected: boolean
-      message: string
-      counts: Partial<Record<keyof OmadaImportModes, number>>
-    }>('/omada/test-connection', data),
-
-  importToPending: (data: OmadaConnection) =>
-    api.post<OmadaImportResult>('/omada/import-pending', data),
-
-  getConfig: () => api.get<OmadaConfigData>('/omada/config'),
-  // Only auto-sync activation and the import modes are persisted. Connection
-  // config (URL/Omada ID/credentials/site) is env-only and never sent.
-  saveConfig: (data: {
-    sync_enabled: boolean
-    sync_interval: number
-    modes: OmadaImportModes
-  }) => api.post<OmadaConfigData>('/omada/config', data),
-
-  syncNow: () => api.post<OmadaImportResult>('/omada/sync-now'),
-}
+  test: ConnectionTestResult & { counts: Partial<Record<keyof OmadaImportModes, number>> }
+  config: OmadaConfigData
+  save: { modes: OmadaImportModes }
+  imported: OmadaImportResult
+  synced: OmadaImportResult
+}>('omada')
 
 export interface TailscaleFilters {
   include_shared: boolean
@@ -826,21 +757,11 @@ export interface TailscaleImportResult {
   online_count: number
 }
 
-export const tailscaleApi = {
-  testConnection: (data: TailscaleConnection) =>
-    api.post<{ connected: boolean; message: string; device_count: number }>(
-      '/tailscale/test-connection',
-      data,
-    ),
-
-  importToPending: (data: TailscaleConnection) =>
-    api.post<TailscaleImportResult>('/tailscale/import-pending', data),
-
-  getConfig: () => api.get<TailscaleConfigData>('/tailscale/config'),
-  // Only auto-sync activation and the filters are persisted. The credential
-  // and the tailnet are env-only and never sent.
-  saveConfig: (data: TailscaleFilters & { sync_enabled: boolean; sync_interval: number }) =>
-    api.post<TailscaleConfigData>('/tailscale/config', data),
-
-  syncNow: () => api.post<TailscaleImportResult>('/tailscale/sync-now'),
-}
+export const tailscaleApi = importerApi<{
+  connection: TailscaleConnection
+  test: ConnectionTestResult & { device_count: number }
+  config: TailscaleConfigData
+  save: TailscaleFilters
+  imported: TailscaleImportResult
+  synced: TailscaleImportResult
+}>('tailscale')

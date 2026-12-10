@@ -34,7 +34,7 @@ from app.schemas.unraid import (
 )
 from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.discovery_sources import add_source
-from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
+from app.services.import_runs import Importer, Job, JobOutcome
 from app.services.inventory_sync import attach_device_ids, merge_services
 from app.services.node_dedupe import dedupe_nodes_by_device
 from app.services.unraid_service import (
@@ -187,18 +187,13 @@ async def import_unraid_to_pending(
 ) -> ScanRun:
     """Queue an Unraid inventory import as a background scan run (kind=unraid)."""
     api_key = _resolve_api_key(payload)
-    run = await open_run(db, "unraid", f"{payload.host}:{payload.effective_port}")
-    background_tasks.add_task(
-        _background_unraid_import,
-        run.id,
-        payload.host,
-        payload.effective_port,
-        api_key,
-        payload.verify_tls,
-        payload.use_https,
-        payload.include_offline,
+    return await IMPORTER.queue(
+        db, background_tasks, f"{payload.host}:{payload.effective_port}",
+        _import_job(
+            payload.host, payload.effective_port, api_key,
+            payload.verify_tls, payload.use_https, payload.include_offline,
+        ),
     )
-    return run
 
 
 @router.post("/sync-now", response_model=ScanRunResponse)
@@ -209,9 +204,7 @@ async def sync_unraid_now(
 ) -> ScanRun:
     """Trigger an immediate Unraid sync using the server env config."""
     IMPORTER.require_env()
-    run = await open_run(db, "unraid", _env_target())
-    background_tasks.add_task(_background_unraid_import, run.id, *_env_args())
-    return run
+    return await IMPORTER.queue(db, background_tasks, _env_target(), _import_job(*_env_args()))
 
 
 def _env_target() -> str:
@@ -252,20 +245,6 @@ def _import_job(
         # done, the UI shows it as a warning.
         return JobOutcome(result.device_count, notice)
     return job
-
-
-async def _background_unraid_import(
-    run_id: str,
-    host: str,
-    port: int,
-    api_key: str,
-    verify_tls: bool,
-    use_https: bool,
-    include_offline: bool,
-) -> None:
-    await run_import_job(
-        run_id, "Unraid", _import_job(host, port, api_key, verify_tls, use_https, include_offline)
-    )
 
 
 async def _persist_pending_import(

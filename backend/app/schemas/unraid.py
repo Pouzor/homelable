@@ -9,6 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.sync import SyncConfigBase
+
 
 class UnraidConnectionRequest(BaseModel):
     host: str = Field(..., description="Unraid server host or IP")
@@ -85,9 +87,7 @@ class UnraidConfig(BaseModel):
     api_key_configured: bool = False
 
 
-class UnraidSyncConfig(BaseModel):
+class UnraidSyncConfig(SyncConfigBase):
     """User-editable auto-sync config (POST body). Connection fields are env-only."""
 
-    sync_enabled: bool = False
-    sync_interval: int = Field(3600, ge=300, le=86400)
     include_offline: bool = True

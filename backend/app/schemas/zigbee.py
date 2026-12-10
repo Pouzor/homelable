@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.sync import SyncConfigBase
+
 
 class ZigbeeImportRequest(BaseModel):
     mqtt_host: str = Field(..., description="MQTT broker hostname or IP address")
@@ -146,12 +148,10 @@ class ZigbeeConfig(BaseModel):
     host_configured: bool = False
 
 
-class ZigbeeSyncConfig(BaseModel):
+class ZigbeeSyncConfig(SyncConfigBase):
     """User-editable auto-sync config (POST body). The ONLY persisted Zigbee
     settings. Connection fields (host/port/credentials/topic/tls) are env-only
     and are deliberately not accepted here."""
 
-    sync_enabled: bool = False
-    sync_interval: int = Field(3600, ge=300)
     # Import the neighbour (mesh) links too, like the manual dialog's checkbox.
     include_mesh_links: bool = False

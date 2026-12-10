@@ -257,7 +257,7 @@ _PENDING_EDGES = [
 async def test_import_pending_creates_zwave_scan_run(client: AsyncClient, headers: dict) -> None:
     from unittest.mock import AsyncMock
 
-    with patch("app.api.routes.zwave._background_zwave_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post(
             "/api/v1/zwave/import-pending",
             json={"mqtt_host": "localhost", "mqtt_port": 1883},
@@ -536,7 +536,7 @@ async def test_sync_now_creates_scan_run(
     client: AsyncClient, headers: dict, _restore_zwave_env
 ) -> None:
     settings.zwave_mqtt_host = "broker"
-    with patch("app.api.routes.zwave._background_zwave_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post("/api/v1/zwave/sync-now", headers=headers)
     assert res.status_code == 200
     data = res.json()

@@ -78,7 +78,7 @@ async def test_missing_token_is_rejected(client: AsyncClient, headers: dict) -> 
 
 @pytest.mark.asyncio
 async def test_import_pending_creates_scan_run(client: AsyncClient, headers: dict) -> None:
-    with patch("app.api.routes.proxmox._background_proxmox_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post(
             "/api/v1/proxmox/import-pending",
             json={"host": "pve", "port": 8006, "token_id": "u@pam!t", "token_secret": "s"},
@@ -95,7 +95,7 @@ async def test_sync_now_creates_scan_run(client: AsyncClient, headers: dict) -> 
     settings.proxmox_host = "pve"
     settings.proxmox_token_id = "u@pam!t"
     settings.proxmox_token_secret = "s"
-    with patch("app.api.routes.proxmox._background_proxmox_import", new_callable=AsyncMock):
+    with patch("app.services.import_runs.run_import_job", new_callable=AsyncMock):
         res = await client.post("/api/v1/proxmox/sync-now", headers=headers)
     assert res.status_code == 200
     [data] = res.json()

@@ -92,6 +92,12 @@ def _read_version() -> str:
 APP_VERSION = _read_version()
 
 
+# Every importer with an auto-sync. Each has `<kind>_sync_enabled` and
+# `<kind>_sync_interval` on Settings, persisted under those exact keys (older
+# installs' override files use them). Must match core.scheduler.SYNC_IMPORTERS.
+SYNC_KINDS: tuple[str, ...] = ("proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
@@ -470,60 +476,28 @@ class Settings(BaseSettings):
                 self.scanner_http_probe_enabled = bool(data["scanner_http_probe_enabled"])
             if "scanner_http_verify_tls" in data:
                 self.scanner_http_verify_tls = bool(data["scanner_http_verify_tls"])
-            # Proxmox auto-sync activation only. Connection config (host, port,
-            # token, verify_tls) is env-only by design — never read from or
-            # written to this file. Persisting host here previously created a
-            # dual source of truth that silently clobbered PROXMOX_HOST.
-            if "proxmox_sync_enabled" in data:
-                self.proxmox_sync_enabled = bool(data["proxmox_sync_enabled"])
-            if "proxmox_sync_interval" in data:
-                self.proxmox_sync_interval = int(data["proxmox_sync_interval"])
-            # Unraid: auto-sync activation only, same reason as Proxmox.
-            if "unraid_sync_enabled" in data:
-                self.unraid_sync_enabled = bool(data["unraid_sync_enabled"])
-            if "unraid_sync_interval" in data:
-                self.unraid_sync_interval = int(data["unraid_sync_interval"])
+            # Importers: only the auto-sync activation and the importer's own
+            # options below are persisted. Connection config (hosts, ports,
+            # credentials, tls) is env-only by design — never read from or
+            # written to this file. Persisting a host here once created a dual
+            # source of truth that silently clobbered PROXMOX_HOST / UNIFI_HOST.
+            for kind in SYNC_KINDS:
+                if f"{kind}_sync_enabled" in data:
+                    setattr(self, f"{kind}_sync_enabled", bool(data[f"{kind}_sync_enabled"]))
+                if f"{kind}_sync_interval" in data:
+                    setattr(self, f"{kind}_sync_interval", int(data[f"{kind}_sync_interval"]))
             if "unraid_sync_include_offline" in data:
                 self.unraid_sync_include_offline = bool(data["unraid_sync_include_offline"])
-            # Zigbee/Z-Wave: only the auto-sync activation is persisted. MQTT
-            # connection config (host, port, credentials, topic, tls) is env-only
-            # by design — never read from or written to this file.
-            if "zigbee_sync_enabled" in data:
-                self.zigbee_sync_enabled = bool(data["zigbee_sync_enabled"])
-            if "zigbee_sync_interval" in data:
-                self.zigbee_sync_interval = int(data["zigbee_sync_interval"])
             if "zigbee_sync_include_mesh_links" in data:
                 self.zigbee_sync_include_mesh_links = bool(data["zigbee_sync_include_mesh_links"])
-            if "zwave_sync_enabled" in data:
-                self.zwave_sync_enabled = bool(data["zwave_sync_enabled"])
-            if "zwave_sync_interval" in data:
-                self.zwave_sync_interval = int(data["zwave_sync_interval"])
-            # UniFi: auto-sync activation and import modes only. Connection
-            # config (host, port, site, verify_tls) is env-only, same reason
-            # as Proxmox: a persisted empty host clobbered UNIFI_HOST.
-            if "unifi_sync_enabled" in data:
-                self.unifi_sync_enabled = bool(data["unifi_sync_enabled"])
-            if "unifi_sync_interval" in data:
-                self.unifi_sync_interval = int(data["unifi_sync_interval"])
             for mode in ("infrastructure", "known_clients", "active_clients"):
                 key = f"unifi_import_{mode}"
                 if key in data:
                     setattr(self, key, bool(data[key]))
-            # Omada: auto-sync activation and import modes only, same reason.
-            if "omada_sync_enabled" in data:
-                self.omada_sync_enabled = bool(data["omada_sync_enabled"])
-            if "omada_sync_interval" in data:
-                self.omada_sync_interval = int(data["omada_sync_interval"])
             for mode in ("infrastructure", "clients"):
                 key = f"omada_import_{mode}"
                 if key in data:
                     setattr(self, key, bool(data[key]))
-            # Tailscale: auto-sync activation and import filters only. The
-            # credentials and the tailnet are env-only.
-            if "tailscale_sync_enabled" in data:
-                self.tailscale_sync_enabled = bool(data["tailscale_sync_enabled"])
-            if "tailscale_sync_interval" in data:
-                self.tailscale_sync_interval = int(data["tailscale_sync_interval"])
             if "tailscale_include_shared" in data:
                 self.tailscale_include_shared = bool(data["tailscale_include_shared"])
             if "tailscale_tag_filter" in data:
@@ -535,6 +509,13 @@ class Settings(BaseSettings):
         """Persist scan config so it survives container restarts."""
         self._override_path().parent.mkdir(parents=True, exist_ok=True)
         self._override_path().write_text(json.dumps({
+            # Importers: auto-sync activation plus their own options below.
+            # Connection config and credentials are env-only, never written.
+            **{
+                f"{kind}_sync_{field}": getattr(self, f"{kind}_sync_{field}")
+                for kind in SYNC_KINDS
+                for field in ("enabled", "interval")
+            },
             "scanner_ranges": self.scanner_ranges,
             "status_checker_interval": self.status_checker_interval,
             "service_check_enabled": self.service_check_enabled,
@@ -542,40 +523,13 @@ class Settings(BaseSettings):
             "scanner_http_ranges": self.scanner_http_ranges,
             "scanner_http_probe_enabled": self.scanner_http_probe_enabled,
             "scanner_http_verify_tls": self.scanner_http_verify_tls,
-            # Proxmox: only the auto-sync activation is persisted. Connection
-            # config (host, port, token, verify_tls) is env-only and must never
-            # be written to disk — that is the single source of truth.
-            "proxmox_sync_enabled": self.proxmox_sync_enabled,
-            "proxmox_sync_interval": self.proxmox_sync_interval,
-            # Unraid: only the auto-sync activation. Host/port/key/verify_tls
-            # are env-only.
-            "unraid_sync_enabled": self.unraid_sync_enabled,
-            "unraid_sync_interval": self.unraid_sync_interval,
             "unraid_sync_include_offline": self.unraid_sync_include_offline,
-            # Zigbee/Z-Wave: only the auto-sync activation is persisted. MQTT
-            # connection config (host/port/credentials/topic/tls) is env-only.
-            "zigbee_sync_enabled": self.zigbee_sync_enabled,
-            "zigbee_sync_interval": self.zigbee_sync_interval,
             "zigbee_sync_include_mesh_links": self.zigbee_sync_include_mesh_links,
-            "zwave_sync_enabled": self.zwave_sync_enabled,
-            "zwave_sync_interval": self.zwave_sync_interval,
-            # UniFi: auto-sync activation and import modes only. Connection
-            # config (host/port/site/verify_tls) and credentials are env-only.
-            "unifi_sync_enabled": self.unifi_sync_enabled,
-            "unifi_sync_interval": self.unifi_sync_interval,
             "unifi_import_infrastructure": self.unifi_import_infrastructure,
             "unifi_import_known_clients": self.unifi_import_known_clients,
             "unifi_import_active_clients": self.unifi_import_active_clients,
-            # Omada: auto-sync activation and import modes only. Connection
-            # config (url/omada id/site/verify_tls) and credentials are env-only.
-            "omada_sync_enabled": self.omada_sync_enabled,
-            "omada_sync_interval": self.omada_sync_interval,
             "omada_import_infrastructure": self.omada_import_infrastructure,
             "omada_import_clients": self.omada_import_clients,
-            # Tailscale: auto-sync activation and import filters only. The
-            # credentials and the tailnet are env-only.
-            "tailscale_sync_enabled": self.tailscale_sync_enabled,
-            "tailscale_sync_interval": self.tailscale_sync_interval,
             "tailscale_include_shared": self.tailscale_include_shared,
             "tailscale_tag_filter": self.tailscale_tag_filter,
         }))
