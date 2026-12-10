@@ -101,6 +101,206 @@ async def test_fetch_inventory_captures_guest_mac_from_config() -> None:
     assert ct["ip"] == "10.0.0.6"
 
 
+def test_extract_lxc_live_net_prefers_net0_mac() -> None:
+    payload = [
+        {"name": "lo", "hwaddr": "00:00:00:00:00:00", "inet": "127.0.0.1/8"},
+        {"name": "docker0", "hwaddr": "02:42:AA:BB:CC:DD", "inet": "172.17.0.1/16"},
+        {"name": "eth0", "hwaddr": "BC:24:11:A1:7C:4F", "inet": "192.168.0.192/24"},
+    ]
+    # net0 MAC known → that interface wins over an earlier Docker bridge.
+    assert svc._extract_lxc_live_net(payload, "bc:24:11:a1:7c:4f") == (
+        "192.168.0.192",
+        "bc:24:11:a1:7c:4f",
+    )
+    # No MAC known (net0 without hwaddr) → docker0 is skipped, eth0 wins.
+    assert svc._extract_lxc_live_net(payload) == ("192.168.0.192", "bc:24:11:a1:7c:4f")
+
+
+def test_extract_lxc_live_net_fallback_skips_bridges_and_link_local() -> None:
+    """PR #675 review: with no net0 MAC, a Docker / k8s / VPN interface listed
+    first must not become the container's IP (172.17.0.1 repeats across guests)."""
+    payload = [
+        {"name": "lo", "inet": "127.0.0.1/8"},
+        {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
+        {"name": "br-1a2b3c", "hwaddr": "02:42:00:00:00:02", "inet": "172.18.0.1/16"},
+        {"name": "veth9f1", "hwaddr": "02:42:00:00:00:03", "inet": "172.19.0.1/16"},
+        {"name": "cni0", "hwaddr": "02:42:00:00:00:04", "inet": "10.42.0.1/24"},
+        {"name": "tailscale0", "inet": "100.64.0.5/32"},
+        {"name": "eth9", "hwaddr": "bc:24:11:00:00:09", "inet": "169.254.10.1/16"},
+        {"name": "eth0", "hwaddr": "bc:24:11:00:00:01", "inet": "172.20.5.10/24"},
+    ]
+    # A real LAN in 172.16.0.0/12 is still accepted — only the interface name
+    # marks a bridge, never the address range.
+    assert svc._extract_lxc_live_net(payload) == ("172.20.5.10", "bc:24:11:00:00:01")
+    # Only bridges → nothing rather than a shared bridge address.
+    assert svc._extract_lxc_live_net(payload[:6]) == (None, None)
+
+
+def test_extract_lxc_live_net_reporter_example_net0_without_hwaddr() -> None:
+    """#644: net0 has no hwaddr, ip=dhcp on both NICs — eth0 IP and MAC come live."""
+    payload = [
+        {"name": "lo", "hwaddr": "00:00:00:00:00:00", "inet": "127.0.0.1/8", "inet6": "::1/128"},
+        {"name": "eth0", "hwaddr": "bc:24:11:a1:7c:4f", "inet": "192.168.0.192/24"},
+        {"name": "eth1", "hwaddr": "bc:24:11:fb:5e:98", "inet": "192.168.101.5/24"},
+    ]
+    assert svc._extract_lxc_live_net(payload) == ("192.168.0.192", "bc:24:11:a1:7c:4f")
+
+
+def test_extract_lxc_live_net_handles_junk() -> None:
+    assert svc._extract_lxc_live_net(None) == (None, None)
+    assert svc._extract_lxc_live_net({"data": []}) == (None, None)
+    assert svc._extract_lxc_live_net([]) == (None, None)
+    # No inet / IPv6 only / loopback only / garbage → nothing.
+    assert svc._extract_lxc_live_net(
+        [
+            "nope",
+            {"name": "eth0", "hwaddr": "bc:24:11:00:00:01"},
+            {"name": "eth1", "inet6": "fe80::1/64"},
+            {"name": "lo", "inet": "127.0.0.1/8"},
+            {"name": "eth2", "inet": "not-an-ip"},
+        ]
+    ) == (None, None)
+    # Matching MAC listed with no IPv4 yet → no IP (caller keeps the static
+    # one), never another interface's address.
+    assert svc._extract_lxc_live_net(
+        [
+            {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
+            {"name": "eth0", "hwaddr": "bc:24:11:00:00:01"},
+            {"name": "eth1", "hwaddr": "bc:24:11:00:00:02", "inet": "10.0.0.9/24"},
+        ],
+        "bc:24:11:00:00:01",
+    ) == (None, "bc:24:11:00:00:01")
+    # net0 MAC not listed at all → the no-MAC fallback applies.
+    assert svc._extract_lxc_live_net(
+        [{"name": "eth1", "hwaddr": "bc:24:11:00:00:02", "inet": "10.0.0.9/24"}],
+        "bc:24:11:00:00:01",
+    ) == ("10.0.0.9", "bc:24:11:00:00:02")
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_lxc_link_down_keeps_static_ip() -> None:
+    """PR #675 review: a running static container whose eth0 has no IPv4 yet
+    keeps its config IP instead of taking a Docker bridge address."""
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            return []
+        if path == "/nodes/pve1/lxc":
+            return [{"vmid": 200, "name": "ct", "status": "running"}]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:11:22:33,ip=10.0.0.6/24"}
+        if path == "/nodes/pve1/lxc/200/interfaces":
+            return [
+                {"name": "docker0", "hwaddr": "02:42:00:00:00:01", "inet": "172.17.0.1/16"},
+                {"name": "eth0", "hwaddr": "bc:24:11:11:22:33"},
+            ]
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    ct = next(n for n in nodes if n["type"] == "lxc")
+    assert ct["ip"] == "10.0.0.6"
+    assert ct["mac"] == "bc:24:11:11:22:33"
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_running_dhcp_lxc_gets_live_ip() -> None:
+    """#644: a running ip=dhcp container takes its IP from /lxc/{vmid}/interfaces;
+    a stopped one is not queried and keeps the static config fallback."""
+    calls: list[str] = []
+
+    async def fake_get_json(client, path: str):
+        calls.append(path)
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            return []
+        if path == "/nodes/pve1/lxc":
+            return [
+                {"vmid": 200, "name": "dhcp-ct", "status": "running"},
+                {"vmid": 201, "name": "stopped-ct", "status": "stopped"},
+            ]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {
+                "net0": "name=eth0,bridge=vmbr0,ip=dhcp",
+                "net1": "name=eth1,bridge=vmbr1,ip=dhcp,hwaddr=bc:24:11:fb:5e:98",
+            }
+        if path == "/nodes/pve1/lxc/200/interfaces":
+            return [
+                {"name": "lo", "hwaddr": "00:00:00:00:00:00", "inet": "127.0.0.1/8"},
+                {"name": "eth0", "hwaddr": "bc:24:11:a1:7c:4f", "inet": "192.168.0.192/24"},
+                {"name": "eth1", "hwaddr": "bc:24:11:fb:5e:98", "inet": "192.168.101.5/24"},
+            ]
+        if path == "/nodes/pve1/lxc/201/config":
+            return {"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:01,ip=10.0.0.7/24"}
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    running = next(n for n in nodes if n.get("vmid") == 200)
+    assert running["ip"] == "192.168.0.192"
+    assert running["mac"] == "bc:24:11:a1:7c:4f"
+    stopped = next(n for n in nodes if n.get("vmid") == 201)
+    assert stopped["ip"] == "10.0.0.7"
+    assert stopped["mac"] == "bc:24:11:00:00:01"
+    assert "/nodes/pve1/lxc/201/interfaces" not in calls
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_lxc_interfaces_error_keeps_config_values() -> None:
+    """A PVE too old for /interfaces (or a refused call) keeps the static config IP + MAC."""
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            return []
+        if path == "/nodes/pve1/lxc":
+            return [{"vmid": 200, "name": "ct", "status": "running"}]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:11:22:33,ip=10.0.0.6/24"}
+        if path == "/nodes/pve1/lxc/200/interfaces":
+            raise httpx.HTTPStatusError(
+                "not implemented",
+                request=httpx.Request("GET", "https://h/api2/json" + path),
+                response=httpx.Response(501),
+            )
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    ct = next(n for n in nodes if n["type"] == "lxc")
+    assert ct["ip"] == "10.0.0.6"
+    assert ct["mac"] == "bc:24:11:11:22:33"
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_lxc_live_ip_overrides_stale_static() -> None:
+    """When both exist, the live address wins — the config can lag a change."""
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            return []
+        if path == "/nodes/pve1/lxc":
+            return [{"vmid": 200, "name": "ct", "status": "running"}]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {"net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:11:22:33,ip=10.0.0.6/24"}
+        if path == "/nodes/pve1/lxc/200/interfaces":
+            return [{"name": "eth0", "hwaddr": "bc:24:11:11:22:33", "inet": "10.0.0.60/24"}]
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    ct = next(n for n in nodes if n["type"] == "lxc")
+    assert ct["ip"] == "10.0.0.60"
+    assert ct["mac"] == "bc:24:11:11:22:33"
+
+
 def test_host_and_guest_node_mapping() -> None:
     host = svc._host_node({"node": "pve1", "status": "online", "maxcpu": 8, "maxmem": 16 * 1024 ** 3, "maxdisk": 500 * 1024 ** 3})
     assert host["type"] == "proxmox"

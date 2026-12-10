@@ -36,6 +36,14 @@ _LXC_IP_RE = re.compile(r"(?:^|,)ip=([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:/\d+)?")
 # NIC MAC inside a net0 string — qemu "virtio=BC:24:11:..,bridge=.." or lxc
 # "..,hwaddr=BC:24:11:..,..". A bare 6-octet MAC match works for both forms.
 _NET_MAC_RE = re.compile(r"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})")
+_IPV4_RE = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}")
+# Container-internal bridges / virtual links whose addresses are not the
+# container's LAN address and repeat across guests (docker0 is 172.17.0.1 on
+# every Docker host). Skipped by the no-MAC fallback only.
+_VIRTUAL_IFACE_RE = re.compile(
+    r"^(?:docker\d*|br-|veth|cni|flannel|cali|vxlan|virbr|lxcbr|lxdbr|podman|tun|tap|wg|tailscale|zt)",
+    re.IGNORECASE,
+)
 
 
 def _sanitize_proxmox_error(exc: BaseException) -> str:
@@ -151,6 +159,57 @@ def _extract_lxc_ip(config_payload: dict[str, Any] | None) -> str | None:
         return None
     match = _LXC_IP_RE.search(net0)
     return match.group(1) if match else None
+
+
+def _lxc_iface_ipv4(iface: Any) -> str | None:
+    """Non-loopback IPv4 of one ``/lxc/{vmid}/interfaces`` entry (``inet`` is
+    ``"a.b.c.d/nn"``), prefix stripped."""
+    if not isinstance(iface, dict):
+        return None
+    inet = iface.get("inet")
+    if not isinstance(inet, str):
+        return None
+    ip = inet.split("/", 1)[0].strip()
+    if not _IPV4_RE.fullmatch(ip) or ip.startswith(("127.", "169.254.")):
+        return None
+    return ip
+
+
+def _extract_lxc_live_net(
+    payload: Any, mac: str | None = None
+) -> tuple[str | None, str | None]:
+    """Live ``(ip, mac)`` of a running container from ``/lxc/{vmid}/interfaces``.
+
+    Covers ``ip=dhcp`` containers, whose config holds no address — e.g. a fixed
+    address handed out by a router's static DHCP mapping. Prefer the interface
+    whose ``hwaddr`` is the ``net0`` MAC: a container running Docker lists
+    ``docker0`` / ``br-*`` bridges whose addresses repeat across guests. If that
+    interface is listed but has no IPv4 yet (link still coming up), return no IP
+    so the caller keeps the static config address rather than a bridge's.
+
+    With no ``net0`` MAC, or none listed, fall back to the first usable IPv4 on
+    an interface that is not a known bridge / virtual link
+    (``_VIRTUAL_IFACE_RE``); loopback and link-local are never used. The
+    returned MAC is the one of the interface the IP came from, so a ``net0``
+    without ``hwaddr`` still yields one.
+    """
+    if not isinstance(payload, list):
+        return None, None
+    wanted = normalize_mac(mac)
+    if wanted:
+        for iface in payload:
+            if isinstance(iface, dict) and normalize_mac(iface.get("hwaddr")) == wanted:
+                return _lxc_iface_ipv4(iface), wanted
+    for iface in payload:
+        if not isinstance(iface, dict):
+            continue
+        name = iface.get("name")
+        if isinstance(name, str) and _VIRTUAL_IFACE_RE.match(name):
+            continue
+        ip = _lxc_iface_ipv4(iface)
+        if ip:
+            return ip, normalize_mac(iface.get("hwaddr"))
+    return None, None
 
 
 def _extract_net_mac(config_payload: dict[str, Any] | None) -> str | None:
@@ -406,7 +465,8 @@ async def _resolve_guest_net(
 
     - MAC comes from the guest ``/config`` net0 line for both kinds (agent-free,
       works for stopped guests) — the cross-source dedup key.
-    - IP: qemu → guest agent (running only); lxc → static net0 config.
+    - IP: qemu → guest agent (running only); lxc → live ``/interfaces`` when
+      running (covers ``ip=dhcp``), else the static net0 config.
     Partial results are returned even if a later call fails (e.g. config MAC is
     kept when the qemu agent call errors).
     """
@@ -428,9 +488,14 @@ async def _resolve_guest_net(
             config = await _get_json(client, f"/nodes/{host_name}/lxc/{vmid}/config")
             ip = _extract_lxc_ip(config)
             mac = _extract_net_mac(config)
+            if raw.get("status") == "running":
+                data = await _get_json(client, f"/nodes/{host_name}/lxc/{vmid}/interfaces")
+                live_ip, live_mac = _extract_lxc_live_net(data, mac)
+                ip = live_ip or ip
+                mac = mac or live_mac
     except httpx.HTTPError:
-        # Guest agent not installed / container stopped / no perms. Keep whatever
-        # was resolved before the failure.
+        # Guest agent not installed / container stopped / no perms / PVE too old
+        # for /interfaces. Keep whatever was resolved before the failure.
         pass
     return ip, mac
 
