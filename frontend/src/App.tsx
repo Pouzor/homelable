@@ -80,6 +80,7 @@ import type { ProxmoxNode, ProxmoxEdge, ProxmoxCanvasMode } from '@/components/p
 import type { UnraidNode, UnraidEdge } from '@/components/unraid/types'
 import { buildProxmoxClusterEdges } from '@/components/proxmox/clusterEdges'
 import { groupProxmoxGuests, layoutProxmoxContainers, measureProxmoxContainers } from '@/utils/proxmoxContainerLayout'
+import { SecurityWarningBanner } from '@/components/common/SecurityWarningBanner'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -1261,6 +1262,7 @@ export default function App() {
             onOpenInventory={openInventoryModal}
           />
           <div className="flex flex-col flex-1 min-w-0">
+            {!STANDALONE && <SecurityWarningBanner />}
             {loadError && (
               <div
                 role="alert"

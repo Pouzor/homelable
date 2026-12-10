@@ -658,7 +658,7 @@ async def test_run_scan_adds_nmap_devices_as_pending(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -691,7 +691,7 @@ async def test_run_scan_stamps_last_scan_on_matching_node_by_ip(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -720,7 +720,7 @@ async def test_run_scan_stamps_last_scan_on_matching_node_by_mac(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -749,7 +749,7 @@ async def test_run_scan_leaves_last_scan_untouched_on_unmatched_node(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -774,7 +774,7 @@ async def test_run_scan_mdns_only_device_added(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=[]), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=mdns_hosts), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -810,7 +810,7 @@ async def test_run_scan_merges_proxmox_row_by_mac(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -853,7 +853,7 @@ async def test_run_scan_keeps_services_the_fingerprint_cannot_see(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -881,7 +881,7 @@ async def test_run_scan_mdns_skipped_if_already_in_nmap(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=[shared_host]), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[shared_host]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -901,7 +901,7 @@ async def _scan_nmap_and_mdns(mem_db, nmap_hosts, mdns_hosts):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=mdns_hosts), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
 
@@ -994,7 +994,7 @@ async def test_run_scan_keeps_canvas_nodes(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -1021,7 +1021,7 @@ async def test_run_scan_skips_hidden_devices(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=nmap_hosts), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -1046,7 +1046,7 @@ async def test_run_scan_cancelled_marks_status_cancelled(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=[]), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -1111,7 +1111,7 @@ async def test_run_scan_deep_scan_passes_port_spec_to_nmap(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", new=fake_nmap), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(
                 ["192.168.1.0/24"], session, run_id,
                 deep_scan=DeepScanOptions(http_ranges=["8000-8100"]),
@@ -1147,7 +1147,7 @@ async def test_run_scan_probe_enriches_services(mem_db):
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
              patch("app.services.scanner.probe_open_ports", new=fake_probe), \
              patch("app.services.fingerprint._load", return_value=jellyfin_sig), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(
                 ["192.168.1.0/24"], session, run_id,
                 deep_scan=DeepScanOptions(http_probe_enabled=True),
@@ -1181,7 +1181,7 @@ async def test_run_scan_no_probe_when_disabled(mem_db):
         with patch("app.services.scanner._nmap_scan", new=AsyncMock(return_value=nmap_hosts)), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
              patch("app.services.scanner.probe_open_ports", new=probe), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     probe.assert_not_called()
@@ -1223,7 +1223,7 @@ async def test_run_device_scan_refreshes_services_and_marks_run_done(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1260,7 +1260,7 @@ async def test_run_device_scan_keeps_hand_added_services(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1299,7 +1299,7 @@ async def test_scan_keeps_the_icon_the_user_picked_for_a_service(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1343,7 +1343,7 @@ async def test_run_device_scan_keeps_the_device_own_discovery_source(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id, ports="8006")
 
     async with mem_db() as session:
@@ -1365,7 +1365,7 @@ async def test_run_device_scan_marks_run_error_when_device_has_no_ip(mem_db):
         await session.commit()
 
     async with mem_db() as session:
-        with patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+        with patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1391,7 +1391,7 @@ async def test_run_device_scan_skips_nmap_when_cancelled(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", new=single), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1425,7 +1425,7 @@ async def test_run_device_scan_unions_ports_across_slices(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:
@@ -1463,7 +1463,7 @@ async def test_run_device_scan_honours_a_requested_port_range(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id, ports="8000-9000")
 
     async with mem_db() as session:
@@ -1503,7 +1503,7 @@ async def test_run_device_scan_keeps_what_it_found_when_the_budget_runs_out(mem_
         # Budget already spent when the first slice returns.
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
              patch("app.services.scanner.settings") as mock_settings, \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             mock_settings.scanner_deep_host_timeout = -1
             await run_device_scan("d1", session, run_id)
 
@@ -1622,7 +1622,7 @@ async def test_run_scan_skips_the_secondary_ip_of_a_hidden_device(mem_db):
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan", return_value=[_host("192.168.10.1")]), \
              patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_scan(["192.168.1.0/24"], session, run_id)
 
     async with mem_db() as session:
@@ -1875,7 +1875,7 @@ async def test_run_device_scan_scans_the_first_valid_ip(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single", side_effect=_scanned), \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id, ports="22")
 
     assert seen_ips == ["192.168.1.9"]
@@ -1893,7 +1893,7 @@ async def test_run_device_scan_errors_when_no_ip_is_valid(mem_db):
 
     async with mem_db() as session:
         with patch("app.services.scanner._nmap_scan_single") as scan, \
-             patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock):
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
             await run_device_scan("d1", session, run_id)
 
     async with mem_db() as session:

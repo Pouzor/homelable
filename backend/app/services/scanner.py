@@ -23,6 +23,7 @@ from app.services.fingerprint import fingerprint_ports, suggest_node_type
 from app.services.http_probe import probe_open_ports
 from app.services.inventory_sync import ip_tokens, merge_services
 from app.services.mac_utils import normalize_mac
+from app.services.status_broadcast import broadcast_scan_update
 
 logger = logging.getLogger(__name__)
 
@@ -71,25 +72,16 @@ def _valid_port_range(spec: str) -> bool:
     return len(parts) == 1 or parts[0] <= parts[1]
 
 
-# Every TCP port. Used by the per-device deep rescan, which trades minutes of
-# nmap time for a service list that no curated port list can promise.
+# Every TCP port, for the per-device deep rescan.
 _FULL_PORTS = "1-65535"
 
-# The deep rescan runs the full range in slices, one nmap call each, unioning
-# what they find. A slice that runs long costs only its own ports — where a
-# single 65535-port call that overruns costs everything (see _nmap_scan_single).
-# It also gives the run somewhere to notice a stop request, and somewhere to
-# give up when the budget is spent, without abandoning the ports already found.
+# The deep rescan runs in slices: an overrun costs one slice, not every port
+# found, and each slice boundary checks for a stop request and the time budget.
 _DEEP_CHUNK_SIZE = 8192
 
 
 def _parse_port_spec(spec: str) -> list[tuple[int, int]]:
-    """Parse an nmap ``-p`` spec into sorted, merged ``(start, end)`` ranges.
-
-    Accepts what the user can type in the deep-scan dialog: ``80``,
-    ``8000-9000``, or a comma list of both. Returns ``[]`` for anything invalid
-    — the caller turns that into a 422 rather than handing nmap a bad ``-p``.
-    """
+    """Parse ``80``, ``8000-9000`` or a comma list into merged ranges; ``[]`` when invalid."""
     ranges: list[tuple[int, int]] = []
     for token in (t.strip() for t in spec.split(",")):
         if not token or not _valid_port_range(token):
@@ -115,12 +107,7 @@ def _valid_port_spec(spec: str) -> bool:
 
 
 def _port_chunks(spec: str, size: int = _DEEP_CHUNK_SIZE) -> list[str]:
-    """Slice a port spec into nmap ``-p`` specs of at most ``size`` ports each.
-
-    Ranges are packed, not scanned one call per range: ``80,443`` is one chunk,
-    not two, while ``1-65535`` becomes eight. Each chunk is a scan boundary —
-    where a stop request lands and where the time budget is checked.
-    """
+    """Pack a port spec into nmap ``-p`` chunks of at most ``size`` ports (``80,443`` is one)."""
     chunks: list[str] = []
     current: list[str] = []
     budget = size
@@ -147,11 +134,7 @@ def _deep_port_chunks(size: int = _DEEP_CHUNK_SIZE) -> list[str]:
 
 
 def _build_port_spec(http_ranges: list[str] | None, full: bool = False) -> str:
-    """Combine the default port list with validated user ranges for nmap -p.
-
-    ``full`` overrides everything with the whole TCP range — the deep rescan of
-    a single device, where completeness beats speed.
-    """
+    """The default port list plus validated user ranges, or every port when ``full``."""
     if full:
         return _FULL_PORTS
     if not http_ranges:
@@ -200,7 +183,7 @@ def _is_cancelled(run_id: str) -> bool:
 def _resolve_hostname(ip: str) -> str | None:
     try:
         return socket.gethostbyaddr(ip)[0]
-    except Exception:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -209,7 +192,7 @@ def _extract_os(nm: object, host: str) -> str | None:
         osmatch = nm[host].get("osmatch", [])  # type: ignore[index]
         if osmatch:
             return str(osmatch[0]["name"])
-    except Exception:
+    except (KeyError, IndexError, TypeError, AttributeError):
         pass
     return None
 
@@ -243,11 +226,9 @@ def _arp_table_hosts(network: str) -> dict[str, dict[str, Any]]:
                                 }
                         except ValueError:
                             pass
-            # /proc/net/arp opened successfully — return whatever we found (may be empty)
-            # Don't fall through to `arp -a` since we're on Linux
             return found
         except FileNotFoundError:
-            pass  # Not Linux — fall through to macOS `arp -a`
+            pass  # Not Linux: try `arp -a`
 
         # macOS: parse `arp -a` output
         result = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=5)
@@ -292,21 +273,19 @@ async def _ping_sweep(target: str, run_id: str | None = None) -> dict[str, dict[
                 )
                 await proc.wait()
                 return ip if proc.returncode == 0 else None
-            except Exception:
+            except OSError:
                 return None
 
     ping_results = await asyncio.gather(*[_ping(ip) for ip in all_ips])
     alive_ips: set[str] = {ip for ip in ping_results if ip is not None}
     logger.info("[Phase 1] %d/%d hosts responded to ping", len(alive_ips), len(all_ips))
 
-    # Cancelled during the sweep — bail before the (potentially long) Phase 2
-    # port scan. Returning empty makes _nmap_scan skip nmap entirely.
+    # Cancelled: return nothing so phase 2 never starts.
     if run_id is not None and _is_cancelled(run_id):
         logger.info("[Phase 1] %s — scan cancelled, skipping hostname/ARP enrichment", target)
         return {}
 
-    # ARP cache: catch devices that block ICMP but were recently active,
-    # and enrich ping-alive hosts with their MAC addresses.
+    # ARP cache: hosts that block ICMP, and MACs for the ones that answered.
     arp_cache = await asyncio.to_thread(_arp_table_hosts, target)
 
     alive: dict[str, dict[str, Any]] = {}
@@ -331,17 +310,10 @@ async def _ping_sweep(target: str, run_id: str | None = None) -> dict[str, dict[
 def _nmap_scan_single(
     host_dict: dict[str, Any], port_spec: str = _EXTRA_PORTS, bounded: bool = False
 ) -> dict[str, Any]:
-    """
-    Phase 2 — single-IP port scan with service detection.
-    Runs in a thread (blocking). Returns the host dict enriched with open_ports.
+    """Phase 2 for one IP (blocking, run in a thread): ``host_dict`` plus ``open_ports``.
 
-    Two decoupled nmap passes (issue #277):
-      Pass A — port discovery only (``--open``, no ``-sV``). Fast and reliable;
-               its open ports are authoritative and are never discarded.
-      Pass B — version detection (``-sV``) scoped to the ports Pass A found,
-               bounded by ``--host-timeout``. Best-effort: if it times out or
-               fails (e.g. a TLS port stalls plaintext probes), the Pass A ports
-               are kept with empty banners instead of the whole host being lost.
+    Pass A finds open ports (authoritative). Pass B runs ``-sV`` on those only,
+    under ``--host-timeout``; if it fails the ports are kept without banners.
     """
     raw_ip = host_dict.get("ip")
     if not isinstance(raw_ip, str):
@@ -358,27 +330,12 @@ def _nmap_scan_single(
         logger.warning("[Phase 2] nmap not available, skipping %s", ip)
         return host_dict
 
-    # -sS (SYN) needs root; -sT (connect) works without it. nmap auto-selects
-    # -sT without root but being explicit avoids edge cases.
+    # -sS needs root; -sT works without it.
     scan_type = "-sS" if os.geteuid() == 0 else "-sT"
 
-    # --- Pass A: port discovery (no -sV) ---
-    # Default timing for the range scan: its ports are authoritative and a
-    # curated port list is fast either way.
-    #
-    # ``bounded`` is the deep rescan's timing, and carries NO --host-timeout on
-    # purpose: nmap answers a host timeout with "Skipping host <ip> due to host
-    # timeout" and discards *every* port it had already found, so a ceiling here
-    # turns a slow scan into one that reports nothing. The caller bounds total
-    # runtime by slicing the range instead.
-    #
-    # What costs the time is a host that drops packets: 8188 of 8192 ports
-    # filtered, each waiting out its probe. Measured against such a host, the
-    # retry pass is the whole cost — 8192 ports took 329s at --max-retries 1
-    # and 164s at 0, finding the same ports. Capping the RTT changed nothing
-    # (329s), so it is not set. Dropping retries risks missing a port that
-    # loses its one probe; that trade belongs to the deep scan alone, and the
-    # curated-port range scan keeps nmap's default retries.
+    # Pass A. No --host-timeout: on timeout nmap discards every port it found;
+    # the caller bounds runtime by slicing instead. ``bounded`` (deep rescan)
+    # drops retries, which halves the time against a host that drops packets.
     discovery_args = f"{scan_type} --open -T4 -Pn -p {port_spec}"
     if bounded:
         discovery_args += " --max-retries 0 --min-rate 2000"
@@ -408,7 +365,7 @@ def _nmap_scan_single(
             host_dict["mac"] = nm_disc[ip].get("addresses", {}).get("mac")
         return host_dict
 
-    # --- Pass B: version detection on the discovered ports (best-effort) ---
+    # Pass B: version detection, best-effort.
     port_list = ",".join(str(p["port"]) for p in open_ports)
     timeout = settings.scanner_version_host_timeout
     version_args = f"{scan_type} -sV -T4 -Pn --host-timeout {timeout}s -p {port_list}"
@@ -453,11 +410,7 @@ async def _nmap_port_scan(
     alive: dict[str, dict[str, Any]], port_spec: str = _EXTRA_PORTS,
     run_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """
-    Phase 2: Per-IP service detection with bounded concurrency.
-    Each host is scanned independently in a thread — no inter-host timeout interference.
-    Up to 10 hosts scanned concurrently.
-    """
+    """Phase 2 for every alive host, one thread per host, 10 at a time."""
     if not alive:
         return []
 
@@ -466,9 +419,7 @@ async def _nmap_port_scan(
 
     async def _scan_with_sem(host_dict: dict[str, Any]) -> dict[str, Any]:
         async with semaphore:
-            # Once cancelled, skip the expensive nmap call for every host still
-            # queued behind the semaphore — return it unscanned so the gather
-            # unwinds fast instead of blocking the stop for minutes.
+            # Cancelled: hosts still queued return unscanned so the stop is quick.
             if run_id is not None and _is_cancelled(run_id):
                 return host_dict
             return await asyncio.to_thread(_nmap_scan_single, host_dict, port_spec)
@@ -487,14 +438,7 @@ async def _nmap_port_scan(
 async def _nmap_scan(
     target: str, port_spec: str = _EXTRA_PORTS, run_id: str | None = None
 ) -> list[dict[str, Any]]:
-    """
-    Two-phase scan for a CIDR range.
-    Phase 1: Concurrent ping sweep to find alive hosts (fast, no false positives).
-    Phase 2: Per-IP nmap port scan with service detection (bounded concurrency, 10 at a time).
-
-    ``run_id`` lets each phase poll for cancellation so a stop request takes
-    effect mid-range instead of only at CIDR/host boundaries in run_scan.
-    """
+    """Ping sweep, then nmap on alive hosts. ``run_id`` lets both phases see a stop request."""
     logger.info("[Scan] Starting scan for %s — nmap available: %s", target, _NMAP_AVAILABLE)
     if run_id is not None and _is_cancelled(run_id):
         logger.info("[Scan] %s — cancelled before start, skipping", target)
@@ -513,11 +457,7 @@ async def _nmap_scan(
 
 
 async def _mdns_discover(timeout: float = 4.0) -> list[dict[str, Any]]:
-    """
-    Passive mDNS/Bonjour sweep.
-    Returns devices advertising on _shelly._tcp, _esphomelib._tcp, _hap._tcp, etc.
-    Runs for `timeout` seconds then returns what it found.
-    """
+    """Passive mDNS sweep for ``timeout`` seconds (Shelly, ESPHome, HomeKit…)."""
     if not _ZEROCONF_AVAILABLE:
         return []
 
@@ -555,8 +495,7 @@ async def _mdns_discover(timeout: float = 4.0) -> list[dict[str, Any]]:
                         continue
                     discovered[ip] = {
                         "ip": ip,
-                        # zeroconf returns the FQDN with its root dot
-                        # ("shelly1.local."); store the form a user types.
+                        # Drop the root dot: "shelly1.local." → "shelly1.local".
                         "hostname": (info.server or "").rstrip(".") or None,
                         "mac": None,
                         "os": None,
@@ -591,14 +530,7 @@ def _mock_scan(target: str) -> list[dict[str, Any]]:
 
 
 def _group_by_shared_ip(rows: list[InventoryDevice]) -> list[list[InventoryDevice]]:
-    """Group rows that share at least one address, transitively.
-
-    A row may hold several comma-separated addresses, so grouping is per token:
-    ``10.0.0.1`` and ``10.0.0.1, 10.0.1.1`` are the same device, and a row
-    bridging two others (``A,B`` next to ``A`` and ``B``) puts all three in one
-    group. Input order is preserved inside each group, so a caller ordering by
-    ``discovered_at`` still gets the oldest row first.
-    """
+    """Group rows sharing at least one address, transitively; input order is kept per group."""
     # Union-find over row indices, keyed by the addresses they carry.
     parent = list(range(len(rows)))
 
@@ -625,32 +557,15 @@ def _group_by_shared_ip(rows: list[InventoryDevice]) -> list[list[InventoryDevic
 def _collapse_targets(
     group: list[InventoryDevice],
 ) -> tuple[InventoryDevice, list[InventoryDevice]]:
-    """The row a duplicate group folds into, and the rows safe to delete for it.
+    """The row a duplicate group folds into, and the rows that may fold into it.
 
-    An ``approved`` row owns the canvas-link semantics — nodes and rack mounts
-    point at it under ``ON DELETE SET NULL`` — so deleting one silently unlinks
-    whatever drew it. With one approved row that row is the merge target and the
-    rest collapse into it. With *two*, the group is two canvas-linked devices
-    laying claim to one address, and a background scan is not the place to
-    decide which of them loses its links: every approved row stands, and only
-    the pending ones are collapsed. The pair then stays visible in the inventory
-    for the user to sort out.
-
-    A group carrying two distinct IEEE addresses is left alone whole, for the
-    same reason the reconcile pass leaves it alone: the merge has room for one
-    address and would destroy the rest.
+    The approved row wins. With two approved rows, only pending ones collapse:
+    a background scan must not decide which canvas-linked device loses its links.
+    A group with two distinct IEEEs is two devices and is left alone.
     """
     approved = [row for row in group if row.status == "approved"]
     keep = approved[0] if approved else group[0]
     if len(distinct_ieees(group)) > 1:
-        # One row survives a merge, so it keeps one IEEE — collapsing this group
-        # would delete the others, and the next import or scan keying on one of
-        # them would no longer find the device and would mint a duplicate. Two
-        # distinct IEEEs sharing an address is not a duplicate anyway: it is two
-        # Proxmox guests behind one host, or two radios. Drop the group whole
-        # rather than guess which member does not belong — the same rule
-        # `_group_candidates` applies in the reconcile pass. The rows stay
-        # visible in the inventory, and the manual merge can still join them.
         logger.info(
             "Inventory collapse: leaving %d row(s) sharing an address alone — "
             "their IEEE says they are different devices (%s)",
@@ -667,15 +582,7 @@ def _collapse_targets(
 def _mac_compatible(
     keep: InventoryDevice, dups: list[InventoryDevice],
 ) -> list[InventoryDevice]:
-    """The ``dups`` that may fold into ``keep`` without merging two NICs.
-
-    homelable#466: a shared IP is not an identity when DHCP is involved. Two
-    rows whose MACs are both known and different are two devices that took
-    turns on one lease, so a row whose MAC conflicts with the one the merge has
-    already claimed is left alone. That holds for every caller — including a
-    scan that brought no MAC of its own (mDNS, a routed subnet), which matches
-    both rows by IP and would otherwise fold one device into the other.
-    """
+    """The ``dups`` that may fold into ``keep``: two known, different MACs are two devices on one DHCP lease."""
     claimed = normalize_mac(keep.mac)
     mergeable = []
     for dup in dups:
@@ -688,13 +595,7 @@ def _mac_compatible(
 
 
 async def _dedupe_pending_by_ip(db: AsyncSession) -> int:
-    """Collapse duplicate non-hidden inventory rows that share an IP into one.
-
-    Keeps an ``approved`` row when present (it carries canvas-link semantics),
-    otherwise the oldest row, and deletes the rest. Returns the number deleted.
-    Rows carrying several addresses count as duplicates of any row holding one
-    of them — that is what declaring the extra address is for.
-    """
+    """Collapse non-hidden rows sharing an address into one (approved, else oldest). Returns the count removed."""
     rows = (await db.execute(
         select(InventoryDevice)
         .where(InventoryDevice.status != "hidden", InventoryDevice.ip.isnot(None))
@@ -705,11 +606,9 @@ async def _dedupe_pending_by_ip(db: AsyncSession) -> int:
     for group in _group_by_shared_ip(list(rows)):
         if len(group) < 2:
             continue
-        # `_collapse_targets` leaves out rows whose MAC conflicts (#466).
         keep, dups = _collapse_targets(group)
         if dups:
-            # Non-destructive, for the same reason as `process_host`: whatever
-            # drew the duplicate follows it into `keep`.
+            # Merge, not delete: whatever drew the duplicate follows it into `keep`.
             await merge_devices(db, keep, dups)
             deleted += len(dups)
     if deleted:
@@ -718,16 +617,7 @@ async def _dedupe_pending_by_ip(db: AsyncSession) -> int:
 
 
 async def fill_missing_hostname(db: AsyncSession, ip: str, hostname: str | None) -> bool:
-    """Give a nameless inventory row at ``ip`` the hostname mDNS announced.
-
-    homelable#649: on routers without local PTR records the nmap/ARP pass finds
-    most hosts but names none of them, while mDNS knows the name. Only the
-    hostname is written, and only where the row has none — the type guess,
-    services and sources the richer nmap pass recorded stay untouched, and a
-    name the user or reverse DNS already set wins. Hidden rows are left alone.
-
-    Returns whether a row was changed. Does not commit.
-    """
+    """Give a nameless, non-hidden row at ``ip`` the mDNS hostname (no PTR records). Does not commit."""
     if not hostname:
         return False
     candidates = (await db.execute(
@@ -753,26 +643,15 @@ async def process_host(
     deep_scan: DeepScanOptions,
     discovery_source: str = "arp",
 ) -> str:
-    """Fold one scanned host into ``device_inventory`` and commit.
-
-    Shared by the range scan and the single-device deep rescan, so both apply
-    the same matching, merge and de-duplication rules.
-
-    Returns ``"skipped"`` (hidden by the user), ``"created"`` (a new inventory
-    row) or ``"updated"`` (an existing row refreshed).
-    """
+    """Fold one scanned host into ``device_inventory`` and commit: ``"skipped"``, ``"created"`` or ``"updated"``."""
     ip = host["ip"]
 
-    # Skip only user-hidden devices. On-canvas devices are kept so they
-    # surface in the inventory with a canvas-presence badge.
     if ip in hidden_ips:
         logger.debug("Skipping %s — hidden by user", ip)
         return "skipped"
 
     open_ports = host["open_ports"]
-    # Deep-scan HTTP probe: enrich open ports with title/header signals so
-    # fingerprint can confirm services on custom ports. No-op when disabled
-    # or when the host has no open ports (e.g. mDNS-only discovery).
+    # HTTP probe: title/header signals confirm services on custom ports.
     if deep_scan.http_probe_enabled and open_ports:
         open_ports = await probe_open_ports(
             ip, open_ports, verify_tls=deep_scan.verify_tls
@@ -782,18 +661,8 @@ async def process_host(
     services = fingerprint_ports(open_ports)
     suggested_type = suggest_node_type(open_ports, norm_mac)
 
-    # One inventory row per device. Match by IP OR MAC across pending AND
-    # approved so a re-scan refreshes the existing row instead of spawning
-    # a duplicate — and so a device previously imported from Proxmox (which
-    # may have no IP but a known NIC MAC) reconciles with this scan instead
-    # of doubling up. Hidden rows are already skipped above.
-    #
-    # The IP side matches per token: a row may hold several comma-separated
-    # addresses (a router's LAN and VLAN legs, a host and its VIP), declared by
-    # the user precisely so this scan folds into it rather than minting a second
-    # row every run. `contains` only narrows the query — the tokens are confirmed
-    # below, because "10.0.0.4" is a substring of "10.0.0.40" and these rows are
-    # deleted, not merely skipped.
+    # One row per device: match by IP (per token) or MAC, pending or approved.
+    # `contains` only narrows — "10.0.0.4" is a substring of "10.0.0.40".
     match_cond = [InventoryDevice.ip.contains(ip)]
     if norm_mac:
         match_cond.append(InventoryDevice.mac == norm_mac)
@@ -804,55 +673,30 @@ async def process_host(
     )).scalars().all()
     existing_rows = [
         row for row in candidates
-        # Normalize the stored side too, as `_mac_compatible` does: a row saved
-        # before octets were zero-padded ("2:c4:…") is still the same NIC.
+        # Normalize the stored side too: older rows lack zero-padding ("2:c4:…").
         if (norm_mac is not None and normalize_mac(row.mac) == norm_mac)
         or (
             ip in ip_tokens(row.ip)
-            # homelable#466: a bare IP match is not enough to claim a row that
-            # already has a different MAC on file -- DHCP leases get reused
-            # for a new device. Only trust the IP-only match when the row has
-            # no MAC yet, or this scan couldn't determine one either.
+            # A reused DHCP lease: an IP match never claims a row with another MAC.
             and (not row.mac or norm_mac is None)
         )
     ]
 
     if existing_rows:
-        # Prefer an approved row (it owns the canvas link semantics),
-        # otherwise the oldest. Collapse any leftover duplicates created
-        # by earlier scans — except a second approved row, which keeps its
-        # own canvas links (see `_collapse_targets`).
         keep, dups = _collapse_targets(existing_rows)
-        # Merge rather than delete: a duplicate row may be the one a canvas node
-        # or a rack mount points at, and SQLite runs with foreign keys off here
-        # so the declared `ON DELETE SET NULL` never fires. `merge_devices`
-        # re-points every reference onto `keep` and unions the facts first.
+        # Merge, not delete: foreign keys are off, so references must be re-pointed.
         if dups:
             await merge_devices(db, keep, dups)
         keep.ip = keep.ip or ip  # fill an IP a Proxmox import lacked
         keep.mac = norm_mac or keep.mac
         keep.hostname = host.get("hostname") or keep.hostname
         keep.os = host.get("os") or keep.os
-        # Union, never replace. Since 3.3.0 the row is the only copy of
-        # a device's services — every canvas drawing it reads this list
-        # — so overwriting it with the fingerprint would delete services
-        # the user added by hand, on every canvas at once. What a scan
-        # finds is added; what it no longer sees stays. A service the
-        # user does not want on a canvas is hidden by that node's view,
-        # which is where "I deleted this" belongs.
-        # discovered=: the fingerprint may add services and refresh what it
-        # knows, but never repaints an icon or category the user chose.
+        # Union, never replace: the row is the only copy of hand-added services.
         keep.services = merge_services(keep.services, services, discovered=True)
-        # Don't downgrade a Proxmox-typed guest (vm/lxc) or an Unraid
-        # container to the generic scan guess; the importer knows the true type.
+        # The importer's vm/lxc/container type beats the scan's guess.
         if not (keep.ieee_address or "").startswith(("pve-", "unraid-")):
             keep.suggested_type = suggested_type
-        # Merged row carries both sources (e.g. ["proxmox", "arp"]).
         keep.discovery_sources = add_source(keep.discovery_sources, discovery_source)
-        # status preserved — an approved device stays approved.
-        # Stamp last_scan on the row so every canvas drawing the device
-        # shows when the scanner last observed it. The row is the one
-        # place that fact belongs; a node only draws it.
         keep.last_scan = datetime.now(timezone.utc)
         outcome = "updated"
     else:
@@ -881,42 +725,31 @@ async def run_scan(
     deep_scan: DeepScanOptions | None = None,
 ) -> None:
     """Execute scan for given CIDR ranges and populate device_inventory."""
-    from app.api.routes.status import broadcast_scan_update
-
     deep_scan = deep_scan or DeepScanOptions()
     port_spec = _build_port_spec(deep_scan.http_ranges)
 
     devices_found = 0
     mdns_task: asyncio.Task[list[dict[str, Any]]] | None = None
     try:
-        # Validate all ranges are valid CIDRs before passing anything to nmap
         for r in ranges:
             try:
                 ipaddress.ip_network(r, strict=False)
             except ValueError:
                 raise ValueError(f"Invalid CIDR range: {r!r}") from None
 
-        # Pre-fetch hidden IPs once — avoids N+1 queries per host.
-        # Devices already on a canvas are intentionally NOT suppressed: they stay
-        # in the inventory and are badged "In N canvas" via per-request correlation.
+        # Hidden addresses, fetched once.
         hidden_ips_result = await db.execute(
             select(InventoryDevice.ip).where(InventoryDevice.status == "hidden")
         )
-        # Per address, not per row: a hidden device holding several addresses is
-        # hidden at every one of them.
         hidden_ips: set[str] = {
             tok for row in hidden_ips_result.fetchall() for tok in ip_tokens(row[0])
         }
 
-        # Collapse any pre-existing duplicate inventory rows (same IP, non-hidden)
-        # left over from older scans, so the device shows up exactly once even if
-        # it isn't re-discovered this run (e.g. now offline).
+        # Also collapses duplicates of devices this run will not see (offline).
         await _dedupe_pending_by_ip(db)
 
-        # Start mDNS discovery in the background while nmap scans run
         mdns_task = asyncio.create_task(_mdns_discover())
 
-        # Track IPs found by nmap so mDNS doesn't duplicate them
         nmap_ips: set[str] = set()
 
         async def _process_host(host: dict[str, Any], discovery_source: str = "arp") -> None:
@@ -934,7 +767,6 @@ async def run_scan(
                 devices_found += 1
             await broadcast_scan_update(run_id=run_id, devices_found=devices_found)
 
-        # nmap scan per CIDR — results stream in progressively
         for cidr in ranges:
             if _is_cancelled(run_id):
                 break
@@ -945,13 +777,11 @@ async def run_scan(
                 nmap_ips.add(host["ip"])
                 await _process_host(host)
 
-        # Update ScanRun count once after all CIDR ranges
         run = await db.get(ScanRun, run_id)
         if run:
             run.devices_found = devices_found
             await db.commit()
 
-        # Collect mDNS results — task already has its own 4s internal timeout
         if not _is_cancelled(run_id):
             mdns_hosts = await mdns_task
 
@@ -960,8 +790,7 @@ async def run_scan(
                 if _is_cancelled(run_id):
                     break
                 if host["ip"] in nmap_ips:
-                    # Already processed with richer nmap data — keep all of it,
-                    # but let mDNS name a host reverse DNS could not (#649).
+                    # nmap already has it; mDNS may still supply the name.
                     if host["ip"] not in hidden_ips:
                         named = await fill_missing_hostname(
                             db, host["ip"], host.get("hostname"),
@@ -973,15 +802,12 @@ async def run_scan(
         else:
             mdns_task.cancel()
 
-        # A scan is where a row first learns its MAC, so it is also where two
-        # rows can first be proven to be one device — fold those together before
-        # reporting the run done.
+        # Newly learnt MACs can prove two rows are one device.
         merged = await reconcile_duplicates(db)
         if merged:
             await db.commit()
             logger.info("Scan %s: merged %d duplicate inventory row(s)", run_id, merged)
 
-        # Mark scan as done or cancelled
         run = await db.get(ScanRun, run_id)
         if run:
             run.status = "cancelled" if _is_cancelled(run_id) else "done"
@@ -1012,20 +838,11 @@ async def run_device_scan(
     full_ports: bool = True,
     ports: str | None = None,
 ) -> None:
-    """Deep-rescan one known device and refresh its inventory row.
+    """Deep-rescan one known device (phase 2 only, ``-Pn``) and refresh its row.
 
-    No ping sweep and no mDNS: the device is already known, so the IP goes
-    straight to the phase-2 port scan (``-Pn``). ``full_ports`` scans all 65535
-    TCP ports, which is the point of the feature — a device added before the
-    scanner knew a service, or listening on a port no curated list covers.
-    Minutes, not seconds; the run is cancellable like any other.
-
-    ``ports`` narrows that to a user-chosen spec (``80,443``, ``1-1024``) and
-    wins over ``full_ports`` — the dialog prefills the full range, so a caller
-    that passes something else means it.
+    ``full_ports`` sweeps all 65535 ports (minutes, cancellable); ``ports``, a
+    user spec, wins over it.
     """
-    from app.api.routes.status import broadcast_scan_update
-
     deep_scan = deep_scan or DeepScanOptions()
     port_spec = (
         ports if ports else _build_port_spec(deep_scan.http_ranges, full=full_ports)
@@ -1053,23 +870,16 @@ async def run_device_scan(
             "os": device.os,
             "open_ports": [],
         }
-        # A rescan re-observes a device through the source it already has; it
-        # is not a network discovery. Hardcoding "arp" here would tell a
-        # Proxmox guest, a rack mount or a hand-added host that the network
-        # scanner found it, and it would then answer that source filter.
+        # A rescan keeps the device's own source; it is not a network discovery.
         source = device.discovery_source or "arp"
 
-        # The full range goes out in slices so a stop request lands within one
-        # slice instead of at the end, and so a spent budget keeps the ports
-        # found so far. A curated port list is one call, as before.
         if ports:
             chunks = _port_chunks(ports)
         elif full_ports:
             chunks = _deep_port_chunks()
         else:
             chunks = [port_spec]
-        # Retry-free timing pays for itself over thousands of ports on a host
-        # that drops packets; over a handful it only costs accuracy.
+        # Retry-free timing only pays off over thousands of ports.
         total_ports = sum(end - start + 1 for start, end in _parse_port_spec(port_spec))
         bounded = total_ports > _DEEP_CHUNK_SIZE
         deadline = time.monotonic() + settings.scanner_deep_host_timeout
@@ -1088,7 +898,6 @@ async def run_device_scan(
                     host["ip"], settings.scanner_deep_host_timeout, skipped,
                 )
                 break
-            # bounded: retry-free timing, for a host that drops packets.
             scanned = await asyncio.to_thread(
                 _nmap_scan_single, dict(host), chunk, bounded
             )
@@ -1111,8 +920,6 @@ async def run_device_scan(
 
         devices_found = 0
         if not _is_cancelled(run_id):
-            # The row is being rescanned on the user's request, so it is never
-            # "hidden" from itself — the route rejects hidden devices upfront.
             outcome = await process_host(
                 db, host, hidden_ips=set(), deep_scan=deep_scan, discovery_source=source
             )
@@ -1124,9 +931,7 @@ async def run_device_scan(
         if run:
             run.status = "cancelled" if _is_cancelled(run_id) else "done"
             run.devices_found = devices_found
-            # Not a failure: a done run carrying an advisory, the way a Proxmox
-            # import reports what it could not see. Never let a partial sweep
-            # read as a complete one.
+            # Done, with an advisory: a partial sweep must not read as complete.
             if partial and run.status == "done":
                 run.error = partial
             run.finished_at = datetime.now(timezone.utc)
@@ -1147,17 +952,9 @@ async def run_device_scan(
 
 
 async def reconcile_orphan_runs(db: AsyncSession) -> int:
-    """
-    Mark every scan run still flagged `running` at startup as errored.
+    """Mark runs still `running` at boot as errored; they died with the previous process.
 
-    Scans live on a background thread inside this process, so nothing can
-    legitimately be `running` the moment we boot: any such row belongs to a
-    previous process that died mid-scan (an OOM kill, `docker stop`, a crash).
-    Left alone the row is immortal, and it also locks the target out — the
-    trigger endpoints reject a new scan while one is `running` for the same
-    range, so a single kill blocks re-scanning for good.
-
-    Returns the number of rows reconciled.
+    Left alone they would block new scans of the same range forever. Returns the count.
     """
     orphans = (
         await db.execute(select(ScanRun).where(ScanRun.status == "running"))
@@ -1166,8 +963,6 @@ async def reconcile_orphan_runs(db: AsyncSession) -> int:
         return 0
     now = datetime.now(timezone.utc)
     for run in orphans:
-        # "error" is the word run_scan and run_device_scan already write when
-        # they fail; Scan History filters and colours that one.
         run.status = "error"
         run.error = "Interrupted: the backend restarted while this scan was running"
         run.finished_at = now

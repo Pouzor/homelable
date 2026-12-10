@@ -5,14 +5,16 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.api.routes.status import (
+from app.main import app
+from app.services.status_broadcast import (
     _connections,
-    _drop,
     broadcast_scan_update,
     broadcast_service_status,
     broadcast_status,
 )
-from app.main import app
+from app.services.status_broadcast import (
+    drop as _drop,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -1,24 +1,13 @@
 """Fold several `device_inventory` rows describing one host into a single row.
 
-The inventory matches on identity *when a row is created* (``find_device_for``:
-ieee > ip > mac) and never looks again. A row minted while its facts were still
-incomplete — a canvas node saved before anyone typed its IP, a legacy node the
-3.3.0 backfill could only see by label — therefore stays a second row forever,
-even once the missing address arrives and both rows plainly describe the same
-machine. This module is the repair for that, in two shapes:
+Identity is only matched when a row is created, so a row minted with
+incomplete facts stays a duplicate once the missing address arrives.
 
-* :func:`merge_devices` — the user picks the survivor and what folds into it.
-  The only way to collapse rows that share nothing an automatic rule can trust:
-  a name is not an identity.
-* :func:`reconcile_duplicates` — run after an import, collapses only what a
-  shared MAC proves. Never a shared IP alone: that is not an identity.
+* :func:`merge_devices` — the user picks the survivor.
+* :func:`reconcile_duplicates` — after an import, only what a shared MAC proves.
 
-Merging is non-destructive by construction: facts are unioned, and every
-reference (`nodes`, `rack_devices`, `documents`, mesh links) is re-pointed onto
-the survivor *before* the extras go. That is what separates it from the
-scanner's older collapse, which deleted duplicate rows outright and left canvas
-nodes naming a row that no longer existed — SQLite runs with foreign keys off
-here, so the declared ``ON DELETE SET NULL`` never fires.
+Non-destructive: facts are unioned and every reference is re-pointed before the
+extras are deleted (foreign keys are off, so ``ON DELETE`` never fires).
 """
 
 from __future__ import annotations
@@ -45,8 +34,7 @@ from app.services.node_dedupe import dedupe_nodes_by_device
 
 logger = logging.getLogger(__name__)
 
-# Scalars the survivor fills from a loser when — and only when — it has none of
-# its own. `ip`, `mac`, the lists and the timestamps are merged by rule below.
+# Scalars the survivor only fills when it has none of its own.
 _FILL_SCALARS = (
     "hostname",
     "os",
@@ -82,18 +70,7 @@ def _blank(value: Any) -> bool:
 
 
 def _naive(value: datetime | None) -> datetime:
-    """A stored timestamp in a form two rows can be compared in.
-
-    SQLite keeps no offset, so a row read back from the database carries a naive
-    datetime while a row created in this session still holds the tz-aware value
-    ``_now`` gave it — and ``expire_on_commit=False`` means no commit ever
-    reconciles the two. A reconcile pass sorts exactly those two together (a
-    scan is where a row first learns the MAC that proves it a duplicate), so
-    comparing them raw raises ``TypeError: can't compare offset-naive and
-    offset-aware datetimes`` and aborts the merge. Normalise to naive UTC before
-    every comparison. ``datetime.min`` stands in for no timestamp at all, which
-    the column forbids but a hand-edited database could still hold.
-    """
+    """Naive UTC, so a row read from SQLite compares with one created this session; ``min`` when absent."""
     if value is None:
         return datetime.min
     if value.tzinfo is None:
@@ -108,12 +85,7 @@ def _newest(left: datetime | None, right: datetime | None) -> datetime | None:
 
 
 def _merged_ip(winner: str | None, loser: str | None) -> str | None:
-    """Union of both address lists, the survivor's own addresses first.
-
-    A device legitimately holds several addresses (a management VLAN, a second
-    NIC), and dropping the loser's would undo the very match that identified it
-    — the next import would mint the duplicate again.
-    """
+    """Union of both address lists, survivor first; dropping one would recreate the duplicate."""
     tokens = ip_tokens(winner)
     for token in ip_tokens(loser):
         if token not in tokens:
@@ -122,25 +94,16 @@ def _merged_ip(winner: str | None, loser: str | None) -> str | None:
 
 
 def _merged_status(winner: str, losers: list[InventoryDevice]) -> str:
-    """The lifecycle state the survivor carries.
-
-    ``approved`` wins over everything: a canvas node or a rack mount is about to
-    point at this row, and a row that is pending or hidden would file a drawn
-    device back in the discovery queue or make it vanish from the inventory.
-    """
+    """The survivor's lifecycle state; ``approved`` wins, since drawn rows point at it."""
     if winner == "approved" or any(loser.status == "approved" for loser in losers):
         return "approved"
     return winner
 
 
 async def _merge_documents(db: AsyncSession, winner: InventoryDevice, loser_ids: list[str]) -> int:
-    """Re-point the losers' documents, or orphan them. Returns how many orphaned.
+    """Re-point the losers' documents, or orphan them (one document per device). Returns how many orphaned.
 
-    ``documents.device_id`` is unique per device (a partial index built in
-    ``init_db``), so only one document can describe the survivor. The oldest of
-    the losers' is adopted when the survivor has none; the rest are unlinked
-    rather than deleted — what the user wrote outlives the row it described, and
-    an orphan keeps its denormalized title and can be re-linked from the Library.
+    The oldest is adopted when the survivor has none; the rest are unlinked, never deleted.
     """
     docs = (
         await db.execute(
@@ -168,19 +131,9 @@ async def _merge_documents(db: AsyncSession, winner: InventoryDevice, loser_ids:
 def _seeds_no_entry_speaks_for(
     listed: list[str], seeds: list[dict[str, Any]], kind: str
 ) -> list[dict[str, Any]]:
-    """The seeded keys no entry in ``listed`` already speaks for.
+    """The seeded keys no entry in ``listed`` speaks for, matched one-for-one.
 
-    One entry in a view speaks for one service, so the match is one-for-one. A
-    key that names a service exactly claims it; what is left over is a key
-    written before #503, which names a port and no site, and claims one of the
-    services on that port.
-
-    Both halves matter. Matching on the exact key alone would call a service
-    such a key already speaks for "missing" and append it again as shown, which
-    unhides what the canvas hid on purpose. Treating a whole port as spoken for
-    because one key mentions it goes wrong the other way: a second site the
-    merge has just folded in would never be added, and would arrive hidden —
-    exactly the facts this function exists to reveal.
+    Exact keys claim first, then a port-only key claims one service on its port.
     """
     remaining = list(seeds)
     leftover: list[str] = []
@@ -201,18 +154,10 @@ def _seeds_no_entry_speaks_for(
 
 
 async def _show_merged_facts(db: AsyncSession, winner: InventoryDevice) -> int:
-    """Make the survivor's facts visible on every canvas that draws it.
+    """Append the keys missing from each drawing node's view as shown. Returns the nodes touched.
 
-    A node's ``display_view`` is a whitelist: ``apply_view`` appends anything the
-    view does not list *hidden*, which is what keeps a service a later scan found
-    off canvases nobody has enabled it on. After a merge that rule works against
-    the user — a node that came from the poorer row lists only the poorer row's
-    keys, so every service and property it just gained would arrive invisible,
-    and the canvas would look exactly as bare as before the merge.
-
-    So each node drawing the survivor has the keys missing from its view appended
-    as shown. Only *missing* keys: a fact this canvas listed as hidden was hidden
-    on purpose and stays that way. Returns the number of nodes touched.
+    Otherwise ``apply_view`` would draw every merged-in fact hidden. Keys a view
+    already lists as hidden stay hidden.
     """
     nodes = (
         await db.execute(select(Node).where(Node.device_id == winner.id))
@@ -225,12 +170,8 @@ async def _show_merged_facts(db: AsyncSession, winner: InventoryDevice) -> int:
         for kind in VIEW_LISTS:
             entries = view.get(kind)
             if not isinstance(entries, list):
-                # No view at all for this list — `apply_view` already shows
-                # everything the row holds, merged facts included.
+                # No view: everything already shows.
                 continue
-            # Normalized: a view written before #469 addresses a service by a
-            # key that carries its name, and comparing it raw against a freshly
-            # seeded key would call an already-listed service missing.
             listed = [
                 normalize_view_key(str(e.get("key")), kind)
                 for e in entries
@@ -241,24 +182,14 @@ async def _show_merged_facts(db: AsyncSession, winner: InventoryDevice) -> int:
                 view[kind] = [*entries, *missing]
                 changed = True
         if changed:
-            # Reassign rather than mutate: a JSON column tracks identity, not
-            # in-place edits, so a mutated dict would never be written back.
+            # Reassign: a JSON column does not track in-place edits.
             node.display_view = view
             touched += 1
     return touched
 
 
 async def _refresh_rack_mounts(db: AsyncSession, winner: InventoryDevice, losers: list[InventoryDevice]) -> None:
-    """Point the losers' rack mounts at the survivor and refresh what they copied.
-
-    A mount denormalizes the device's ``label`` so a rack still renders after an
-    inventory purge. Re-pointing alone would leave it printing the name of a row
-    that no longer exists, so a copy that still matches the loser is refreshed to
-    the survivor's name — a label the user typed on the mount itself does not
-    match and is left alone. The faceplate, its size and its ports are overlaid
-    from the inventory row on load, and the merge already filled any the survivor
-    lacked, so the plate keeps rendering as it did.
-    """
+    """Point the losers' rack mounts at the survivor, refreshing a denormalized label still equal to the loser's."""
     loser_ids = [row.id for row in losers]
     mounts = (
         await db.execute(select(RackDevice).where(RackDevice.device_id.in_(loser_ids)))
@@ -277,13 +208,7 @@ async def _refresh_rack_mounts(db: AsyncSession, winner: InventoryDevice, losers
 
 
 async def _rewrite_links(db: AsyncSession, winner_ieee: str, loser_ieees: list[str]) -> None:
-    """Move mesh/Proxmox links off the losers' IEEEs onto the survivor's.
-
-    ``device_inventory_links`` addresses endpoints by IEEE, not by row id, so a
-    link left on a merged-away address stops resolving to anything. Rewriting
-    can produce a self-link (both endpoints were the same device) or a duplicate
-    pair; both are dropped.
-    """
+    """Move links (keyed by IEEE) off the losers onto the survivor, dropping self-links and duplicates."""
     if not loser_ieees:
         return
     links = (
@@ -325,16 +250,7 @@ async def _rewrite_links(db: AsyncSession, winner_ieee: str, loser_ieees: list[s
 
 
 def distinct_ieees(rows: list[InventoryDevice]) -> list[str]:
-    """Every distinct non-blank IEEE carried by ``rows``, first spelling wins.
-
-    ``ieee_address`` is UNIQUE and is what every other writer comes back to —
-    the import matches on it before anything else, the mesh links and the
-    Proxmox host→guest graph are keyed on it. A merge has exactly one row left
-    at the end, so it has room for exactly one of these: any group holding two
-    is a group that cannot be collapsed without destroying an identity. Callers
-    use this to refuse the collapse; :func:`merge_devices` uses it to say what
-    it dropped when the user asked for it anyway.
-    """
+    """Every distinct non-blank IEEE in ``rows``. A merge keeps only one, so two mean two devices."""
     out: dict[str, str] = {}
     for row in rows:
         ieee = row.ieee_address
@@ -350,13 +266,7 @@ async def merge_devices(
     *,
     dedupe_nodes: bool = True,
 ) -> dict[str, Any]:
-    """Fold ``losers`` into ``winner``. Does not commit — the caller owns that.
-
-    The survivor keeps every fact it already has; a loser only fills a gap. That
-    rule is the whole safety of the operation: whichever row the user (or the
-    reconcile pass) picked, nothing it recorded is overwritten by an older or
-    less-curated copy, and nothing the extras recorded is lost — lists are
-    unioned, addresses are unioned, sources accumulate.
+    """Fold ``losers`` into ``winner``; a loser only fills gaps, lists are unioned. Does not commit.
 
     Returns counts for the caller to report.
     """
@@ -372,8 +282,7 @@ async def merge_devices(
         }
 
     loser_ids = [row.id for row in losers]
-    # Oldest first: where two losers both fill the same gap, the older sighting
-    # is the one that has survived longest without being contradicted.
+    # Oldest first: the oldest sighting fills a gap.
     for loser in sorted(losers, key=lambda d: (_naive(d.discovered_at), d.id)):
         for field in _FILL_SCALARS:
             if _blank(getattr(winner, field, None)):
@@ -382,13 +291,7 @@ async def merge_devices(
                     setattr(winner, field, value)
         winner.ip = _merged_ip(winner.ip, loser.ip)
         winner.mac = winner.mac or loser.mac
-        # discovered=: the winner is the row the canvas points at (an approved
-        # row wins `_collapse_targets`), and a loser is usually a pending row a
-        # scan just minted, carrying the fingerprint's guess at a name. Both
-        # rows describe one device, so two entries on one port are one service
-        # — and the curated side of it is the winner's. Without this the guess
-        # would overwrite a name, icon or category the user had chosen, in a
-        # collapse that runs unattended during a background scan.
+        # discovered=: a loser's fingerprint guess never repaints the winner's curated fields.
         winner.services = merge_services(winner.services, loser.services, discovered=True)
         winner.properties = merge_properties(winner.properties, loser.properties)
         winner.show_hardware = winner.show_hardware or loser.show_hardware
@@ -415,18 +318,10 @@ async def merge_devices(
     loser_ieees = [row.ieee_address for row in losers if row.ieee_address]
     adopted: str | None = None
     if _blank(winner.ieee_address) and loser_ieees:
-        # `ieee_address` is UNIQUE, so the address can only move once the row
-        # holding it is gone — assigned after the delete below.
+        # UNIQUE: assigned after the loser is deleted.
         adopted = loser_ieees[0]
 
-    # One row survives, so it can hold one IEEE. Every other distinct address in
-    # the group goes with the row that carried it, and whatever keys on it — a
-    # Proxmox import, a re-scan, a mesh writer — stops finding this device and
-    # mints a fresh duplicate instead. The automatic passes refuse such a group
-    # outright (`_group_candidates`, the scanner's `_collapse_targets`); reaching
-    # here means the user asked for it by hand, so it is allowed and recorded
-    # rather than vetoed. The mesh links themselves survive: `_rewrite_links`
-    # moves them onto the survivor's address below.
+    # Only a manual merge gets here with several IEEEs: keep one, record the rest.
     kept_ieee = adopted or winner.ieee_address
     kept_key = kept_ieee.lower() if kept_ieee else None
     ieee_dropped = [
@@ -450,9 +345,7 @@ async def merge_devices(
     if winner.ieee_address:
         await _rewrite_links(db, winner.ieee_address, loser_ieees)
 
-    # Two nodes on one canvas may now draw the survivor — that is exactly the
-    # same-design duplicate the node repair collapses. Batch callers set
-    # dedupe_nodes=False and run dedupe_nodes_by_device once after all merges.
+    # Two nodes on one canvas may now draw the survivor. Batch callers dedupe once at the end.
     if dedupe_nodes:
         await dedupe_nodes_by_device(db)
         await db.flush()
@@ -472,26 +365,14 @@ async def merge_devices(
 
 
 def _conflicting(left: InventoryDevice, right: InventoryDevice) -> bool:
-    """True when two rows carry addresses that say they are different machines.
-
-    A distinct non-blank IEEE on each is decisive: two Proxmox guests (the
-    synthetic ``pve-{host}-{vmid}``) or two radios are never one device. A
-    distinct MAC says the same for hardware. Either one vetoes an automatic
-    merge — the user can still merge them by hand.
-    """
+    """True when distinct IEEEs or distinct MACs say the rows are different machines."""
     if left.ieee_address and right.ieee_address and left.ieee_address.lower() != right.ieee_address.lower():
         return True
     return bool(left.mac and right.mac and left.mac != right.mac)
 
 
 def _pick_winner(group: list[InventoryDevice]) -> InventoryDevice:
-    """The row the others fold into.
-
-    An IEEE first: mesh links and the Proxmox host→guest graph are keyed on it,
-    and the import matches on it before anything else, so the row holding one is
-    the row every other writer will come back to. Then an approved row (it is
-    the one already drawn), then the oldest.
-    """
+    """The row the others fold into: one with an IEEE, then an approved one, then the oldest."""
     return sorted(
         group,
         key=lambda d: (
@@ -504,19 +385,9 @@ def _pick_winner(group: list[InventoryDevice]) -> InventoryDevice:
 
 
 def _auto_groups(rows: list[InventoryDevice]) -> list[list[InventoryDevice]]:
-    """Group rows a shared MAC proves to be one device.
+    """Group rows a shared MAC proves to be one device — never a shared IP or name.
 
-    The MAC and nothing else. A shared IP is not enough on its own — a re-used
-    DHCP lease, two guests behind one NAT, or a container bridge address several
-    guests report all make one address describe several machines — and the
-    scanner already collapses what an IP does justify, under its own guard for
-    rows that are drawn on a canvas. Labels and hostnames are ignored outright:
-    two boxes are often called the same thing, and an automatic pass is not the
-    place to decide they are one. Whatever is left over is what the manual merge
-    is for.
-
-    A group is dropped whole when any pair inside it contradicts (see
-    :func:`_conflicting`) rather than guessing which member does not belong.
+    A group with any contradicting pair (see :func:`_conflicting`) is dropped whole.
     """
     by_mac: dict[str, list[InventoryDevice]] = {}
     for row in rows:
@@ -540,15 +411,9 @@ def _auto_groups(rows: list[InventoryDevice]) -> list[list[InventoryDevice]]:
 
 
 async def reconcile_duplicates(db: AsyncSession) -> int:
-    """Merge inventory rows a shared MAC proves to be one device. Does not commit.
+    """Merge rows a shared MAC proves to be one device, hidden rows excluded. Returns rows merged away.
 
-    Meant to run at the end of an import, where a row that was created blind may
-    have just gained the address that identifies it. Returns the number of rows
-    merged away.
-
-    Hidden rows are excluded on both sides: the user hid one deliberately, and
-    folding it into a visible row would put it back in front of them, while
-    folding a visible row into it would make a device they are using disappear.
+    Run after an import. Does not commit.
     """
     rows = (
         await db.execute(

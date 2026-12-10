@@ -61,13 +61,7 @@ _APP_HINT = (
 
 
 class OmadaApiError(ConnectionError):
-    """The controller answered, but not with what was asked for.
-
-    Covers a non-zero ``errorCode`` on a list call, a missing site and an
-    unexpected HTTP status. Subclasses ConnectionError so the routes map it to
-    a 502 like any other upstream failure. ``http_status`` and ``error_code``
-    say what the controller answered, when it answered at all.
-    """
+    """The controller answered, but not with what was asked (error code, missing site, odd status). Maps to 502."""
 
     def __init__(
         self, message: str, *, http_status: int | None = None, error_code: Any = None
@@ -91,12 +85,7 @@ class OmadaConnectionError(ConnectionError):
 
 
 def normalize_omada_url(raw: str) -> str:
-    """``scheme://host[:port][/path]`` without a trailing slash.
-
-    A bare host (``192.168.0.2:8043``) gets ``https://``: the Open API is served
-    over HTTPS on every controller flavour. Raises ValueError on anything that
-    is not an http(s) URL with a host.
-    """
+    """``scheme://host[:port][/path]`` without trailing slash; a bare host gets ``https://``. ValueError otherwise."""
     value = raw.strip()
     if not value:
         raise ValueError("Enter the controller URL")
@@ -111,11 +100,7 @@ def normalize_omada_url(raw: str) -> str:
 
 
 def _is_adopted(d: dict[str, Any]) -> bool:
-    """True unless the controller reports the device as not adopted by it.
-
-    An offline or isolated device is still adopted gear and stays. A record
-    with neither status field is kept: older controllers may omit them.
-    """
+    """True unless the controller reports the device as not adopted by it (missing fields count as adopted)."""
     detail = d.get("detailStatus")
     if isinstance(detail, int):
         return detail not in _NOT_ADOPTED_DETAIL
@@ -134,12 +119,7 @@ def is_cloud_controller(url: str) -> bool:
 
 
 def effective_verify_tls(url: str, verify_tls: bool) -> bool:
-    """``verify_tls``, forced on for a cloud controller.
-
-    Only a local controller has a self-signed certificate; turning the check
-    off for the cloud would send the client secret over the internet to
-    whoever answers.
-    """
+    """``verify_tls``, forced on for a cloud controller (the secret crosses the internet)."""
     return verify_tls or is_cloud_controller(url)
 
 
@@ -160,11 +140,7 @@ class _OmadaSession:
         self._v1_clients = False
 
     async def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        """One request, with transport failures turned into readable errors.
-
-        Redirects are not followed: the client secret must never be re-posted
-        to a host the user did not enter.
-        """
+        """One request, transport failures made readable; redirects never followed (the secret stays put)."""
         url = f"{self._base}{path}"
         try:
             r = await self._client.request(method, url, **kwargs)
@@ -196,11 +172,7 @@ class _OmadaSession:
         return body
 
     async def resolve_omadac_id(self) -> None:
-        """Read the Omada ID from ``/api/info`` when none was given.
-
-        A software or hardware controller publishes it there without login; a
-        cloud-based controller does not, so it has to be entered.
-        """
+        """Read the Omada ID from ``/api/info`` (local controllers only) when none was given."""
         if self.omadac_id:
             return
         r = await self._send("GET", "/api/info")
@@ -269,11 +241,7 @@ class _OmadaSession:
         what: str,
         fetch: Callable[[int], Awaitable[Any]],
     ) -> list[dict[str, Any]]:
-        """Pages from 1 on until ``totalRows`` rows are in.
-
-        Stops on a short page too, so a controller that over-reports
-        ``totalRows`` cannot loop forever.
-        """
+        """Pages until ``totalRows`` rows are in, or a short page (guards against over-reporting)."""
         rows: list[dict[str, Any]] = []
         page = 1
         while True:
@@ -304,12 +272,7 @@ class _OmadaSession:
         return [d for d in rows if _is_adopted(d)]
 
     async def clients(self, site_id: str) -> list[dict[str, Any]]:
-        """Clients online now.
-
-        Recent controllers list them with ``POST /openapi/v2/.../clients``;
-        older ones only have ``GET /openapi/v1/.../clients``, which lists online
-        clients only — ``scope=1`` keeps both answers the same set.
-        """
+        """Clients online now: v2 POST, else the older v1 GET (``scope=1`` makes both the same set)."""
         v1_path = f"v1/{self.omadac_id}/sites/{site_id}/clients"
         if self._v1_clients:
             return await self._get_pages(v1_path, "client list")
@@ -326,9 +289,7 @@ class _OmadaSession:
         try:
             return await self._all_pages("client list", fetch_v2)
         except OmadaApiError as exc:
-            # Only a missing endpoint means an older controller. Anything else
-            # (a missing permission, a bad site) is the real answer: v1 would
-            # hide it behind its own failure, or succeed on a different set.
+            # Only a missing endpoint means an older controller; other errors are real.
             if not exc.unsupported:
                 raise
             logger.debug("Omada v2 client list unavailable (%s), using v1", exc)
@@ -350,11 +311,7 @@ async def _open_session(
 
 
 async def _select_sites(session: _OmadaSession, site: str) -> list[dict[str, Any]]:
-    """Every site, or the one named ``site`` (by name or site ID, any case).
-
-    A name that matches nothing is an error listing the real names, rather than
-    an import that quietly finds no devices.
-    """
+    """Every site, or the one named ``site`` (name or ID, any case); an unknown name errors with the real ones."""
     sites = [s for s in await session.sites() if s.get("siteId")]
     wanted = site.strip().lower()
     if not wanted:
@@ -378,12 +335,7 @@ async def test_omada_connection(
     verify_tls: bool = False,
     clients: bool = False,
 ) -> tuple[bool, str, dict[str, int]]:
-    """Authorize and count what each selected source holds.
-
-    Infrastructure is always counted — it doubles as the access check for the
-    sites. Clients are counted only when asked, so the UI can show how many rows
-    the box would import before the user ticks it.
-    """
+    """Authorize and count each selected source; infrastructure is always counted (it is the access check)."""
     counts: dict[str, int] = {}
     try:
         async with httpx.AsyncClient(verify=effective_verify_tls(url, verify_tls), timeout=10.0) as client:
@@ -415,16 +367,7 @@ async def fetch_omada_inventory(
     infrastructure: bool = True,
     clients: bool = False,
 ) -> list[dict[str, Any]]:
-    """Fetch the selected sources of every selected site as normalized dicts.
-
-    - ``infrastructure`` — the adopted gateways, switches and APs, with IP,
-      model, firmware and the device each one uplinks to.
-    - ``clients`` — the clients online now, with IP and the AP or switch port
-      they hang off.
-
-    A MAC seen twice (a device also listed as a client, or a client roaming
-    between sites) is merged once, infrastructure winning.
-    """
+    """Adopted infrastructure and/or online clients of every selected site, merged by MAC."""
     async with httpx.AsyncClient(verify=effective_verify_tls(url, verify_tls), timeout=15.0) as client:
         session = await _open_session(client, url, omada_id, client_id, client_secret)
         sites = await _select_sites(session, site)
@@ -472,11 +415,7 @@ def _peer(name: Any, mac: Any) -> str | None:
 
 
 def _normalize(d: dict[str, Any], site: Any = None) -> dict[str, Any] | None:
-    """Convert an Omada device record to a homelable-compatible dict.
-
-    Returns None without a MAC — the identity every Omada record carries and
-    the key the inventory dedupes on.
-    """
+    """Convert an Omada device record to a homelable dict; None without a MAC (the dedup key)."""
     mac = normalize_mac(d.get("mac"))
     if not mac:
         return None
@@ -569,8 +508,6 @@ def _normalize_client(d: dict[str, Any], site: Any = None) -> dict[str, Any] | N
         "ip": d.get("ip") or None,
         "hostname": name,
         "label": name,
-        # The controller's guess at what a client *is* is not reliable enough to
-        # type a node; the user retypes it on approve, like any other discovery.
         "type": "computer",
         "vendor": d.get("vendor") or None,
         "model": None,

@@ -14,9 +14,14 @@ from app.api.routes.proxmox import (
     _guest_visibility_advisory,
     _persist_pending_import,
 )
-from app.api.routes.scan import _is_proxmox_cluster_member, _resolve_pending_links_for_ieee
 from app.core.config import settings
 from app.db.models import Design, Edge, InventoryDevice, InventoryDeviceLink, Node
+from app.services.device_approval import (
+    is_proxmox_cluster_member as _is_proxmox_cluster_member,
+)
+from app.services.device_approval import (
+    resolve_pending_links_for_ieee as _resolve_pending_links_for_ieee,
+)
 
 
 @pytest.fixture(autouse=True)

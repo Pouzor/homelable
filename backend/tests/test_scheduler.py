@@ -89,7 +89,7 @@ async def test_run_status_checks_updates_device_status(mem_db):
 
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock, return_value=check_result), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
         await _run_status_checks()
 
     # Verify the row updated — `status_live` is reachability, `status` is the
@@ -126,7 +126,7 @@ async def test_run_status_checks_covers_a_device_no_canvas_draws(mem_db):
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock,
                return_value={"status": "online", "response_time_ms": 5}), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
         await _run_status_checks()
 
     async with mem_db() as session:
@@ -165,7 +165,7 @@ async def test_run_status_checks_sets_last_seen_only_when_online(mem_db):
 
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock, return_value=check_result), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock):
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock):
         await _run_status_checks()
 
     async with mem_db() as session:
@@ -194,7 +194,7 @@ async def test_run_status_checks_handles_check_error_gracefully(mem_db):
 
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", side_effect=flaky_check), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock):
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock):
         await _run_status_checks()  # must not raise
 
     assert call_count == 2
@@ -224,7 +224,7 @@ async def test_run_status_checks_saves_the_cycle_in_one_commit(mem_db):
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock,
                return_value={"status": "online", "response_time_ms": 5}), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock), \
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock), \
          patch.object(AsyncSession, "commit", counting_commit):
         await _run_status_checks()
 
@@ -253,7 +253,7 @@ async def test_run_status_checks_broadcasts_even_when_the_save_fails(mem_db):
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock,
                return_value={"status": "online", "response_time_ms": 5}), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock) as mock_broadcast, \
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock) as mock_broadcast, \
          patch.object(AsyncSession, "commit", locked_commit):
         await _run_status_checks()  # must not raise
 
@@ -273,7 +273,7 @@ async def test_run_status_checks_saves_even_when_the_broadcast_fails(mem_db):
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", new_callable=AsyncMock,
                return_value={"status": "offline", "response_time_ms": None}), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock,
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock,
                side_effect=RuntimeError("socket closed")):
         await _run_status_checks()  # must not raise
 
@@ -300,7 +300,7 @@ async def test_run_status_checks_keeps_the_devices_whose_probe_answered(mem_db):
 
     with patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_node", side_effect=flaky_check), \
-         patch("app.api.routes.status.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
+         patch("app.core.scheduler.broadcast_status", new_callable=AsyncMock) as mock_broadcast:
         await _run_status_checks()
 
     mock_broadcast.assert_awaited_once()
@@ -378,7 +378,7 @@ async def test_run_service_checks_broadcasts_per_device(mem_db):
     with patch("app.core.scheduler.settings") as mock_settings, \
          patch("app.core.scheduler.AsyncSessionLocal", mem_db), \
          patch("app.core.scheduler.check_services", new_callable=AsyncMock, return_value=statuses), \
-         patch("app.api.routes.status.broadcast_service_status", new_callable=AsyncMock) as mock_bcast:
+         patch("app.core.scheduler.broadcast_service_status", new_callable=AsyncMock) as mock_bcast:
         mock_settings.service_check_enabled = True
         await _run_service_checks()
 

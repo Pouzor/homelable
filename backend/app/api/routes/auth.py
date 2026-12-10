@@ -19,6 +19,7 @@ from app.core.security import (
     set_oidc_session_cookie,
     verify_password,
 )
+from app.services.security_warnings import security_warnings
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -120,6 +121,16 @@ async def current_user(context: AuthContext = Depends(get_auth_context)) -> Curr
         issuer=context.issuer,
         csrf_token=context.csrf_token,
     )
+
+
+class SecurityWarningsResponse(BaseModel):
+    warnings: list[str]
+
+
+@router.get("/security-warnings", response_model=SecurityWarningsResponse)
+async def get_security_warnings(_: AuthContext = Depends(get_auth_context)) -> SecurityWarningsResponse:
+    """Default or weak credentials still in use. Authenticated: never tell a stranger."""
+    return SecurityWarningsResponse(warnings=security_warnings())
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

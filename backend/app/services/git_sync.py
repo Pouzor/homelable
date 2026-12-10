@@ -1,9 +1,7 @@
 """Push the documentation space and every diagram to a git repository.
 
-One way for now: Homelable is the source of truth and the repository receives a
-commit per sync that changed something. An import from the repository is the
-next step, which is why every pushed file is recorded in a manifest against the
-id it came from — paths alone cannot follow a rename.
+One way: a commit per sync that changed something. Every file is recorded in a
+manifest against its id, for a future import (paths cannot follow a rename).
 
 Layout, under `GIT_SYNC_PATH` (the repository root when empty):
 
@@ -17,21 +15,10 @@ Layout, under `GIT_SYNC_PATH` (the repository root when empty):
     Diagrams/<name>/icons/…         the uploaded icons its nodes and services use
     .homelable/manifest.json        path -> id, for the import to come
 
-`Documentation/`, `Diagrams/` and `.homelable/` are owned by the sync and
-rewritten whole each time, so a document deleted in Homelable disappears from
-the repository too. Nothing else under the sync path, nor outside it, is ever
-touched — the repository can be a monorepo the sync shares with other content.
-
-Documents embed uploads as `/api/v1/media/<name>`, a URL only the Homelable
-server answers. The pushed copy points at the file under `_media/` instead, by
-a path relative to the document, so the repository renders on its own. A floor
-plan, and every uploaded icon a node or a service shows (`url:/api/v1/media/…`),
-is copied next to its canvas instead; `canvas.json` keeps their URLs as is, the
-raw state an import saves back.
-
-The working copy lives on the data volume and is only a cache: it is reset to
-the remote branch before every sync, so a failed push never leaks into the next
-one.
+The three top folders are rewritten whole; nothing else is touched, so the
+repository can be shared. Embedded uploads are relinked to `_media/` so the
+repository renders on its own; `canvas.json` keeps the raw URLs. The working
+copy is a cache, reset to the remote branch before every sync.
 """
 
 from __future__ import annotations
@@ -60,22 +47,17 @@ README = "README.md"
 MANAGED_DIRS = (DOCS_DIR, DIAGRAMS_DIR, META_DIR)
 MANIFEST_FORMAT = 1
 MEDIA_DIR = f"{DOCS_DIR}/_media"
-# An upload as the editor writes it: the media route's own names, behind a path
-# that starts the URL. A full `http://host/api/v1/media/…` is someone else's
-# link, and is left alone.
+# An upload as the editor writes it; a full `http://host/…` URL is someone else's.
 _MEDIA_NAME = r"[0-9a-f]{32}\.(?:png|jpg|webp|svg|pdf)"
 _MEDIA_REF = re.compile(rf"(?<![\w./:-])/api/v1/media/({_MEDIA_NAME})")
-# A floor plan's `imageData` is the upload URL itself — or, on a canvas older
-# than uploads, a base64 `data:` URL already inside `canvas.json`.
+# A floor plan's `imageData`: the upload URL, or an older inline `data:` URL.
 _MEDIA_URL = re.compile(rf"/api/v1/media/({_MEDIA_NAME})")
 FLOOR_PLAN = "floor-plan"
 ICONS_DIR = "icons"
-# A node's or a service's custom icon when it is an upload: `url:` + the media
-# route's own path. A pasted link to another host is someone else's file.
+# An uploaded custom icon: `url:` + the media route's path.
 _ICON_REF = re.compile(rf"url:/api/v1/media/({_MEDIA_NAME})")
 
-# Live reachability, refreshed by the status checker every minute. Committing it
-# would turn every sync into a diff of who answered a ping, so it never leaves.
+# Live reachability: committing it would make every sync a diff of pings.
 VOLATILE_NODE_KEYS = frozenset({"status", "last_seen", "last_scan", "response_time_ms"})
 VOLATILE_RACK_DEVICE_KEYS = frozenset({"status"})
 
@@ -144,15 +126,10 @@ class SyncResult:
     files_changed: int
 
 
-# ── Layout (pure) ─────────────────────────────────────────────────────────────
 
 
 def sync_subdir(raw: str) -> str:
-    """`GIT_SYNC_PATH` as a clean relative path, or "" for the repository root.
-
-    It decides what the sync wipes, so anything that could point outside the
-    working copy — or at `.git` — is refused rather than normalised.
-    """
+    """`GIT_SYNC_PATH` as a clean relative path ("" = root); anything escaping the copy or at `.git` is refused."""
     parts = [p for p in (raw or "").replace("\\", "/").split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts) or (parts and parts[0] == ".git"):
         raise GitSyncError(f"GIT_SYNC_PATH {raw!r} must be a folder inside the repository")
@@ -238,12 +215,7 @@ def media_refs(docs: list[ExportDoc], diagrams: list[DiagramExport] | None = Non
 
 
 def _relink(body: str, path: str, media: Mapping[str, bytes]) -> str:
-    """`body` with each embedded upload pointing at its copy in `_media/`.
-
-    `path` is the document's, relative to `Documentation/`. An upload that is
-    gone from the server keeps its link: rewriting it would only break it
-    differently.
-    """
+    """`body` with each embedded upload relinked to `_media/`; a missing upload keeps its link."""
     prefix = "../" * path.count("/") + MEDIA_DIR.removeprefix(f"{DOCS_DIR}/") + "/"
 
     def swap(match: re.Match[str]) -> str:
@@ -258,11 +230,7 @@ def build_tree(
     diagrams: list[DiagramExport],
     media: Mapping[str, bytes] | None = None,
 ) -> dict[str, bytes]:
-    """Every file the sync owns, keyed by its path relative to the sync path.
-
-    `media` maps an upload name to its bytes, for those `media_refs` found.
-    Pure, so the whole layout is testable without git or a database.
-    """
+    """Every file the sync owns, by path under the sync path. Pure."""
     media = media or {}
     files: dict[str, bytes] = {}
     doc_entries: dict[str, dict[str, str]] = {}
@@ -316,7 +284,6 @@ def commit_message(doc_count: int, diagram_count: int) -> str:
     return f"Homelable sync: {docs}, {diagrams}"
 
 
-# ── Credentials ───────────────────────────────────────────────────────────────
 
 
 def public_url(url: str) -> str:
@@ -329,11 +296,7 @@ def public_url(url: str) -> str:
 
 
 def _url_userinfo(url: str) -> tuple[str, str] | None:
-    """`(user, password)` embedded in an HTTP(S) URL, or None.
-
-    Accepted as an alternative to GIT_SYNC_TOKEN, but never handed to git as
-    part of the URL: git would store it in `.git/config`, on the data volume.
-    """
+    """`(user, password)` embedded in an HTTP(S) URL, or None; never left in the URL git stores."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.password:
         return None
@@ -371,16 +334,11 @@ def scrub(text: str, cfg: GitSyncConfig) -> str:
 
 
 def git_env(cfg: GitSyncConfig, known_hosts: Path) -> dict[str, str]:
-    """The environment every git command runs in.
+    """The environment every git command runs in, inheriting no `GIT_*` variable.
 
-    The token goes in as an `http.extraHeader` through `GIT_CONFIG_*`, never on
-    the command line (`ps` shows that) nor in `.git/config` (the data volume
-    is backed up). Git never prompts: a missing credential fails, it does not
-    hang the request.
+    The token goes through `GIT_CONFIG_*` as an `http.extraHeader` — never on the
+    command line nor in `.git/config`. Git never prompts.
     """
-    # Nothing git-specific is inherited: a GIT_DIR, GIT_INDEX_FILE or
-    # GIT_AUTHOR_* in the backend's environment (a hook, a dev shell) would point
-    # the sync at another repository or commit under another name.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -404,7 +362,7 @@ def git_env(cfg: GitSyncConfig, known_hosts: Path) -> dict[str, str]:
     return env
 
 
-# ── Git (blocking — run it in a thread) ───────────────────────────────────────
+# Git commands are blocking: run them in a thread.
 
 
 _REJECTED = re.compile(r"\[rejected\]|non-fast-forward|fetch first", re.IGNORECASE)
@@ -453,14 +411,12 @@ def _checkout_remote(git: _Git, cfg: GitSyncConfig) -> None:
 
     heads = git("ls-remote", "--heads", "origin", f"refs/heads/{cfg.branch}").stdout.strip()
     if heads:
-        # Shallow: the repository may be a whole monorepo, and a commit on top of
-        # the remote tip needs only that tip to push.
+        # Shallow: pushing on top of the tip needs only the tip.
         git("fetch", "-q", "--depth=1", "origin", f"refs/heads/{cfg.branch}")
         git("checkout", "-q", "-f", "-B", cfg.branch, "FETCH_HEAD")
         git("clean", "-q", "-f", "-d")
     else:
-        # An empty repository, or a branch the sync is about to create: start
-        # from nothing, never from a commit a previous failed push left behind.
+        # New branch or empty repository: never start from a failed push's commit.
         _reset_workdir(workdir)
         git("init", "-q")
         git("config", "remote.origin.url", public_url(cfg.repo_url))
@@ -479,9 +435,7 @@ def _write_tree(root: Path, files: dict[str, bytes]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     readme = root / README
-    # `lexists`, not `exists`: a README committed as a symlink to a missing
-    # target reads as absent, and writing it would create that target — outside
-    # the working copy. Any README, link or not, belongs to the user.
+    # `lexists`: writing through a dangling README symlink could escape the copy.
     if not os.path.lexists(readme):
         with open(readme, "x", encoding="utf-8") as handle:
             handle.write(README_TEXT)
@@ -514,8 +468,7 @@ def push(
         head = git("rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
         return SyncResult(status="unchanged", commit=head or None, files_changed=0)
 
-    # The host's global git config is not ours: a signing requirement or a hook
-    # there would fail a commit no one is at the keyboard for.
+    # Ignore the host's signing requirements and hooks.
     git(
         "-c", f"user.name={cfg.author_name}",
         "-c", f"user.email={cfg.author_email}",

@@ -1,13 +1,7 @@
 """Keep a canvas :class:`Node` and its Device Inventory row in step.
 
-The inventory row owns what a device *is* — addresses, services, properties,
-notes, hardware, check method. A node owns only how that device is drawn on one
-canvas. This module holds the matching and merging rules shared by:
-
-* the one-off backfill that links pre-3.3.0 nodes to inventory rows,
-* the approve / node-create paths, which link instead of copying,
-* the canvas save write-through, which pushes a node edit back to the row.
-
+The row owns what a device *is* (addresses, services, properties, notes,
+hardware, check method); a node owns only how it is drawn on one canvas.
 Nothing here commits — the caller owns the transaction.
 """
 
@@ -30,11 +24,8 @@ logger = logging.getLogger(__name__)
 # Canvas furniture: annotations, not hardware. These never get an inventory row.
 FURNITURE_TYPES = frozenset({"group", "groupRect", "text"})
 
-# Source tag for a device that only ever existed as a canvas node — the backfill
-# mints its inventory row.
 CANVAS_SOURCE = "canvas"
 
-# Scalar facts the inventory row owns. Order matters only for readability.
 DEVICE_SCALARS = (
     "hostname",
     "ip",
@@ -55,13 +46,7 @@ def is_furniture(node_type: str | None) -> bool:
 
 
 def ip_tokens(ip: str | None) -> list[str]:
-    """Split an ``ip`` field into individual addresses.
-
-    A node or device may carry several comma-separated addresses — a router with
-    a management VLAN, a host behind a VIP — so identity matching compares per
-    token rather than on the whole string. Every matcher that resolves a device
-    from addresses shares this rule, the scanner included.
-    """
+    """Split a comma-separated ``ip`` field; identity matching compares per address."""
     return [t.strip() for t in ip.split(",") if t.strip()] if ip else []
 
 
@@ -77,15 +62,10 @@ def _same_ieee(left: str | None, right: str | None) -> bool:
 
 
 async def _ieee_owner(db: AsyncSession, ieee: str, *, other_than: str | None) -> InventoryDevice | None:
-    """The row already holding ``ieee``, if it is not ``other_than``.
-
-    ``device_inventory.ieee_address`` is UNIQUE, so writing an address a second
-    row owns raises. Callers ask first and leave the address where it is.
-    """
+    """The row already holding ``ieee`` (a UNIQUE column), if it is not ``other_than``."""
     stmt = select(InventoryDevice).where(func.lower(InventoryDevice.ieee_address) == ieee.lower())
     if other_than is not None:
-        # `id != NULL` is NULL in SQL and would match nothing — only narrow when
-        # there is a row to exclude.
+        # `id != NULL` matches nothing in SQL.
         stmt = stmt.where(InventoryDevice.id != other_than)
     return (await db.execute(stmt)).scalars().first()
 
@@ -93,13 +73,7 @@ async def _ieee_owner(db: AsyncSession, ieee: str, *, other_than: str | None) ->
 async def _drop_taken_ieee(
     db: AsyncSession, facts: Mapping[str, Any], device: InventoryDevice | None
 ) -> Mapping[str, Any]:
-    """``facts`` without an ``ieee_address`` another inventory row already owns.
-
-    Returned unchanged in the common case. The column is UNIQUE, so writing a
-    duplicate raises mid-merge — and during the backfill that would cost the node
-    its link. The address belongs to whichever row holds it; identity for *this*
-    device was established by ip or mac.
-    """
+    """``facts`` without an ``ieee_address`` another row already owns (writing it would raise)."""
     ieee = facts.get("ieee_address")
     if _blank(ieee) or (device is not None and _same_ieee(device.ieee_address, ieee)):
         return facts
@@ -123,26 +97,18 @@ async def find_device_for(
 ) -> InventoryDevice | None:
     """Find the inventory row describing this host, or ``None``.
 
-    Precedence is ieee > ip > mac, matching ``find_duplicate_node`` and the
-    bulk-approve skip order so a device is identified the same way everywhere.
-    Hidden rows are eligible: a hidden device is still that device, and silently
-    minting a second row for it would resurrect the duplicate the user hid.
-
-    ``skip_ieee_prefix``: an ip or mac match never lands on a row keyed with
-    this prefix — a row another device of the same platform owns. Tailscale
-    hands a deleted node's address to a new one, so the address alone must not
-    fold the new node into the old row.
+    Precedence is ieee > ip > mac, as everywhere a device is identified. Hidden
+    rows are eligible: minting a second row would resurrect the duplicate the
+    user hid. ``skip_ieee_prefix`` keeps an ip/mac match off rows another device
+    of that platform owns (Tailscale recycles a deleted node's address).
     """
     ip_toks = ip_tokens(ip)
     conds = []
     if ieee:
-        # Case-insensitive: `0x00124B00…` and `0x00124b00…` are the same radio,
-        # and an exact comparison here would mint a second row for it — one the
-        # UNIQUE index then refuses.
+        # Case-insensitive: `0x00124B00…` and `0x00124b00…` are the same radio.
         conds.append(func.lower(InventoryDevice.ieee_address) == ieee.lower())
     for tok in ip_toks:
-        # Narrow with a substring match, then confirm per token below — an exact
-        # comparison misses rows holding several addresses.
+        # Substring narrows rows holding several addresses; tokens confirm below.
         conds.append(InventoryDevice.ip.contains(tok))
     if mac:
         conds.append(InventoryDevice.mac == mac)
@@ -162,8 +128,7 @@ async def find_device_for(
             d for d in candidates if not (d.ieee_address or "").lower().startswith(prefix)
         ]
     for device in candidates:
-        # "1.2.3.4" must not match "1.2.3.40" — confirm the token, don't trust
-        # the SQL `contains`.
+        # "1.2.3.4" must not match "1.2.3.40".
         if ip_toks and set(ip_tokens(device.ip)) & set(ip_toks):
             return device
     for device in candidates:
@@ -173,11 +138,7 @@ async def find_device_for(
 
 
 def merge_properties(base: list[Any] | None, incoming: list[Any] | None) -> list[Any]:
-    """Union two property lists on ``key`` (case-insensitive); incoming wins.
-
-    Order-stable: existing keys keep their position, new ones are appended, so a
-    user's arrangement survives a merge.
-    """
+    """Union two property lists on ``key`` (case-insensitive); incoming wins, order is kept."""
     out: list[Any] = [dict(p) if isinstance(p, dict) else p for p in (base or [])]
     index: dict[str, int] = {}
     for i, prop in enumerate(out):
@@ -200,10 +161,9 @@ def merge_properties(base: list[Any] | None, incoming: list[Any] | None) -> list
             out[pos] = dict(prop)
             continue
         merged = {**current, **{k: v for k, v in prop.items() if not _blank(v)}}
-        # Keys match case-insensitively but the display spelling is the user's —
-        # "rack" arriving must not rewrite their "Rack".
+        # The user's spelling of the key wins ("rack" must not rewrite "Rack").
         merged["key"] = current.get("key", prop["key"])
-        # `visible` is a real False, not an empty value — carry it explicitly.
+        # `visible=False` is a value, not a blank.
         if "visible" in prop:
             merged["visible"] = prop["visible"]
         out[pos] = merged
@@ -211,18 +171,10 @@ def merge_properties(base: list[Any] | None, incoming: list[Any] | None) -> list
 
 
 def _service_slot(svc: Any) -> tuple[str, str]:
-    """What tells two services on the same port apart: the host and the path.
+    """Host and path: what tells two sites on one port apart (a reverse proxy on 443).
 
-    Both are the user's own writing — the scanner emits neither, it only ever
-    reports a port, a protocol and a guess at the name — so widening identity
-    with them cannot resurrect issue #469: a rename still touches nothing the
-    key reads. A node fronted by a reverse proxy serves several sites on 443,
-    and each is its own service (issue #503).
-
-    Normalized the way :func:`getServiceUrl` renders them, so two entries the
-    UI would send to the same URL are one service: the host is a hostname and
-    case-insensitive, and a path is anchored at ``/`` whether or not it was
-    typed that way.
+    Normalized like the frontend's ``getServiceUrl``, so two entries opening the
+    same URL are one service.
     """
     if not isinstance(svc, dict):
         return ("", "")
@@ -234,23 +186,10 @@ def _service_slot(svc: Any) -> tuple[str, str]:
 
 
 def _service_identity_key(svc: Any) -> Any:
-    """What makes two service entries *the same service*, for merging.
+    """What makes two entries *the same service*: port + protocol + host + path.
 
-    A port is the identity, qualified by the host and the path it is served on:
-    one port on one protocol is one service *per site*, whatever it is called.
-    The name is a label on it — the scanner guesses it from a banner and the
-    user corrects it — so keying identity on the name made a rename look like a
-    second service, and the next scan re-added the original under its own guess
-    (issue #469). Keying on the port alone made the opposite mistake: two sites
-    behind one reverse proxy collapsed into one entry and the second was lost on
-    the next save (issue #503). :func:`_service_view_key` renders the same
-    identity, so the two never disagree about what one service is; keys already
-    persisted in node views are narrowed to it on read by
-    :func:`normalize_view_key`.
-
-    Only a service with no port falls back to the name, because nothing else
-    tells two of them apart — a hand-added entry that names a host rather than a
-    port, say. Those keep the name and are qualified the same way.
+    Never the name: it is a label the user corrects, so keying on it made a
+    rename look like a new service. Only a port-less service falls back to it.
     """
     if not isinstance(svc, dict):
         return repr(svc)
@@ -261,11 +200,8 @@ def _service_identity_key(svc: Any) -> Any:
     return (port, svc.get("protocol"), host, path)
 
 
-# --- Per-node view of the device's list facts -----------------------------
-#
-# The row owns the services and the properties; a node owns which of them it
-# shows and in what order. Both are keyed by a stable string so the view
-# survives an edit to a service's path or a property's value.
+# Per-node view: the row owns services and properties, a node owns which of them
+# it shows and in what order, keyed by a stable string.
 
 VIEW_LISTS = ("services", "properties")
 
@@ -276,19 +212,7 @@ def _esc(part: str) -> str:
 
 
 def _service_view_key(svc: Any) -> str:
-    """This service's address in a node's view.
-
-    Same identity as the merge uses, so a rename does not move a service out
-    from under the view that addresses it: before #469 the key carried the name,
-    and renaming a service in the inventory modal made every canvas already
-    drawing it lose track and redraw it hidden. It carries the host and the path
-    for the opposite reason — without them two sites on one port share one
-    address, and a view can only speak about one of them (issue #503).
-
-    A port-less service keeps the name it always had, it being the only thing
-    that tells two of them apart, and renders its absent port as ``None`` —
-    which is what the stored keys look like.
-    """
+    """This service's key in a node's view — the merge identity, rendered as a string."""
     if not isinstance(svc, dict):
         return f"None|None|{repr(svc)}"
     return "|".join(
@@ -297,13 +221,7 @@ def _service_view_key(svc: Any) -> str:
 
 
 def _legacy_service_key(svc: Any) -> str:
-    """How a view written before #503 addressed this service: without the site.
-
-    Such a key names a port and nothing else, so on a row that now holds two
-    services on that port it cannot say which — :func:`apply_view` hands it the
-    first one not already claimed, and the other is appended hidden as any
-    service the row gained since would be.
-    """
+    """The older key form, without host and path; :func:`apply_view` still matches it."""
     if not isinstance(svc, dict):
         return f"None|None|{repr(svc)}"
     port = svc.get("port")
@@ -313,14 +231,7 @@ def _legacy_service_key(svc: Any) -> str:
 
 
 def view_key_port(key: str) -> str:
-    """``key`` reduced to the port it names, the form a pre-#503 view stored.
-
-    What a view addresses can move: editing a service's host or path in the
-    Device Inventory rewrites its key, and the canvases drawing it still hold
-    the old one. Both spell the same port, so that is what they are matched on
-    once the exact key misses. A port-less service has no such form — its name
-    is all it has — and keeps its key.
-    """
+    """``key`` reduced to its port, the fallback match once a host or path was edited."""
     parts = key.split("|")
     if len(parts) < 2 or parts[0] in ("", "None"):
         return key
@@ -328,39 +239,17 @@ def view_key_port(key: str) -> str:
 
 
 def _is_current_service_key(key: str) -> bool:
-    """Whether ``key`` is already written the way :func:`_service_view_key` writes one.
-
-    A current key ends with the path, which is rendered anchored at ``/`` or
-    empty; a legacy key ends with a service name. That is what keeps a
-    pre-#469 ``port|protocol|name`` whose name happens to carry a ``|`` from
-    reading as a current key — today's are escaped, so they never carry one.
-    """
+    """Whether ``key`` is in today's form: it ends with a path (``/…`` or empty), not a name."""
     parts = key.split("|")
     return len(parts) in (4, 5) and (parts[-1] == "" or parts[-1].startswith("/"))
 
 
 def normalize_view_key(key: str, kind: str) -> str:
-    """A stored view key in today's form.
+    """A stored view key narrowed to today's form, applied on read.
 
-    Views written before #469 address a service by ``port|protocol|name``. The
-    name in one is a snapshot of what the service was called when the view was
-    written, so a renamed service cannot be found by re-deriving it — the key
-    has to be narrowed instead. A key that names a port drops everything after
-    it; one that does not is port-less and keeps its name, as does every
-    property key.
-
-    A port-less service renders its absent port as ``None`` today, but a key
-    written for one carrying ``""`` stored an empty segment instead. Both mean
-    the same absent port, so the empty one is spelled the new way rather than
-    left to miss.
-
-    What comes back is the narrowest form the key itself can justify: a view
-    written before #503 names no host and no path, and nothing here can invent
-    the one it meant. :func:`apply_view` finishes the job against the row, which
-    is the only place that knows what services there are to choose between.
-
-    Applied on read, so a view migrates the next time its node is saved rather
-    than needing a migration of its own.
+    An old ``port|protocol|name`` key is cut to ``port|protocol`` (the name was a
+    snapshot); an empty port segment becomes ``None``. :func:`apply_view` picks
+    the actual service against the row.
     """
     if kind != "services" or _is_current_service_key(key):
         return key
@@ -384,13 +273,7 @@ _VIEW_KEY = {"services": _service_view_key, "properties": _property_view_key}
 
 
 def view_entries(items: list[Any] | None, kind: str) -> list[dict[str, Any]]:
-    """One list of device facts as a node's view of it: order plus visibility.
-
-    A service carries no ``visible`` of its own — one that reached a canvas was
-    always drawn — so it defaults to shown. A property carries an explicit flag
-    and keeps it. Duplicate keys collapse: the view addresses the row, and the
-    row holds one entry per key.
-    """
+    """One list of device facts as a view: order plus visibility (absent ``visible`` = shown)."""
     key_of = _VIEW_KEY[kind]
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -405,13 +288,7 @@ def view_entries(items: list[Any] | None, kind: str) -> list[dict[str, Any]]:
 
 
 def view_from_facts(facts: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    """The view a node payload implies — only for the lists it actually sent.
-
-    The wire shape has no separate view: a client sends its services and its
-    properties in display order, each with its ``visible`` flag, exactly as it
-    draws them. That *is* the view, so it is read back out here rather than
-    asking clients for a second field.
-    """
+    """The view a payload implies: its lists in display order with their ``visible`` flags."""
     return {kind: view_entries(facts[kind], kind) for kind in VIEW_LISTS if kind in facts}
 
 
@@ -432,17 +309,9 @@ def next_view(
 ) -> dict[str, Any] | None:
     """This node's view after a write: what it sent, then the row for the rest.
 
-    A list the write did not carry keeps the view it had. A node linked to a row
-    always ends up with both lists, so "not in the view" can mean one thing
-    only: this canvas does not show it. That is what keeps a service a later scan
-    discovers off every canvas until someone turns it on.
-
-    A node getting its *first* view is the exception: an empty list there means
-    the writer had nothing to say about it, not that the user hid everything —
-    creating a node for an already-scanned device sends no services and must
-    still draw the ones the row holds. ``strict`` turns that off for the one
-    caller whose empty list is a real answer: the legacy backfill, where the
-    node's own columns are the whole of what that canvas used to show.
+    Both lists always end up present, so "not in the view" means "hidden here" —
+    which keeps a newly scanned service off every canvas. On a *first* view an
+    empty list means "nothing to say" and seeds from the row, unless ``strict``.
     """
     if device is None:
         return dict(current) if current else None
@@ -461,34 +330,17 @@ def next_view(
 def apply_view(items: list[Any] | None, entries: Any, kind: str) -> list[Any]:
     """The row's facts as one node draws them: its order, its visibility.
 
-    Without a view — furniture, or a node whose row was linked by an older
-    version — everything shows, in the row's own order. With one, an item the
-    view does not list is appended hidden rather than dropped, so a service a
-    scan added is one toggle away instead of invisible.
-
-    Entries are claimed one item at a time rather than looked up by key, because
-    a key no longer has to name exactly one item: a view written before #503
-    addresses a service by its port alone, and the row may now hold two on that
-    port. The first unclaimed match wins and the rest are appended hidden, which
-    is what an upgrade looks like — the second site shows again with one toggle,
-    and the view is rewritten in today's form on the next save.
-
-    A *non-empty* view that matches nothing the row still holds is treated as
-    having no view at all. It means the row was replaced wholesale under the
-    node — every key gone, every key new — and hiding the lot would leave a node
-    drawing nothing while its view claims otherwise. An empty view is different:
-    it is a real answer ("this canvas draws none of them") and keeps hiding
-    everything.
+    No view: everything shows. Items the view does not list are appended hidden.
+    Entries are claimed one at a time because a port-only key can match several
+    services. A non-empty view matching nothing means the row was replaced
+    wholesale, so it is ignored; an empty view really hides everything.
     """
     key_of = _VIEW_KEY[kind]
     facts = list(items or [])
     if not isinstance(entries, list):
         return facts
 
-    # Every address an item answers to: its own key, and — for a service — the
-    # port alone, which is both what a view written before #503 stored and what
-    # is left to match on once the host or the path has been edited. Each pool
-    # holds its items in the row's own order.
+    # Each item answers to its key and, for a service, to the older port-only key.
     pools: dict[str, list[int]] = {}
     for at, item in enumerate(facts):
         key = key_of(item)
@@ -522,12 +374,7 @@ def apply_view(items: list[Any] | None, entries: Any, kind: str) -> list[Any]:
 
 
 def _stamped(item: Any, visible: bool) -> Any:
-    """``item`` carrying this node's verdict on whether it is drawn.
-
-    A shown item that never had a ``visible`` key does not gain one: services
-    have always travelled without it, and readers treat its absence as shown.
-    Only hiding is news, and properties keep the explicit flag they arrived with.
-    """
+    """``item`` with this node's visibility; a shown item without ``visible`` gains none."""
     if not isinstance(item, dict):
         return item
     if visible and "visible" not in item:
@@ -535,23 +382,12 @@ def _stamped(item: Any, visible: bool) -> Any:
     return {**item, "visible": visible}
 
 
-# How a service looks — and what it is called — is the user's call. A
-# fingerprint only ever guesses it from a port number and a banner, so a scan
-# that re-finds a known service must not repaint the icon someone picked by hand
-# — that happened on every "Scan network", across every canvas drawing the
-# device, at once. `service_name` is curated for the same reason: correcting a
-# bad guess is the point of editing a service, and a rescan must not undo it.
+# The user's call, never a fingerprint's guess: a rescan must not undo them.
 _CURATED_SERVICE_FIELDS = ("icon", "category", "service_name")
 
 
 def _port_key(svc: Any) -> Any:
-    """The port alone — all a scan knows about where a service is served.
-
-    Identity carries the host and the path, which a fingerprint never reports,
-    so this is what matches its finding against a service the user has already
-    documented on that port. A row holding several of them hands over the first
-    one not already spoken for, in its own order.
-    """
+    """The port alone — all a scan knows, so what matches its finding to a documented service."""
     if not isinstance(svc, dict):
         return None
     port = svc.get("port")
@@ -566,29 +402,11 @@ def merge_services(
 ) -> list[Any]:
     """Union two service lists on (port, protocol, host, path); incoming wins.
 
-    ``discovered`` marks ``incoming`` as scanner output rather than a user edit:
-    it still adds services and refreshes facts, but leaves an established icon
-    and category alone. Either way a blank incoming value never clears one that
-    is already set — an absent field is silence, not a reset.
-
-    A discovered entry whose key matches nothing falls back to the port: a scan
-    reports a port and never the site served on it, so without that every
-    "Scan network" would append a bare second entry under any service carrying a
-    host override — issue #469 wearing a different hat. It takes the sites on
-    that port in order and adds nothing once they are all spoken for.
-
-    An *edit* gets no such fallback, because at this level it cannot be told
-    from an addition: one entry on 443 arriving over one entry on 443 is either
-    a host being corrected or a second site being added, and guessing "edit"
-    would swallow the second site this issue is about (#503). Nothing is lost by
-    choosing the addition — every path where the user edits a service replaces
-    the list wholesale rather than merging into it, and the node-level matching
-    in :func:`apply_view` is where an edit has to be recognized as one.
-
-    ``base`` is collapsed on the same key as it is copied, so a row that already
-    holds the pre-#469 duplicates heals on the next merge instead of needing a
-    migration. First entry wins: the user's renamed service was there before the
-    scan appended its guess, so it is the one that survives.
+    ``discovered`` marks scanner output: it adds and refreshes, but never repaints
+    curated fields, and falls back to matching on the port (a scan never reports
+    the site). A user edit gets no such fallback — it cannot be told from a second
+    site on the same port. A blank incoming value never clears a set one.
+    ``base`` is deduplicated as it is copied, first entry winning.
     """
     out: list[Any] = []
     index: dict[Any, int] = {}
@@ -629,32 +447,21 @@ def merge_services(
             out[pos] = merged
         else:
             out[pos] = svc
-        # The entry may have moved to a new site, so it answers to a new key.
         index[_service_identity_key(out[pos])] = pos
     return out
 
 
-# Observations rather than edits: the checker and the scanner write these, so a
-# client never lists them as changed and they survive a `changed_fields` filter.
+# Observations, not edits: they survive a `changed_fields` filter.
 _LIVE_FACT_FIELDS = frozenset({"status", "last_seen", "last_scan", "response_time_ms"})
 
 
 def changed_facts(device: InventoryDevice, facts: Mapping[str, Any]) -> dict[str, Any]:
-    """The subset of ``facts`` that actually differs from the row.
+    """The subset of ``facts`` that differs from the row.
 
-    A canvas save sends a *full* copy of the device — the facts were hydrated
-    into the node when the canvas loaded — so a save triggered by nothing but a
-    node being dragged would otherwise rewrite the row from a snapshot that may
-    be minutes or hours old, silently reverting an edit made meanwhile in the
-    inventory modal, on another canvas, or by the scanner. Narrowing to what the
-    sender changed turns the write-through from "push my whole snapshot" into
-    "push my edit", so two writers only collide on the same field.
-
-    The comparison mirrors :func:`merge_facts_into_device`: a blank incoming
-    value is not a change (it never clears an established one), and a list
-    counts as changed only when it would actually be replaced by a different
-    one. Ambiguity is resolved toward reporting a change — a false positive is
-    the old behaviour for that field, a false negative would drop a real edit.
+    A canvas save sends a full, possibly stale snapshot of the device; writing
+    only what differs keeps a mere drag from reverting edits made elsewhere.
+    Mirrors :func:`merge_facts_into_device` (a blank is no change) and errs
+    toward reporting a change.
     """
     out: dict[str, Any] = {}
     for field in (*DEVICE_SCALARS, "label", "type"):
@@ -673,8 +480,7 @@ def changed_facts(device: InventoryDevice, facts: Mapping[str, Any]) -> dict[str
     if "services" in facts and list(facts["services"] or []) != list(device.services or []):
         out["services"] = facts["services"]
 
-    # Live observations, not edits: carried through only where the merge would
-    # have used them — filling a row that has never been checked.
+    # Live observations: carried only where the merge would use them.
     if facts.get("status") and device.status_live in (None, "", "unknown"):
         out["status"] = facts["status"]
     for field in ("last_seen", "last_scan", "response_time_ms"):
@@ -692,23 +498,11 @@ def merge_facts_into_device(
 ) -> None:
     """Fold one view of a device into its inventory row, in place.
 
-    ``facts`` is a plain mapping — what a canvas save sent, or what a legacy
-    node's columns held — so this rule lives in one place regardless of where
-    the view came from.
-
-    Two independent knobs, because the callers need three combinations:
-
-    * ``overwrite_scalars`` — a non-blank incoming value replaces the row's.
-      True for the backfill (nodes are visited oldest-edit-first, so the most
-      recently edited canvas is the last writer and wins) and for a user's save.
-      False on approve, where the row was just discovered and the node is only a
-      placement. A blank *never* clears an established value in either mode.
-    * ``replace_lists`` — properties/services are taken wholesale rather than
-      unioned. True only for a user's save: otherwise a property they deleted
-      would come straight back on the next one. The backfill unions, so nothing
-      any canvas recorded is lost. It applies list by list: a list absent from
-      ``facts`` is left alone even in replace mode, so a partial update never
-      clears the one it did not send.
+    * ``overwrite_scalars`` — a non-blank incoming value replaces the row's
+      (backfill, user save); otherwise it only fills blanks (approve). A blank
+      never clears a value.
+    * ``replace_lists`` — a sent list replaces the row's instead of being unioned
+      (user save, so a deleted property stays deleted). A list not sent is untouched.
     """
     for field in (*DEVICE_SCALARS, "label", "type"):
         incoming = facts.get(field)
@@ -723,8 +517,6 @@ def merge_facts_into_device(
     if facts.get("show_hardware") and not device.show_hardware:
         device.show_hardware = True
 
-    # Per list, and only for one the caller actually sent: a partial update
-    # carrying properties alone must leave services as they were, not blank them.
     if replace_lists and "properties" in facts:
         device.properties = list(facts["properties"] or [])
     else:
@@ -747,11 +539,7 @@ def merge_facts_into_device(
 
 
 def device_from_facts(facts: Mapping[str, Any]) -> InventoryDevice:
-    """Mint the inventory row for a device that has none.
-
-    Tagged ``canvas`` so the inventory filters can tell hand-drawn gear apart
-    from anything a scan or import found.
-    """
+    """Mint the inventory row for a device that has none, tagged ``canvas``."""
     return InventoryDevice(
         label=facts.get("label"),
         type=facts.get("type"),
@@ -796,28 +584,18 @@ async def link_facts(
 ) -> InventoryDevice | None:
     """Point one node at its inventory row, creating or merging as needed.
 
-    ``facts`` is this node's view of the device — the fields a canvas save sent,
-    or a legacy node's columns during the backfill. Returns the row, or ``None``
-    for canvas furniture. Flushes so a freshly minted row has an id to link to,
-    but does not commit.
+    Returns the row, or ``None`` for furniture. Flushes, never commits. Identity
+    always uses the full ``facts``; the write can then be narrowed:
 
-    Two narrowings turn a save from "push my whole snapshot" into "push my edit",
-    and they compose. Identity matching always uses the full ``facts`` — the row
-    has to be found before it can be narrowed against.
-
-    * ``changed_fields`` — what the sender says it edited since it loaded the
-      device. Authoritative: a fact absent from the list is not written even when
-      it differs, because the difference means the *row* moved on, not the sender.
-    * ``only_changed`` — drop facts already equal to the row (see
-      :func:`changed_facts`), so a no-op save writes nothing at all.
+    * ``changed_fields`` — what the sender says it edited; authoritative, since
+      any other difference means the row moved on, not the sender.
+    * ``only_changed`` — drop facts already equal to the row.
     """
     if is_furniture(node.type):
         node.device_id = None
         return None
 
-    # A node that draws a device has no description of its own — what it is for
-    # is written on the inventory row, as `notes`. Clearing here keeps the two
-    # from becoming rival fields for the same text.
+    # A device node's description lives on the row, as `notes`.
     node.description = None
 
     device = None
@@ -828,10 +606,6 @@ async def link_facts(
             db, ip=facts.get("ip"), mac=facts.get("mac"), ieee=facts.get("ieee_address")
         )
 
-    # The IEEE is UNIQUE across the inventory. Where another row already owns the
-    # one these facts carry, drop it rather than write a duplicate: identity has
-    # been resolved to *this* device by ip or mac, and the address stays with the
-    # row holding it.
     facts = await _drop_taken_ieee(db, facts, device)
 
     if device is None:
@@ -851,25 +625,18 @@ async def link_facts(
             overwrite_scalars=overwrite_scalars,
             replace_lists=replace_lists,
         )
-        # Seed the list with the row's origin first: the Zigbee and Z-Wave imports
-        # leave `discovery_sources` empty, and the UI reads the list over
-        # `discovery_source` once it has anything in it — `["canvas"]` alone
-        # would file a mesh device under Canvas and drop it from the Zigbee view.
+        # Origin first: mesh imports leave the list empty, and `["canvas"]` alone
+        # would file the device under Canvas only.
         device.discovery_sources = add_source(
             add_source(device.discovery_sources, device.discovery_source), CANVAS_SOURCE
         )
 
-    # A row a node draws is past the pending queue — the mirror of the
-    # "approved but no longer drawn -> pending" revival the imports do. A hidden
-    # row stays hidden: the user hid it on purpose.
+    # A drawn row is past the pending queue; a hidden one stays hidden.
     if device.status == "pending":
         device.status = "approved"
 
     node.device_id = device.id
-    # Order and visibility are this node's, not the device's, so they are taken
-    # from the full payload — never from the `changed_fields`/`only_changed`
-    # narrowing above, which exists to protect the *shared* row from a stale
-    # snapshot. A node's own view has no other writer to collide with.
+    # The view is this node's alone, so it comes from the full payload, unnarrowed.
     node.display_view = next_view(
         node.display_view, view_from_facts(facts), device, strict=strict_view
     )
@@ -877,24 +644,16 @@ async def link_facts(
 
 
 def node_columns(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """The subset of a node payload that is still a `nodes` column.
-
-    The wire shape carries the device facts flat on the node; they belong to the
-    inventory row now, so they are dropped here and applied through
-    :func:`link_facts` instead.
-    """
+    """The subset of a node payload that is a `nodes` column; facts go through :func:`link_facts`."""
     allowed = {c.name for c in Node.__table__.columns} - _NODE_DERIVED_COLUMNS
     return {k: v for k, v in payload.items() if k in allowed}
 
 
-# Node columns the server derives rather than accepts: `display_view` is read
-# back out of the services and properties a payload carries (see
-# :func:`view_from_facts`), so a client sending one directly is ignored.
+# Derived by the server (see :func:`view_from_facts`), never accepted from a client.
 _NODE_DERIVED_COLUMNS = frozenset({"display_view"})
 
 
-# Fields that are both a node column and a device fact: the node keeps a copy so
-# a half-migrated database still renders, but the row is the truth.
+# Both a node column and a device fact; the row is the truth.
 _SHARED_FIELDS = ("label", "type")
 
 # Everything the inventory row owns, as it appears in a node payload.
@@ -904,19 +663,12 @@ DEVICE_FACT_FIELDS = (
 
 
 def facts_from_update(sent: Mapping[str, Any]) -> dict[str, Any]:
-    """The device facts inside a partial node update — only what was sent.
-
-    An omitted field must not clear the row, so unsent keys are simply absent.
-    """
+    """The device facts inside a partial node update; unsent keys stay absent."""
     return {k: v for k, v in sent.items() if k in DEVICE_FACT_FIELDS}
 
 
 def facts_from_payload(payload: Mapping[str, Any], *, label: str, node_type: str) -> dict[str, Any]:
-    """The device facts inside a node save/create payload.
-
-    The wire shape still carries them flat on the node, so this is where they
-    are separated from the presentation fields the node itself keeps.
-    """
+    """The device facts inside a node save/create payload, where they travel flat."""
     facts: dict[str, Any] = {
         field: payload.get(field)
         for field in (*DEVICE_SCALARS, "services", "properties", "show_hardware", "status")
@@ -938,17 +690,11 @@ async def load_devices_for(db: AsyncSession, nodes: list[Node]) -> dict[str, Inv
 
 
 def hydrated_node(node: Node, device: InventoryDevice | None) -> dict[str, Any]:
-    """A node as the API reports it: presentation from the node, facts from the row.
-
-    The device fields stay on the wire exactly where they have always been, so
-    every reader — the canvas, the live view, the MCP server — is unaffected by
-    the split. Canvas furniture has no row and simply reports the defaults.
-    """
+    """A node as the API reports it: presentation from the node, facts flat from the row."""
     payload: dict[str, Any] = {
         c.name: getattr(node, c.name) for c in node.__table__.columns
     }
-    # An implementation detail of the split, not part of the wire shape: the
-    # view is reported *through* the services and properties it orders.
+    # Not on the wire: the view is reported through the lists it orders.
     view = payload.pop("display_view", None) or {}
     if device is None:
         return payload
@@ -968,9 +714,7 @@ def hydrated_node(node: Node, device: InventoryDevice | None) -> dict[str, Any]:
     return payload
 
 
-# The device columns `nodes` carried before 3.3.0. They are read once, by the
-# backfill, and then dropped — so they are named here as raw SQL rather than as
-# model attributes that no longer exist.
+# Device columns `nodes` carried before 3.3.0, read once by the backfill via raw SQL.
 _LEGACY_NODE_COLUMNS = (
     "hostname", "ip", "mac", "os", "status", "check_method", "check_target",
     "services", "notes", "cpu_count", "cpu_model", "ram_gb", "disk_gb",
@@ -996,19 +740,12 @@ def _decode_json(value: Any) -> Any:
     return value
 
 
-# Legacy `nodes` columns SQLite stores as DATETIME. Read through raw SQL they come
-# back as text, and writing text into a DateTime column raises
-# ``TypeError: SQLite DateTime type only accepts Python datetime and date objects``.
+# Raw SQL returns these DATETIME columns as text, which a DateTime column refuses.
 _LEGACY_DATETIME_COLUMNS = ("last_seen", "last_scan")
 
 
 def _decode_dt(value: Any) -> datetime | None:
-    """Raw SQL hands back DATETIME columns as text; the ORM would have parsed them.
-
-    An unparseable stamp becomes ``None`` rather than an error: `last_seen` and
-    `last_scan` are observations the status checker refreshes within a minute,
-    and losing one must not cost a node its inventory row.
-    """
+    """Parse a raw-SQL DATETIME; an unparseable stamp is dropped (the checker refreshes it)."""
     if value is None or isinstance(value, datetime):
         return value
     if not isinstance(value, str) or not value.strip():
@@ -1021,12 +758,7 @@ def _decode_dt(value: Any) -> datetime | None:
 
 
 async def _row_is_missing_facts(db: AsyncSession, device_id: str, facts: Mapping[str, Any]) -> bool:
-    """Does the linked row lack a fact the node's legacy columns still hold?
-
-    True only where the node has something to give and the row has nothing in
-    that field, so a node whose facts already made it across is left alone and
-    the backfill stays a no-op on later boots.
-    """
+    """Does the linked row lack a fact the node's legacy columns still hold?"""
     device = await db.get(InventoryDevice, device_id)
     if device is None:
         return True  # The row is gone; the node needs a new one.
@@ -1042,13 +774,7 @@ async def _row_is_missing_facts(db: AsyncSession, device_id: str, facts: Mapping
 def _with_later_properties(
     view: dict[str, Any] | None, device: InventoryDevice
 ) -> dict[str, Any] | None:
-    """``view``, plus the row's properties the pre-3.3.0 backup never saw.
-
-    They are what the user added while running 3.3.0-3.3.2 — the row was the
-    only place to add them then, and every canvas drew them. Recovering the old
-    view alone would take them off every canvas at once, which reads as data
-    loss. Appended in the row's order, after everything the backup placed.
-    """
+    """``view`` plus, shown, the row's properties the pre-3.3.0 backup never saw."""
     if view is None:
         return None
     entries = view.get("properties")
@@ -1064,39 +790,17 @@ def _with_later_properties(
 async def seed_node_views(
     db: AsyncSession, *, drawn: Callable[[], Mapping[str, Mapping[str, Any]]] | None = None
 ) -> int:
-    """Give every linked node with no view one it can be held to.
+    """Give every linked node with no view one, so a later scan cannot show new services everywhere.
 
-    Runs once, on the boot that adds `nodes.display_view`. Without it every
-    pre-existing node would fall through to "no view, show everything" and the
-    next scan would push a newly fingerprinted service onto all of them at once —
-    the leak this column exists to stop.
-
-    ``drawn`` returns a map of node id to the services and properties that node
-    itself carried before 3.3.0 unioned them onto the row — the caller reads
-    them out of the pre-upgrade backup, and is only asked to when there is
-    actually a node to seed. Where it has an answer that answer wins, restoring
-    the arrangement the user made; where it does not, the row is the seed and
-    the canvas keeps showing exactly what it shows today. Does not commit.
-
-    The backup is 3.2.0-era, so it can only speak for what existed then. A
-    *property* the row has gained since — one the user added by hand while
-    running 3.3.0-3.3.2, when the row was all a canvas had — appears in no
-    backup entry, and seeding strictly from the backup would hide work the user
-    has been looking at for days. Those are appended visible, keeping the
-    recovered order and hidden flags for everything the backup does know.
-    Services are not treated that way: what a row gained since 3.3.0 is mostly a
-    scan's fingerprint, and holding it back is the whole point of the view.
+    ``drawn`` (read lazily from the pre-upgrade backup) maps node id to what that
+    node itself drew; it wins where it answers, else the row seeds the view.
+    Properties added since the backup stay visible; services do not. Does not commit.
     """
     nodes = list(
         (
             await db.execute(
                 select(Node).where(
-                    # A `device_id` naming a row that no longer exists cannot be
-                    # seeded from anything, and leaving it in would match this
-                    # query on every later boot — re-reading the backup file and
-                    # logging a recovery that seeds nothing. Deleting a device
-                    # leaves exactly that: SQLite runs with foreign keys off, so
-                    # the `ON DELETE SET NULL` never fires on an existing table.
+                    # Dangling device_ids (foreign keys are off) would match on every boot.
                     Node.device_id.in_(select(InventoryDevice.id)),
                     Node.display_view.is_(None),
                 )
@@ -1108,8 +812,6 @@ async def seed_node_views(
     if not nodes:
         return 0
     devices = await load_devices_for(db, nodes)
-    # Read the backup only now: on every later boot this function returns above
-    # and no file is opened at all.
     was_drawn = drawn() if drawn is not None else {}
     seeded = 0
     for node in nodes:
@@ -1117,8 +819,7 @@ async def seed_node_views(
         if device is None:  # pragma: no cover - the query already excluded these
             continue
         was = was_drawn.get(node.id)
-        # `strict`: an empty list in the backup is this canvas' real answer —
-        # it drew no service — and must not be read as "say nothing, show all".
+        # `strict`: an empty list in the backup really means "drew none".
         if was:
             view = next_view(None, view_from_facts(was), device, strict=True)
             node.display_view = _with_later_properties(view, device)
@@ -1130,33 +831,19 @@ async def seed_node_views(
 
 
 async def backfill_node_devices(db: AsyncSession) -> dict[str, int]:
-    """Link every pre-3.3.0 canvas node to a Device Inventory row.
+    """Link every pre-3.3.0 canvas node to a Device Inventory row. Non-destructive.
 
-    Non-destructive: it writes ``nodes.device_id`` and fills the inventory row,
-    and never deletes a node or a row. Two nodes on two canvases describing the
-    same host converge on one row — that convergence is the point.
-
-    Nodes are processed oldest-edit-first so that, where two canvases disagree
-    on a scalar, the most recently edited node is the last writer and wins;
-    properties and services are unioned, so nothing any canvas recorded is lost.
-
-    Reads the legacy columns with raw SQL because the model no longer declares
-    them — this runs on the boot that drops them, once. Returns counts for the
-    boot log, ``skipped`` among them: a node whose merge violates a constraint is
-    left unlinked instead of aborting the run. Does not commit.
+    Oldest edit first, so the latest edit wins a scalar; lists are unioned. A
+    node whose merge fails is skipped (and retried next boot) rather than aborting
+    the run. Returns counts for the boot log. Does not commit.
     """
     legacy = await _legacy_columns_present(db)
     if not legacy:
-        # Already migrated: the columns are gone, so nothing can be left to read.
         return {"linked": 0, "created": 0, "merged": 0, "skipped": 0}
 
     placeholders = ", ".join(legacy)
     furniture = ", ".join(f"'{t}'" for t in sorted(FURNITURE_TYPES))
-    # Linked nodes are read too, not just unlinked ones. A canvas saved while an
-    # earlier migration was stuck minted a *blank* inventory row from a UI that
-    # had no facts to show, and linked the node to it. Skipping those would count
-    # them as migrated and drop the columns that still hold their only copy of
-    # the ip, services and notes. A linked node is filled, never overwritten.
+    # Linked nodes too: an earlier stuck migration could link one to a blank row.
     rows = (
         await db.execute(
             text(
@@ -1180,11 +867,7 @@ async def backfill_node_devices(db: AsyncSession) -> dict[str, int]:
         facts["label"] = row["label"]
         facts["type"] = row["type"]
 
-        # One savepoint per node: a row the merge cannot write is dropped on its
-        # own rather than taking the whole backfill with it. Every node it does
-        # not link keeps its legacy columns, so nothing is lost and the next boot
-        # retries. The catch is deliberately broad — a node that cannot be read
-        # or written for *any* reason must not cost the others their link.
+        # One savepoint per node; broad catch so one bad node cannot block the rest.
         try:
             async with db.begin_nested():
                 node = await db.get(Node, row["id"])
@@ -1195,18 +878,13 @@ async def backfill_node_devices(db: AsyncSession) -> dict[str, int]:
                 existing = await find_device_for(
                     db, ip=facts.get("ip"), mac=facts.get("mac"), ieee=facts.get("ieee_address")
                 )
-                # A node that is already linked only has its gaps filled: whatever
-                # is on the row was written after the migration and is newer.
+                # An already linked node only fills gaps: the row is newer.
                 device = await link_facts(
                     db,
                     node,
                     facts,
                     overwrite_scalars=node.device_id is None,
-                    # The node's own columns are exactly what this canvas drew
-                    # before the upgrade, empty lists included — so they define
-                    # its view outright. Anything else the row carries (a service
-                    # a scan fingerprinted, a property another canvas added)
-                    # stays hidden here rather than appearing on every canvas.
+                    # The node's own columns are exactly what this canvas drew.
                     strict_view=True,
                 )
                 if device is None:
@@ -1239,15 +917,7 @@ async def backfill_node_devices(db: AsyncSession) -> dict[str, int]:
 async def attach_device_ids(
     db: AsyncSession, nodes_raw: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Stamp each imported node with the inventory row that already owns it.
-
-    A canvas-direct import upserts the inventory first, so the node dropped on
-    the canvas can point straight at that row instead of minting a second one
-    on the next save. Matching goes through :func:`find_device_for`, so a
-    Proxmox guest merged into a scanned row by ip/mac resolves too.
-
-    Returns new dicts — the caller's payload is left untouched.
-    """
+    """Copies of ``nodes_raw`` stamped with the inventory row each already matches."""
     stamped: list[dict[str, Any]] = []
     for node in nodes_raw:
         device = await find_device_for(

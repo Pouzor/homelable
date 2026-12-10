@@ -158,8 +158,6 @@ DEVICE_DESCRIPTION_DETAIL = (
 def _reject_device_description(node_type: str | None, description: str | None) -> None:
     """Refuse text a device node would drop: `link_facts` clears its `description`.
 
-    The field is furniture-only — a device's text lives on its inventory row. It
-    used to vanish behind a 2xx (#669); a script or MCP client now hears why.
     Empty or null passes, so a client echoing a node back still round-trips.
     `/canvas/save` keeps dropping it instead: the canvas sends the field on
     every node, and a 422 there would fail the whole save.
@@ -242,17 +240,10 @@ async def update_node(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Node not found")
     sent = body.model_dump(exclude_unset=True)
     _reject_device_description(sent.get("type") or node.type, sent.get("description"))
-    # A node can never be its own parent: the canvas' parent walks assume an
-    # acyclic tree and a self-parent row freezes the node on screen (#370).
-    # Dropped rather than rejected so the rest of the edit still lands.
+    # A self-parent is dropped (the canvas assumes an acyclic tree); the rest lands.
     if sent.get("parent_id") == node_id:
         sent.pop("parent_id")
-    # A `text` annotation is a caption, not a container. The canvas never nests
-    # anything under one, but the API is reachable without it (MCP write tools,
-    # scripts), and a device that lands there is read back as being *in* the
-    # annotation — its content is printed as the device's zone in the generated
-    # document (#446). Rejected rather than dropped: unlike a self-parent this is
-    # a wrong argument, not a slip, and the caller should hear about it.
+    # A `text` annotation is a caption, not a container: a wrong argument, so rejected.
     if sent.get("parent_id"):
         parent = await db.get(Node, sent["parent_id"])
         if parent is not None and parent.type == "text":

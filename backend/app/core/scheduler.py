@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db.database import AsyncSessionLocal
 from app.db.models import InventoryDevice, Node
+from app.services.status_broadcast import broadcast_service_status, broadcast_status
 from app.services.status_checker import check_node, check_services
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,6 @@ async def _check_single_device(
     The broadcast goes out here, as soon as the probe answers, so a canvas is
     not kept waiting on the slowest device or on the database.
     """
-    from app.api.routes.status import broadcast_status  # avoid circular import
-
     try:
         check_result = await check_node(check_method, check_target, ip)
     except Exception as exc:
@@ -81,10 +80,8 @@ async def _check_single_device(
 async def _save_check_outcomes(outcomes: list[_CheckOutcome]) -> None:
     """Persist a whole status cycle in one write transaction.
 
-    One commit per device meant as many writers queueing on SQLite's single
-    write lock as there are devices, and the ones at the back of the queue gave
-    up with "database is locked" (#539). A failure here costs the stored state
-    of one cycle, never the live one: the broadcasts have already gone out.
+    One commit per device queued writers on SQLite's lock until "database is
+    locked". The broadcasts have already gone out either way.
     """
     by_id = {o.device_id: o for o in outcomes}
     try:
@@ -165,8 +162,6 @@ async def _run_service_checks() -> None:
     """
     if not (settings.status_checker_enabled and settings.service_check_enabled):
         return
-    from app.api.routes.status import broadcast_service_status  # avoid circular import
-
     async with AsyncSessionLocal() as db:
         devices = (
             await db.execute(select(InventoryDevice).where(InventoryDevice.status != "hidden"))

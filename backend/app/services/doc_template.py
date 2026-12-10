@@ -315,7 +315,7 @@ def _guess_subnet(ip: str | None, ranges: Iterable[str] | None = None) -> str | 
     """The subnet an IPv4 address sits in. Multi-IP fields keep the first token.
 
     A configured scan range wins over the guess, so a /23 LAN reads as one
-    subnet rather than two /24s (#581); the most specific range wins when they
+    subnet rather than two /24s; the most specific range wins when they
     overlap. Outside every range, the address falls back to its own /24.
     """
     if not ip:

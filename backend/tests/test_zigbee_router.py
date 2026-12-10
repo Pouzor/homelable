@@ -1121,8 +1121,8 @@ async def test_resolve_links_targets_the_card_just_placed(db_session) -> None:
 
     from sqlalchemy import select
 
-    from app.api.routes.scan import _resolve_pending_links_for_ieee
     from app.db.models import Design, Edge, InventoryDevice, InventoryDeviceLink, Node
+    from app.services.device_approval import resolve_pending_links_for_ieee as _resolve_pending_links_for_ieee
 
     design = Design(id=str(uuid.uuid4()), name="Zigbee")
     db_session.add_all([

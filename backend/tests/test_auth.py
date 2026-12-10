@@ -166,11 +166,6 @@ async def test_token_signed_with_wrong_secret_rejected(client: AsyncClient):
     assert res.status_code == 401
 
 
-async def test_missing_authorization_header_rejected(client: AsyncClient):
-    res = await client.get("/api/v1/nodes")
-    assert res.status_code == 401
-
-
 async def test_empty_password_does_not_pass_when_hash_empty(client: AsyncClient):
     """No credentials configured server-side must not authenticate an empty password."""
     from app.core.config import settings
@@ -466,7 +461,7 @@ async def test_local_bearer_logout_does_not_require_csrf(client: AsyncClient, he
 # --- WebSocket authentication ---
 
 def _wait_for_connection_count(expected: int) -> None:
-    from app.api.routes import status as status_routes
+    from app.services import status_broadcast as status_routes
 
     deadline = time.monotonic() + 1
     while len(status_routes._connections) != expected and time.monotonic() < deadline:

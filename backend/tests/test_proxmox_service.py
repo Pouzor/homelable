@@ -440,3 +440,139 @@ async def test_token_has_permissions_assumes_ok_on_error() -> None:
     with patch.object(svc, "_get_json", new=AsyncMock(side_effect=boom)):
         # Never block a valid import on a permissions-probe failure.
         assert await svc._token_has_permissions(object()) is True
+
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://h/api2/json")
+    return httpx.HTTPStatusError("boom", request=request, response=httpx.Response(code, request=request))
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (_status_error(403), "Authentication failed — check the API token and its permissions"),
+        (_status_error(404), "Proxmox API path not found — is this a Proxmox VE host?"),
+        (_status_error(500), "Proxmox API returned HTTP 500"),
+        (httpx.ConnectError("[Errno -2] Name or service not known"), "Proxmox host could not be resolved"),
+        (httpx.ConnectError("[Errno 111] Connection refused"), "Connection refused by Proxmox host"),
+        (
+            httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+            "TLS verification failed — enable 'skip TLS verify' for self-signed certs",
+        ),
+        (httpx.ReadTimeout("timed out"), "Connection to Proxmox host timed out"),
+        (RuntimeError("PVEAPIToken=root@pam!t=supersecret rejected"), "Proxmox connection failed"),
+    ],
+)
+def test_sanitize_error_maps_each_failure_to_a_safe_message(exc: BaseException, expected: str) -> None:
+    msg = svc._sanitize_proxmox_error(exc)
+    assert msg == expected
+    assert "supersecret" not in msg
+
+
+@pytest.mark.asyncio
+async def test_get_json_returns_the_data_envelope() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"data": [{"node": "pve1"}]}))
+    async with httpx.AsyncClient(transport=transport, base_url="https://h") as client:
+        assert await svc._get_json(client, "/nodes") == [{"node": "pve1"}]
+
+
+@pytest.mark.asyncio
+async def test_get_json_raises_on_an_error_status() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(401))
+    async with httpx.AsyncClient(transport=transport, base_url="https://h") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await svc._get_json(client, "/nodes")
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_rejects_a_malformed_nodes_response() -> None:
+    with patch.object(svc, "_get_json", new=AsyncMock(return_value={"not": "a list"})), \
+            pytest.raises(ValueError, match="Malformed /nodes response"):
+        await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_wraps_http_errors_in_a_sanitized_connection_error() -> None:
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=_status_error(401))), \
+            pytest.raises(ConnectionError, match="Authentication failed"):
+        await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_keeps_offline_hosts_without_querying_their_guests() -> None:
+    calls: list[str] = []
+
+    async def fake_get_json(client, path: str):
+        calls.append(path)
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "offline"}, {"status": "online"}]
+        return []
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, edges = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    assert calls == ["/nodes"]
+    assert [n["type"] for n in nodes] == ["proxmox"]
+    assert edges == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_survives_a_failed_guest_list() -> None:
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        if path == "/nodes/pve1/qemu":
+            raise _status_error(403)
+        if path == "/nodes/pve1/lxc":
+            return [{"vmid": 200, "name": "db", "status": "stopped"}, {"name": "no-vmid"}]
+        if path == "/nodes/pve1/lxc/200/config":
+            return {"net0": "name=eth0,ip=10.0.0.6/24"}
+        return None
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    guests = [n for n in nodes if n["type"] != "proxmox"]
+    assert [(g["type"], g["ip"]) for g in guests] == [("lxc", "10.0.0.6")]
+
+
+@pytest.mark.asyncio
+async def test_fetch_inventory_ignores_a_non_list_guest_payload() -> None:
+    async def fake_get_json(client, path: str):
+        if path == "/nodes":
+            return [{"node": "pve1", "status": "online"}]
+        return {"unexpected": True}
+
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=fake_get_json)):
+        nodes, _ = await svc.fetch_proxmox_inventory("h", 8006, "u@pam!t", "sec")
+
+    assert [n["type"] for n in nodes] == ["proxmox"]
+
+
+@pytest.mark.asyncio
+async def test_test_connection_reports_a_sanitized_http_failure() -> None:
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=_status_error(401))):
+        ok, msg = await svc.test_proxmox_connection("h", 8006, "u@pam!t", "sec")
+    assert ok is False
+    assert msg == "Authentication failed — check the API token and its permissions"
+
+
+@pytest.mark.asyncio
+async def test_test_connection_turns_an_unexpected_error_into_a_generic_message() -> None:
+    with patch.object(svc, "_get_json", new=AsyncMock(side_effect=RuntimeError("token=supersecret"))):
+        ok, msg = await svc.test_proxmox_connection("h", 8006, "u@pam!t", "sec")
+    assert ok is False
+    assert msg == "Proxmox connection failed"
+
+
+def test_iface_ipv4_skips_junk_and_non_ipv4_entries() -> None:
+    assert svc._iface_ipv4("eth0") is None
+    iface = {
+        "ip-addresses": [
+            "junk",
+            {"ip-address-type": "ipv6", "ip-address": "fe80::1"},
+            {"ip-address-type": "ipv4", "ip-address": ""},
+            {"ip-address-type": "ipv4", "ip-address": "10.0.0.9"},
+        ]
+    }
+    assert svc._iface_ipv4(iface) == "10.0.0.9"

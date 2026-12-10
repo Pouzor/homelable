@@ -13,11 +13,8 @@ logger = logging.getLogger(__name__)
 class ProxmoxEndpoint(BaseModel):
     """One Proxmox VE endpoint: a standalone server or one node of a cluster.
 
-    ``name`` is optional. When set it scopes the synthetic ids of everything
-    the endpoint returns (host ``pve-node-{name}-{node}``, guest
-    ``pve-{name}-{vmid}``). Without it the ids are built from the Proxmox node
-    name alone, so two standalone servers sharing a node name (the installer
-    default is ``pve``) and a VMID overwrite each other's inventory rows.
+    ``name`` scopes the synthetic ids, so two servers both called ``pve`` do not
+    overwrite each other's rows.
     """
 
     name: str = ""
@@ -46,13 +43,9 @@ OIDC_CALLBACK_PATH = "/api/v1/auth/oidc/callback"
 
 def app_base_path_of(redirect_uri: str) -> str:
     """
-    Path the SPA is served under, read back from OIDC_REDIRECT_URI.
+    Path the SPA is served under (`VITE_BASE_PATH`), read back from OIDC_REDIRECT_URI.
 
-    The frontend can be mounted under a prefix (`VITE_BASE_PATH=/homelab/`), and the
-    backend only ever learns about it through the callback URL the operator
-    configured — `https://home.example/homelab/api/v1/auth/oidc/callback` means the
-    app lives at `/homelab/`. Always returns a path with a trailing slash; `/` when
-    the URI is unset, relative, or not a callback URL.
+    Always ends with `/`; `/` when the URI is unset, relative, or not a callback URL.
     """
     path = urlsplit(redirect_uri).path
     if not path.endswith(OIDC_CALLBACK_PATH):
@@ -64,16 +57,8 @@ def unquote_env(value: str) -> str:
     """
     Drop one matched pair of surrounding quotes from an env value.
 
-    Secrets that contain `$` (bcrypt hashes, most OIDC client secrets) have to be
-    single-quoted in `.env`, or Docker Compose eats the `$`. Compose then strips
-    those quotes itself when it reads `env_file`, and so does python-dotenv on the
-    `env_file=` path — but `podman-compose` (1.0.6) passes them through verbatim,
-    so the container receives `'$2b$12$…'`, quotes included, and every bcrypt
-    verify fails. Unwrap here rather than asking operators to quote differently
-    per container runtime.
-
-    Only a *matched* pair is removed, so a genuinely malformed value still reaches
-    the validation below instead of being silently patched up.
+    `$`-carrying secrets are single-quoted in `.env`; podman-compose passes the
+    quotes through where Docker Compose strips them.
     """
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
@@ -92,28 +77,26 @@ def _read_version() -> str:
 APP_VERSION = _read_version()
 
 
-# Every importer with an auto-sync. Each has `<kind>_sync_enabled` and
-# `<kind>_sync_interval` on Settings, persisted under those exact keys (older
-# installs' override files use them). Must match core.scheduler.SYNC_IMPORTERS.
+# Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
+# Must match core.scheduler.SYNC_IMPORTERS.
 SYNC_KINDS: tuple[str, ...] = ("proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale")
 
 
 class Settings(BaseSettings):
+    # Connection config and credentials are env-only: never persisted to
+    # scan_config.json nor returned by the API. Only auto-sync activation and
+    # import options are persisted (see load_overrides / save_overrides).
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     secret_key: str  # Required — set SECRET_KEY in .env
     sqlite_path: str = "./data/homelab.db"
-    # Uploaded media (floor plans, and future raw image uploads) live on disk,
-    # not in the DB. Defaults to a `uploads/` folder next to the SQLite DB so it
-    # sits on the same persistent Docker volume. Override with UPLOAD_DIR.
+    # Defaults to `uploads/` beside the SQLite DB (see media_dir).
     upload_dir: str = ""
     cors_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
 
-    # JWT
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 1440  # 24h
 
-    # Auth — set AUTH_USERNAME and AUTH_PASSWORD_HASH in .env
     auth_mode: Literal["local", "oidc"] = "local"
     auth_username: str = "admin"
     auth_password_hash: str = ""
@@ -130,8 +113,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> "Settings":
-        # Runtime-dependent quoting: see unquote_env. Applied to the three values
-        # that routinely contain a `$` and so get quoted in .env.
+        # The values that routinely contain a `$`.
         self.secret_key = unquote_env(self.secret_key)
         self.auth_password_hash = unquote_env(self.auth_password_hash)
         self.oidc_client_secret = unquote_env(self.oidc_client_secret)
@@ -187,113 +169,67 @@ class Settings(BaseSettings):
     # Scanner
     scanner_ranges: list[str] = ["192.168.1.0/24"]
 
-    # Phase-2 version-detection (-sV) host timeout, seconds. Bounds the version
-    # pass so a stalling TLS port (e.g. Proxmox 8006) can't hang it. Discovered
-    # ports survive a timeout regardless; raise this on slow/overlay networks.
+    # -sV host timeout (s); discovered ports survive it.
     scanner_version_host_timeout: int = 60
 
-    # Per-device deep rescan: total time budget in seconds, checked between port
-    # slices. Unprivileged nmap falls back to a connect scan (-sT), and a host
-    # that drops packets makes every filtered port wait out its RTT — the whole
-    # range against such a host runs ~20-45 min. When the budget is spent the
-    # run keeps what it found and says how much it did not reach. This is NOT an
-    # nmap --host-timeout: that one discards a host's results wholesale.
+    # Deep rescan budget (s), checked between port slices; what was found is kept.
     scanner_deep_host_timeout: int = 2700
 
-    # Deep scan — persisted defaults (overridable per-scan from the scan dialog).
-    # http_ranges: extra nmap port ranges, opt-in, no default. Probe + TLS off by default.
+    # Deep scan defaults, overridable per scan.
     scanner_http_ranges: list[str] = []
     scanner_http_probe_enabled: bool = False
     scanner_http_verify_tls: bool = False
 
-    # Status checker
     status_checker_interval: int = 60
-    # Master switch for node and service status checks. False = the checker
-    # jobs are never registered and approvals stop defaulting a device to
-    # `ping`, so the backend sends no reachability probes at all (for installs
-    # where another system owns monitoring). Env-only (STATUS_CHECKER_ENABLED):
-    # deliberately not in load_overrides/save_overrides, so the UI cannot
-    # switch it back on through scan_config.json.
+    # Master switch: off sends no probes at all. Env-only, so the UI cannot re-enable it.
     status_checker_enabled: bool = True
 
-    # Per-service status checker (independent of node checks). Off by default.
     service_check_enabled: bool = False
     service_check_interval: int = 300
 
-    # MCP service key — set MCP_SERVICE_KEY in .env
-    # Used by the MCP server to authenticate against the backend without a user password.
-    # Leave empty to disable MCP service key auth.
+    # MCP server → backend auth; empty disables it.
     mcp_service_key: str = ""
 
-    # Live view — optional read-only public canvas endpoint.
-    # Set to a random secret string to enable /api/v1/liveview?key=<value>.
-    # Leave unset (or empty) to keep the feature disabled (default).
+    # Public read-only endpoints, each disabled while its key is empty.
     liveview_key: str | None = None
 
-    # Documentation view — optional read-only public documentation space.
-    # Set to a random secret string to enable /api/v1/docsview?key=<value>.
-    # Leave unset (or empty) to keep the feature disabled (default).
-    # Its own key, deliberately not liveview_key's: an install already sharing a
-    # canvas must not start serving every document because it upgraded.
+    # Not liveview_key: sharing a canvas must not start serving every document.
     docs_view_key: str | None = None
 
-    # Homepage widget — optional read-only stats endpoint for gethomepage.
-    # Set to a random secret to enable /api/v1/stats/summary (X-API-Key header).
-    # Leave empty to keep the feature disabled (default).
     homepage_api_key: str = ""
 
-    # Git sync — push the documentation and every diagram to a git repository,
-    # on an explicit Sync. Env-only, like every connection config: the token is a
-    # credential, never persisted by the app nor returned by the API.
-    # GIT_SYNC_REPO_URL empty = the feature is off.
+    # Git sync; off while GIT_SYNC_REPO_URL is empty.
     git_sync_repo_url: str = ""
     git_sync_branch: str = "main"
-    # Folder inside the repository the sync writes to; empty = repository root.
     git_sync_path: str = ""
-    # HTTPS auth: a personal access token, sent as basic auth with this username.
     git_sync_token: str = ""
     git_sync_username: str = "git"
-    # SSH auth: path to a private key readable by the backend (a deploy key).
     git_sync_ssh_key: str = ""
     git_sync_author_name: str = "Homelable"
     git_sync_author_email: str = "homelable@localhost"
 
-    # Proxmox VE import.
-    # Token = a real credential → env/.env ONLY, never persisted by the app to
-    # scan_config.json and never returned by the API. token_id is
-    # 'user@realm!tokenname'; use a read-only PVEAuditor role.
+    # Proxmox VE. token_id is 'user@realm!tokenname' (a PVEAuditor role suffices).
     proxmox_token_id: str = ""
     proxmox_token_secret: str = ""
-    # Connection config is env-only; only the auto-sync activation is persisted.
     proxmox_host: str = ""
     proxmox_port: int = 8006
     proxmox_verify_tls: bool = True
-    # More endpoints, as a JSON list of ProxmoxEndpoint (PROXMOX_ENDPOINTS).
-    # Synced alongside the single PROXMOX_HOST endpoint above, which stays
-    # supported as-is.
+    # Extra endpoints (JSON list), synced alongside PROXMOX_HOST.
     proxmox_endpoints: list[ProxmoxEndpoint] = []
     proxmox_sync_enabled: bool = False
     proxmox_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
 
-    # Unraid import (Docker containers). Same rules as Proxmox: the API key is a
-    # credential -> env/.env ONLY, never persisted by the app and never returned
-    # by the API. Connection config is env-only; only the auto-sync activation
-    # is persisted.
+    # Unraid (Docker containers).
     unraid_api_key: str = ""
     unraid_host: str = ""
-    # Unraid serves plain HTTP unless "Use SSL/TLS" is turned on in its settings.
     unraid_use_https: bool = False
     unraid_port: int | None = None  # None = 443 for HTTPS, 80 for HTTP
     unraid_verify_tls: bool = False  # Unraid's own certificate is self-signed
     unraid_sync_enabled: bool = False
     unraid_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
-    # Import stopped containers on auto-sync / sync-now too.
     unraid_sync_include_offline: bool = True
 
-    # Zigbee2MQTT auto-sync import.
-    # MQTT credentials are secrets → env/.env ONLY, never persisted by the app to
-    # scan_config.json and never returned by the API. Only the auto-sync
-    # activation (enabled + interval) is persisted; connection config is env-only.
+    # Zigbee2MQTT.
     zigbee_mqtt_host: str = ""
     zigbee_mqtt_port: int = 1883
     zigbee_mqtt_username: str = ""
@@ -303,15 +239,12 @@ class Settings(BaseSettings):
     zigbee_mqtt_tls_insecure: bool = False
     zigbee_sync_enabled: bool = False
     zigbee_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
-    # Also import the neighbour (mesh) links on auto-sync / sync-now, not only the
-    # parent tree. Off by default — a mesh multiplies the edge count ~3x.
+    # Mesh links roughly triple the edge count, hence off by default.
     zigbee_sync_include_mesh_links: bool = False
-    # Seconds to wait for the Z2M bridge to answer a networkmap request. A mesh
-    # of 200+ devices can take several minutes to build the map, so raise this
-    # if imports fail with "Timed out waiting for networkmap response".
+    # A 200+ device mesh can take minutes to build its networkmap.
     zigbee_networkmap_timeout: int = 300
 
-    # Z-Wave JS UI (zwavejs2mqtt) auto-sync import. Same secret/env rules.
+    # Z-Wave JS UI.
     zwave_mqtt_host: str = ""
     zwave_mqtt_port: int = 1883
     zwave_mqtt_username: str = ""
@@ -323,23 +256,14 @@ class Settings(BaseSettings):
     zwave_sync_enabled: bool = False
     zwave_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
 
-    # Seconds to wait for any MQTT gateway request/response round-trip
-    # (the Z-Wave node dump today). Same rationale as the Zigbee twin above.
     mqtt_response_timeout: int = 300
 
-    # UniFi Network Controller import.
-    # Credentials are secrets → env/.env ONLY, never persisted.
-    # Accepts UNIFI_USER or UNIFI_USERNAME; UNIFI_PASS or UNIFI_PASSWORD.
+    # UniFi Network.
     unifi_username: str = Field("", alias="unifi_user", validation_alias=AliasChoices("unifi_username", "unifi_user"))
     unifi_password: str = Field("", alias="unifi_pass", validation_alias=AliasChoices("unifi_password", "unifi_pass"))
-    # API key (Network → Settings → Control Plane → Integrations). Wins over
-    # the username/password when set; the only option on a Fabric console,
-    # which holds no local users (#612).
+    # Wins over username/password; the only option on a Fabric console.
     unifi_api_key: str = ""
-    # Connection config is env-only; only the auto-sync activation and import
-    # modes are persisted. Accepts UNIFI_URL (full URL) or UNIFI_HOST (host/IP,
-    # optionally host:port). 443 is UniFi OS (UDM, UCG, Cloud Gateway); a
-    # self-hosted Network application needs UNIFI_PORT=8443.
+    # 443 is UniFi OS; a self-hosted Network application needs 8443.
     unifi_url: str = ""
     unifi_host: str = ""
     unifi_port: int = 443
@@ -347,18 +271,12 @@ class Settings(BaseSettings):
     unifi_verify_tls: bool = False
     unifi_sync_enabled: bool = False
     unifi_sync_interval: int = 3600
-    # Which controller inventories to import. Clients are opt-in: list/user
-    # holds every client ever seen and carries no IP.
+    # Clients are opt-in: the known list holds every client ever seen, without IP.
     unifi_import_infrastructure: bool = True
     unifi_import_known_clients: bool = False
     unifi_import_active_clients: bool = False
 
-    # TP-Link Omada SDN Controller import, over the controller's Open API.
-    # The client secret is a credential → env/.env ONLY, never persisted by the
-    # app and never returned by the API. Connection config is env-only; only
-    # the auto-sync activation and import modes are persisted. OMADA_ID may be
-    # left blank for a local controller, which publishes it; a cloud-based
-    # controller needs it set.
+    # TP-Link Omada (Open API). OMADA_ID is required only for a cloud controller.
     omada_url: str = ""
     omada_id: str = ""
     omada_client_id: str = ""
@@ -370,10 +288,7 @@ class Settings(BaseSettings):
     omada_import_infrastructure: bool = True
     omada_import_clients: bool = False
 
-    # Tailscale import. Credentials are secrets -> env/.env ONLY, never persisted
-    # and never returned by the API. Either an API access token or an OAuth
-    # client (id + secret, scope `devices:core:read`) — the OAuth client is
-    # preferred: it does not expire and cannot write.
+    # Tailscale: an API token or, preferred, an OAuth client (`devices:core:read`).
     tailscale_api_key: str = ""
     tailscale_oauth_client_id: str = ""
     tailscale_oauth_client_secret: str = ""
@@ -381,9 +296,7 @@ class Settings(BaseSettings):
     tailscale_tailnet: str = "-"
     tailscale_sync_enabled: bool = False
     tailscale_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
-    # Devices shared in from another tailnet. Off: they are someone else's.
     tailscale_include_shared: bool = False
-    # Import only devices carrying one of these tags (e.g. ["tag:server"]).
     # Empty imports every device.
     tailscale_tag_filter: list[str] = []
 
@@ -395,11 +308,9 @@ class Settings(BaseSettings):
         )
 
     def _unifi_target(self) -> tuple[str, int | None]:
-        """(host, port) from UNIFI_URL, else UNIFI_HOST; port is None when unset.
+        """(host, port) from UNIFI_URL, else UNIFI_HOST (which may carry a port or be a URL).
 
-        UNIFI_HOST may carry a port (`10.0.0.1:443`) or be a pasted URL — joining
-        it with UNIFI_PORT as-is built `10.0.0.1:443:8443` (#551). A bare IPv6
-        address (several colons) is left whole.
+        A bare IPv6 address is left whole; port is None when unset.
         """
         raw = (self.unifi_url or self.unifi_host).strip()
         if self.unifi_url or "://" in raw:
@@ -448,8 +359,7 @@ class Settings(BaseSettings):
         return Path(self.sqlite_path).parent / "scan_config.json"
 
     def media_dir(self) -> Path:
-        """On-disk folder for uploaded media. Sits on the same persistent
-        volume as the SQLite DB unless UPLOAD_DIR is set."""
+        """On-disk folder for uploaded media: UPLOAD_DIR, else beside the SQLite DB."""
         if self.upload_dir:
             return Path(self.upload_dir)
         return Path(self.sqlite_path).parent / "uploads"
@@ -476,11 +386,7 @@ class Settings(BaseSettings):
                 self.scanner_http_probe_enabled = bool(data["scanner_http_probe_enabled"])
             if "scanner_http_verify_tls" in data:
                 self.scanner_http_verify_tls = bool(data["scanner_http_verify_tls"])
-            # Importers: only the auto-sync activation and the importer's own
-            # options below are persisted. Connection config (hosts, ports,
-            # credentials, tls) is env-only by design — never read from or
-            # written to this file. Persisting a host here once created a dual
-            # source of truth that silently clobbered PROXMOX_HOST / UNIFI_HOST.
+            # Never connection config: it would silently override the env.
             for kind in SYNC_KINDS:
                 if f"{kind}_sync_enabled" in data:
                     setattr(self, f"{kind}_sync_enabled", bool(data[f"{kind}_sync_enabled"]))
@@ -502,15 +408,15 @@ class Settings(BaseSettings):
                 self.tailscale_include_shared = bool(data["tailscale_include_shared"])
             if "tailscale_tag_filter" in data:
                 self.tailscale_tag_filter = [str(t) for t in data["tailscale_tag_filter"] or []]
-        except Exception:
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Ignoring unreadable %s: %s", self._override_path(), exc)
 
     def save_overrides(self) -> None:
         """Persist scan config so it survives container restarts."""
         self._override_path().parent.mkdir(parents=True, exist_ok=True)
         self._override_path().write_text(json.dumps({
-            # Importers: auto-sync activation plus their own options below.
-            # Connection config and credentials are env-only, never written.
             **{
                 f"{kind}_sync_{field}": getattr(self, f"{kind}_sync_{field}")
                 for kind in SYNC_KINDS
@@ -536,13 +442,7 @@ class Settings(BaseSettings):
 
 
 def proxmox_sync_endpoints(s: Settings) -> list[ProxmoxEndpoint]:
-    """Every fully configured Proxmox endpoint, the legacy single one first.
-
-    The legacy ``PROXMOX_HOST`` / ``PROXMOX_TOKEN_*`` endpoint counts only with
-    a host and both token fields. A ``PROXMOX_ENDPOINTS`` entry repeating an
-    endpoint already listed (same host and port) is dropped, so a server is
-    never synced twice per run.
-    """
+    """Every fully configured Proxmox endpoint, PROXMOX_HOST first, without host+port repeats."""
     endpoints: list[ProxmoxEndpoint] = []
     if s.proxmox_host and s.proxmox_token_id and s.proxmox_token_secret:
         endpoints.append(ProxmoxEndpoint(

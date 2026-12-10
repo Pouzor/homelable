@@ -13,10 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 async def check_node(check_method: str, target: str | None, ip: str | None) -> dict[str, Any]:
-    """
-    Run the appropriate check and return {status, response_time_ms}.
-    status is one of: online, offline, unknown.
-    """
+    """Run the check; returns {status: online|offline|unknown, response_time_ms}."""
     if check_method == "none":
         return {"status": "online", "response_time_ms": None}
 
@@ -25,15 +22,12 @@ async def check_node(check_method: str, target: str | None, ip: str | None) -> d
     host = target or raw_ip
     if not host:
         return {"status": "unknown", "response_time_ms": None}
-    # Reject hostnames that look like CLI flags — defends ping/tcp invocations
-    # against arg-injection if a malicious admin sets target like "-O".
+    # A target like "-O" would be read as a ping option.
     if host.startswith("-"):
         logger.warning("Rejecting check target that starts with '-': %r", host)
         return {"status": "unknown", "response_time_ms": None}
 
     start = time.monotonic()
-    # Set by the ping branch when ping's own stdout gave us a real RTT; the
-    # subprocess wall-clock is meaningless there (see _ping).
     rtt_ms: int | None = None
     try:
         match check_method:
@@ -80,23 +74,13 @@ def _is_ipv6(host: str) -> bool:
         return False
 
 
-# Pulls the per-probe RTT out of ping's stdout: Unix "time=0.344 ms", Windows
-# "time<1ms", and the localized Windows wording ("temps=1ms", "Zeit=1ms") — the
-# "<number>ms" shape survives translation even though the label does not.
-# Deliberately does NOT match the Linux summary line
-# "rtt min/avg/max/mdev = 0.344/0.401/0.459/0.057 ms": after "=" the digits are
-# followed by "/", not by "ms", so the probe lines are the only matches.
+# Per-probe RTT ("time=0.344 ms", "time<1ms", localized "Zeit=1ms"); never the
+# Linux summary line, whose digits are followed by "/".
 _RTT_RE = re.compile(r"[=<]\s*([\d.,]+)\s*ms")
 
 
 def _parse_rtt_ms(output: str) -> int | None:
-    """Smallest per-probe RTT in ping's stdout, rounded to ms. None if absent.
-
-    The first probe often carries ARP resolution, so the minimum is the fairer
-    reading of the link than the first or the mean. Sub-millisecond LAN replies
-    round down to 0 — response_time_ms is an integer column, and 0 is a truer
-    answer than the ~1000 ms the subprocess wall-clock used to report.
-    """
+    """Smallest per-probe RTT in ms (the first probe often pays for ARP), or None."""
     values: list[float] = []
     for raw in _RTT_RE.findall(output):
         try:
@@ -109,23 +93,11 @@ def _parse_rtt_ms(output: str) -> int | None:
 
 
 async def _ping(host: str) -> tuple[bool, int | None]:
-    """Ping host. Returns (reachable, rtt_ms) — rtt_ms is None if unparseable.
+    """Ping host: (reachable, rtt_ms). The RTT is parsed from ping's output, not timed.
 
-    The RTT comes from ping's own stdout, never from timing the subprocess: 2
-    probes at ping's default 1 s interval take ~1 s of wall-clock however fast
-    the replies come back, so the wall-clock measures ping's pacing rather than
-    the network (issue #470).
+    Two probes, so one dropped packet does not flap a node offline. -W is in
+    seconds on Linux and milliseconds on macOS; IPv6 uses ping6 or -6.
     """
-    # Send 2 probes with a ~2s timeout so a single dropped packet or a slow
-    # device (ESPHome, IoT) doesn't flap a node offline. Success = any reply.
-    #
-    # -W flag units differ by OS:
-    #   Linux:   seconds        (-W 2   = 2s)
-    #   macOS:   milliseconds   (-W 2000 = 2s)
-    #   Windows: -w in ms       (-w 2000 = 2s)
-    #
-    # IPv6-only hosts (e.g. Alexa) never answer IPv4 ping, so target the right
-    # stack: macOS ships a separate ping6; Linux/Windows take a -6 flag.
     ipv6 = _is_ipv6(host)
     if sys.platform == "win32":
         family = ["-6"] if ipv6 else ["-4"]
@@ -140,8 +112,7 @@ async def _ping(host: str) -> tuple[bool, int | None]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
-    # communicate(), not wait(): wait() on a process whose stdout pipe fills up
-    # deadlocks, and we need that stdout to read the RTT.
+    # communicate(): wait() deadlocks once the stdout pipe fills.
     stdout, _ = await proc.communicate()
     if proc.returncode != 0:
         return False, None
@@ -149,12 +120,8 @@ async def _ping(host: str) -> tuple[bool, int | None]:
 
 
 async def _http_get(url: str, verify: bool = False) -> bool:
-    # Only the status line matters here. A plain .get() buffers the whole body
-    # first, and some endpoints stream without end (bandwidth-test endpoints,
-    # MJPEG cameras, log tails) — enough to OOM the backend. timeout=5 does not
-    # save us: httpx applies it per network operation, not to the total time
-    # spent draining a socket that keeps delivering data. stream() closes the
-    # connection on exit without draining it.
+    # stream(): only the status line matters, and an endless body (MJPEG, log
+    # tail) would OOM a plain get() — the timeout is per read, not total.
     async with (
         httpx.AsyncClient(verify=verify, timeout=5) as client,
         client.stream("GET", url, follow_redirects=True) as resp,
@@ -174,18 +141,8 @@ async def _tcp_connect(host: str, port: int) -> bool:
         return False
 
 
-# --- Per-service status checks ---
-
-# Ports that are not HTTP/web. These get NO status check — a service here stays
-# grey (unknown) rather than going red. An open TCP socket doesn't prove the
-# service is healthy, and a closed one flaps red misleadingly (e.g. SSH on a
-# box that simply firewalls 22). Only HTTP(S)-reachable services are checked.
-#
-# 515 and 9100-9107 are raw printing (LPD / JetDirect), and they are here for a
-# stronger reason than the rest: a printer treats any bytes on 9100 as a print
-# job, so a GET line makes it print a page — every 60 s, for as long as the node
-# exists. Node Exporter also lives on 9100 and loses its status check because of
-# this; a grey dot is the cheaper mistake.
+# Non-HTTP ports: never checked, they stay grey rather than flap red. 515 and
+# 9100-9107 especially — a printer prints any bytes sent to them.
 _PRINTER_PORTS = frozenset({515, *range(9100, 9108)})
 _NON_HTTP_PORTS = frozenset({
     22, 21, 23, 25, 465, 587, 53, 110, 143, 993, 995, 389, 636, 445, 514,
@@ -200,14 +157,10 @@ def _service_host(svc: dict[str, Any], host: str) -> str:
 
 
 def _parse_override(raw: str) -> tuple[str, str | None, int | None]:
-    """Split a service `host` override into (hostname, scheme, port).
+    """Split a service `host` override into (hostname, scheme, port), first host only.
 
-    Mirrors the frontend `parseHostParts`: a node can serve several domains, so
-    a service may carry its own host, optionally with a scheme and a port
-    (`blog.example.com`, `blog.example.com:8443`, `https://blog.example.com`).
+    Mirrors the frontend `parseHostParts` / `splitFirstHost`.
     """
-    # Like a node ip, an override may list several hosts — the first one wins,
-    # same as the frontend's `splitFirstHost`.
     rest = raw.split(",")[0].strip()
     scheme: str | None = None
     for prefix in ("https://", "http://"):
@@ -235,13 +188,7 @@ def _parse_override(raw: str) -> tuple[str, str | None, int | None]:
 
 
 async def check_service(svc: dict[str, Any], host: str | None) -> str:
-    """Check a single service. Returns 'online' | 'offline' | 'unknown'.
-
-    Only HTTP(S)-reachable services get a real check (an HTTP GET). Everything
-    else — SSH, databases, mail, DNS, raw TCP, UDP, port-less — stays 'unknown'
-    so it keeps its category colour instead of flashing red. An open TCP socket
-    doesn't prove a non-web service is healthy, so we don't pretend it does.
-    """
+    """Check one service: an HTTP GET for web services, 'unknown' for everything else."""
     override = str(svc.get("host") or "").strip()
     override_scheme: str | None = None
     override_port: int | None = None
@@ -258,7 +205,6 @@ async def check_service(svc: dict[str, Any], host: str | None) -> str:
     if port is None:
         port = override_port
 
-    # Non-HTTP ports (SSH 22, DB, mail, …) are never checked — keep them grey.
     if port is not None and port in _NON_HTTP_PORTS:
         return "unknown"
 
@@ -272,9 +218,7 @@ async def check_service(svc: dict[str, Any], host: str | None) -> str:
             port in _HTTPS_PORTS or "https" in name or "ssl" in name or "tls" in name
         ) else "http")
         url_host = _service_host(svc, host)
-        # A host override usually points at a reverse proxy, where the scanned
-        # port is an internal detail that would break the public URL. Only a
-        # port typed into the override itself is used.
+        # Behind a reverse proxy the scanned port is internal: only the override's own port counts.
         url_port = override_port if override else port
         url = f"{scheme}://{url_host}" + (f":{url_port}" if url_port is not None else "")
         return "online" if await _http_get(url, verify=False) else "offline"
@@ -295,8 +239,7 @@ async def check_services(
     async def _one(svc: dict[str, Any]) -> dict[str, Any]:
         async with sem:
             status = await check_service(svc, host)
-        # `host` rides along: several vhosts can share one port on one node, so
-        # port+protocol alone no longer identifies a service on the client side.
+        # Several vhosts can share one port.
         return {
             "port": svc.get("port"),
             "protocol": svc.get("protocol"),

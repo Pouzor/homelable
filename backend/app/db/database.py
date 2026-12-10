@@ -23,18 +23,14 @@ from app.core.config import APP_VERSION, settings
 logger = logging.getLogger(__name__)
 
 
-# Column additions to `rack_cables`, oldest first. `create_all` never adds a
-# column to an existing table, so each is an idempotent ALTER run at boot.
+# `create_all` never adds a column to an existing table: these ALTERs do, idempotently.
 RACK_CABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
-    # Editable annotations: a label the user can print on the canvas, plus the
-    # same free-form property records nodes carry.
     (
         "rack_cables.label_visible",
         "ALTER TABLE rack_cables ADD COLUMN label_visible BOOLEAN NOT NULL DEFAULT 0",
     ),
     ("rack_cables.properties", "ALTER TABLE rack_cables ADD COLUMN properties JSON"),
-    # Where the user dragged the annotation plate, as an offset from the run's
-    # midpoint. 0/0 is the midpoint itself — what every existing cable showed.
+    # Label plate offset from the run's midpoint.
     (
         "rack_cables.label_offset_x",
         "ALTER TABLE rack_cables ADD COLUMN label_offset_x REAL NOT NULL DEFAULT 0",
@@ -45,24 +41,16 @@ RACK_CABLE_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ),
 )
 
-# Plate colour overrides on `rack_devices` beyond the panel fill: the label and
-# the port bays. Both nullable — NULL is "let the renderer decide".
 RACK_DEVICE_COLOR_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("rack_devices.text_color", "ALTER TABLE rack_devices ADD COLUMN text_color TEXT"),
     ("rack_devices.bay_color", "ALTER TABLE rack_devices ADD COLUMN bay_color TEXT"),
 )
 
-# DDL for the documents feature that `Base.metadata.create_all` does not apply:
-# the column additions it never makes to an existing table, plus a virtual table
-# and partial indexes it cannot express at all. Shared with the test fixtures so
-# the suite runs against the same schema production boots with.
+# Documents DDL `create_all` cannot apply (column additions, FTS5, partial
+# indexes). Shared with the test fixtures.
 DOCUMENT_DDL: tuple[tuple[str, str], ...] = (
-    # `create_all` creates a missing table; it never adds a column to one that
-    # already exists. A database that met an earlier shape of `documents` — an
-    # intermediate build, a branch checked out and run before a column landed —
-    # keeps that shape forever, and every query naming the new column fails with
-    # `no such column`. So every nullable / defaulted column is (re)stated here
-    # as an idempotent ALTER, the way the `device_inventory` migrations are.
+    # Every nullable/defaulted column is restated, for databases created from an
+    # earlier shape of `documents`.
     ("documents.icon", "ALTER TABLE documents ADD COLUMN icon TEXT"),
     ("documents.parent_id", "ALTER TABLE documents ADD COLUMN parent_id TEXT"),
     ("documents.sort_order", "ALTER TABLE documents ADD COLUMN sort_order INTEGER DEFAULT 0"),
@@ -76,13 +64,9 @@ DOCUMENT_DDL: tuple[tuple[str, str], ...] = (
     ("documents.facts_snapshot", "ALTER TABLE documents ADD COLUMN facts_snapshot JSON"),
     ("documents.facts_synced_at", "ALTER TABLE documents ADD COLUMN facts_synced_at DATETIME"),
     ("documents.reviewed_at", "ALTER TABLE documents ADD COLUMN reviewed_at DATETIME"),
-    # The generated body as it was when the document was scaffolded or last
-    # reconciled. Three-way update-from-device compares `current <-> baseline <-
-    # fresh-generate`; NULL means "no baseline yet", which forces the safe side.
+    # Base of the three-way update-from-device; NULL forces the safe side.
     ("documents.baseline_body", "ALTER TABLE documents ADD COLUMN baseline_body TEXT"),
-    # Set only when a body is edited, so "never touched since it was generated"
-    # is distinguishable from "edited" — `created_at` and `updated_at` are two
-    # separate clock reads on insert and are never equal.
+    # Set only on a body edit (`created_at` and `updated_at` never compare equal).
     ("documents.edited_at", "ALTER TABLE documents ADD COLUMN edited_at DATETIME"),
     ("documents.is_homepage", "ALTER TABLE documents ADD COLUMN is_homepage BOOLEAN DEFAULT 0"),
     ("document_revisions.reason", "ALTER TABLE document_revisions ADD COLUMN reason TEXT"),
@@ -116,13 +100,7 @@ DOCUMENT_DDL: tuple[tuple[str, str], ...] = (
 
 
 async def _backfill_design_positions(conn: AsyncConnection) -> None:
-    """Give every design without a `position` one after the last positioned design.
-
-    Unpositioned rows are numbered in creation order, so an upgrade lists the
-    canvases exactly as before. Only NULLs are touched: re-running is a no-op
-    and a user's ordering is never rewritten. Numbered in Python rather than in
-    one UPDATE, whose subqueries would see the rows it is changing.
-    """
+    """Number designs without a `position`, in creation order, after the positioned ones. Idempotent."""
     try:
         top = (await conn.exec_driver_sql("SELECT MAX(position) FROM designs")).scalar()
         rows = (
@@ -140,12 +118,7 @@ async def _backfill_design_positions(conn: AsyncConnection) -> None:
 
 
 async def _try_migrate(conn: AsyncConnection, sql: str, *, label: str) -> None:
-    """Run an idempotent migration statement, logging any error.
-
-    Distinguishes 'already applied' errors (debug) from genuine failures
-    (warning) so silent corruption is avoided. Used for new in-commit
-    migrations; existing legacy ALTERs above remain wrapped in suppress.
-    """
+    """Run an idempotent migration statement: "already applied" logs at debug, anything else at warning."""
     try:
         await conn.exec_driver_sql(sql)
     except OperationalError as exc:
@@ -155,12 +128,10 @@ async def _try_migrate(conn: AsyncConnection, sql: str, *, label: str) -> None:
         else:
             logger.warning("Migration %s failed: %s", label, exc)
 
-# Ensure the data directory exists before SQLite tries to open the file
 Path(settings.sqlite_path).parent.mkdir(parents=True, exist_ok=True)
 
-# Seconds a connection waits for SQLite's write lock before giving up with
-# "database is locked". The driver's own default is 5, which a scan, a sync and
-# a status cycle landing in the same moment can outlast on slow storage.
+# Write-lock wait; the driver's 5 s default is too short when a scan, a sync and
+# a status cycle coincide on slow storage.
 SQLITE_LOCK_TIMEOUT = 30
 
 
@@ -195,10 +166,7 @@ def _backup_db() -> None:
         logger.warning("Could not create DB backup at %s", backup_path)
 
 
-# Tables renamed in 3.2.0. "Pending devices" was the scanner's word for a queue
-# of finds awaiting approval; the same rows outlive approval, are edited by hand
-# and are what a rack mounts, so the product calls them the Device Inventory.
-# Only the names moved — every column, every row and every route is unchanged.
+# Tables renamed in 3.2.0 (pending devices → Device Inventory); columns unchanged.
 _RENAMED_TABLES: list[tuple[str, str]] = [
     ("pending_devices", "device_inventory"),
     ("pending_device_links", "device_inventory_links"),
@@ -206,16 +174,10 @@ _RENAMED_TABLES: list[tuple[str, str]] = [
 
 
 async def _rename_legacy_tables(conn: AsyncConnection) -> None:
-    """Rename the pre-3.2.0 inventory tables. Must run before `create_all`.
+    """Rename the pre-3.2.0 inventory tables, before `create_all` makes empty new ones.
 
-    Order matters: `create_all` would otherwise create an empty
-    `device_inventory` beside the populated `pending_devices`, and every device
-    the user ever scanned would look lost.
-
-    Foreign keys are switched on for the rename so SQLite rewrites the
-    ``REFERENCES pending_devices`` clause in `rack_devices` too; enforcement is
-    off at runtime, so a missed rewrite costs nothing today, but it would leave
-    the schema naming a table that no longer exists.
+    Foreign keys are on during the rename so SQLite rewrites the ``REFERENCES``
+    clause in `rack_devices` too.
     """
     for old, new in _RENAMED_TABLES:
         rows = (
@@ -228,11 +190,8 @@ async def _rename_legacy_tables(conn: AsyncConnection) -> None:
         if old not in names:
             continue  # Fresh install, or already migrated.
         if new in names:
-            # A start that ran `create_all` before this migration existed left an
-            # empty new table beside the populated old one, and the app read the
-            # empty one. Clear it out of the way rather than stranding the data;
-            # a new table with rows in it means the rename already happened and
-            # something re-created the old one, which is not ours to resolve.
+            # An empty new table beside the old one is a leftover from `create_all`:
+            # drop it. A non-empty one is not ours to resolve.
             count = (await conn.exec_driver_sql(f"SELECT COUNT(*) FROM {new}")).scalar()
             if count:
                 logger.warning(
@@ -245,8 +204,7 @@ async def _rename_legacy_tables(conn: AsyncConnection) -> None:
         with suppress(OperationalError):
             await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
         await _try_migrate(conn, f"ALTER TABLE {old} RENAME TO {new}", label=f"{new}.rename")
-    # The index rides the rename under its old name; the model asks for the new
-    # one, so drop the stale duplicate rather than carrying both.
+    # The index keeps its old name through the rename; drop it for the model's.
     await _try_migrate(
         conn, "DROP INDEX IF EXISTS ix_pending_devices_ieee_address", label="device_inventory.index",
     )
@@ -257,7 +215,6 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await _rename_legacy_tables(conn)
         await conn.run_sync(Base.metadata.create_all)
-        # Add columns introduced after initial schema (idempotent)
         with suppress(OperationalError):
             await conn.exec_driver_sql("ALTER TABLE nodes ADD COLUMN container_mode BOOLEAN NOT NULL DEFAULT 0")
         with suppress(OperationalError):
@@ -315,7 +272,6 @@ async def init_db() -> None:
         with suppress(OperationalError):
             await conn.exec_driver_sql("ALTER TABLE scan_runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'ip'")
         await _try_migrate(conn, "ALTER TABLE scan_runs ADD COLUMN label TEXT", label="scan_runs.label")
-        # --- Zigbee schema migrations (logged variant per CLAUDE.md feedback) ---
         zigbee_migrations: list[tuple[str, str]] = [
             ("nodes.ieee_address", "ALTER TABLE nodes ADD COLUMN ieee_address TEXT"),
             (
@@ -364,12 +320,7 @@ async def init_db() -> None:
                     "discovered_at DATETIME"
                     ")"
                 )
-                # Carry every column the old table actually has, the way the
-                # nodes rebuild does. A hand-written list silently drops
-                # whatever it forgets — this one forgot `properties`, which
-                # wiped the Zigbee/Z-Wave attributes off every device it
-                # migrated. Intersecting with the old shape also keeps the
-                # rebuild working on a DB predating any of these columns.
+                # Copy every column the old table has; a hand-written list drops data.
                 new_cols = [
                     "id", "ip", "mac", "hostname", "os", "services",
                     "suggested_type", "status", "discovery_source",
@@ -393,9 +344,6 @@ async def init_db() -> None:
                 await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
         except OperationalError as exc:
             logger.warning("device_inventory ip-nullable rebuild failed: %s", exc)
-        # --- end Zigbee schema migrations -------------------------------------
-        # --- Electrical designs schema migrations -----------------------------
-        # Create designs table (idempotent)
         await _try_migrate(
             conn,
             "CREATE TABLE IF NOT EXISTS designs ("
@@ -407,8 +355,7 @@ async def init_db() -> None:
             ")",
             label="designs.table",
         )
-        # Add user-chosen icon to designs (idempotent), then backfill existing rows
-        # so legacy designs keep a sensible icon based on their original type.
+        # Backfill an icon from each legacy design's type.
         await _try_migrate(
             conn, "ALTER TABLE designs ADD COLUMN icon VARCHAR", label="designs.icon",
         )
@@ -420,7 +367,6 @@ async def init_db() -> None:
             await conn.exec_driver_sql(
                 "UPDATE designs SET icon = 'dashboard' WHERE icon IS NULL"
             )
-        # Seed default Network Topology design if designs table is empty
         _default_design_id = str(_uuid_mod.uuid4())
         row = await conn.exec_driver_sql("SELECT COUNT(*) FROM designs")
         count_row = row.fetchone()
@@ -435,35 +381,27 @@ async def init_db() -> None:
             row2 = await conn.exec_driver_sql("SELECT id FROM designs WHERE design_type = 'network' LIMIT 1")
             default = row2.fetchone()
             _default_design_id = default[0] if default else _default_design_id
-        # User-chosen order of the canvas list (#461). Existing rows keep the
-        # creation order they have always been listed in.
         await _try_migrate(
             conn, "ALTER TABLE designs ADD COLUMN position INTEGER", label="designs.position",
         )
         await _backfill_design_positions(conn)
 
-        # Add design_id to nodes
         await _try_migrate(
             conn, "ALTER TABLE nodes ADD COLUMN design_id VARCHAR REFERENCES designs(id)",
             label="nodes.design_id",
         )
-        # Assign existing nodes to default design
         await conn.exec_driver_sql(
             "UPDATE nodes SET design_id = ? WHERE design_id IS NULL", (_default_design_id,),
         )
 
-        # Add design_id to edges
         await _try_migrate(
             conn, "ALTER TABLE edges ADD COLUMN design_id VARCHAR REFERENCES designs(id)",
             label="edges.design_id",
         )
-        # Assign existing edges to default design
         await conn.exec_driver_sql(
             "UPDATE edges SET design_id = ? WHERE design_id IS NULL", (_default_design_id,),
         )
 
-        # Measured Zigbee link quality. It rides on the edge because that is
-        # what it measures — a link, not an endpoint (issue #496).
         await _try_migrate(
             conn, "ALTER TABLE edges ADD COLUMN lqi INTEGER",
             label="edges.lqi",
@@ -500,7 +438,6 @@ async def init_db() -> None:
                 await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
         except OperationalError as exc:
             logger.warning("canvas_state migration failed: %s", exc)
-        # --- end Electrical designs schema migrations --------------------------
 
         for label, sql in RACK_CABLE_MIGRATIONS:
             await _try_migrate(conn, sql, label=label)
@@ -509,13 +446,9 @@ async def init_db() -> None:
                 "UPDATE rack_cables SET properties = '[]' WHERE properties IS NULL"
             )
 
-        # Label and port-bay colour overrides on a mount. NULL — every existing
-        # row — keeps the renderer's defaults.
         for label, sql in RACK_DEVICE_COLOR_MIGRATIONS:
             await _try_migrate(conn, sql, label=label)
 
-        # A mount can override when its plate draws its sockets. Existing rows
-        # keep the old behaviour, which is exactly what "auto" means.
         await _try_migrate(
             conn,
             "ALTER TABLE rack_devices ADD COLUMN port_visibility TEXT NOT NULL DEFAULT 'auto'",
@@ -530,7 +463,6 @@ async def init_db() -> None:
             await conn.exec_driver_sql("ALTER TABLE edges ADD COLUMN waypoints JSON")
         with suppress(OperationalError):
             await conn.exec_driver_sql("ALTER TABLE nodes ADD COLUMN properties JSON")
-        # Migrate hardware columns → properties JSON (idempotent: only runs on nodes where properties IS NULL)
         with suppress(OperationalError):
             rows = await conn.exec_driver_sql(
                 "SELECT id, cpu_model, cpu_count, ram_gb, disk_gb, show_hardware "
@@ -552,18 +484,13 @@ async def init_db() -> None:
                     "UPDATE nodes SET properties = ? WHERE id = ?",
                     (_json.dumps(props), node_id),
                 )
-        # Inventory timestamp: last time a scan observed this node (idempotent)
         with suppress(OperationalError):
             await conn.exec_driver_sql("ALTER TABLE nodes ADD COLUMN last_scan DATETIME")
-        # Migrate animated column from boolean (0/1) to string ('none'/'snake')
         with suppress(OperationalError):
             await conn.exec_driver_sql("UPDATE edges SET animated = 'snake' WHERE animated = '1' OR animated = 1")
         with suppress(OperationalError):
             sql = "UPDATE edges SET animated = 'none' WHERE animated = '0' OR animated = 0 OR animated IS NULL"
             await conn.exec_driver_sql(sql)
-        # Multi-source discovery tags: a device found by both an IP scan and a
-        # Proxmox import carries every source. Backfill from the legacy single
-        # discovery_source so existing rows show under their filter.
         with suppress(OperationalError):
             await conn.exec_driver_sql("ALTER TABLE device_inventory ADD COLUMN discovery_sources JSON")
         with suppress(OperationalError):
@@ -571,8 +498,7 @@ async def init_db() -> None:
                 "UPDATE device_inventory SET discovery_sources = json_array(discovery_source) "
                 "WHERE discovery_sources IS NULL AND discovery_source IS NOT NULL"
             )
-        # Legacy IP-scanned rows predating discovery_source have a NULL scalar
-        # but a real IP — treat them as an ARP scan so they keep the IP tag.
+        # Rows from before discovery_source with an IP came from an ARP scan.
         with suppress(OperationalError):
             await conn.exec_driver_sql(
                 "UPDATE device_inventory SET discovery_sources = json_array('arp') "
@@ -582,8 +508,7 @@ async def init_db() -> None:
             await conn.exec_driver_sql(
                 "UPDATE device_inventory SET discovery_sources = '[]' WHERE discovery_sources IS NULL"
             )
-        # Canonicalize stored MACs (lowercase, ':' separators) so cross-source
-        # dedup can match a Proxmox NIC MAC against an ARP-scanned one by equality.
+        # Canonical MACs, so cross-source dedup can compare by equality.
         with suppress(OperationalError):
             await conn.exec_driver_sql(
                 "UPDATE device_inventory SET mac = lower(replace(mac, '-', ':')) WHERE mac IS NOT NULL"
@@ -592,10 +517,7 @@ async def init_db() -> None:
             await conn.exec_driver_sql(
                 "UPDATE nodes SET mac = lower(replace(mac, '-', ':')) WHERE mac IS NOT NULL"
             )
-        # 3.3.0 — the inventory row owns the device facts, the canvas node only
-        # owns how it is drawn. These columns receive what used to live solely on
-        # `nodes`. Additive here; `nodes` keeps its copies until the backfill has
-        # run and been verified.
+        # 3.3.0: device facts move from `nodes` to the inventory row.
         inventory_device_migrations: list[tuple[str, str]] = [
             ("device_inventory.label", "ALTER TABLE device_inventory ADD COLUMN label TEXT"),
             ("device_inventory.type", "ALTER TABLE device_inventory ADD COLUMN type TEXT"),
@@ -624,31 +546,20 @@ async def init_db() -> None:
         ]
         for label, sql in inventory_device_migrations:
             await _try_migrate(conn, sql, label=label)
-        # Backfill the columns that carry a non-NULL default in the model, so a
-        # legacy row round-trips through Pydantic without tripping the validators.
-        # The link itself: a node points at the inventory row it draws.
+        # Fill model defaults so legacy rows pass Pydantic validation.
         for label, sql in (
             ("nodes.device_id", "ALTER TABLE nodes ADD COLUMN device_id TEXT"),
             (
                 "nodes.device_id.index",
                 "CREATE INDEX IF NOT EXISTS ix_nodes_device_id ON nodes(device_id)",
             ),
-            # Which of the row's services and properties this canvas shows, and
-            # in what order. Seeded from the row further down, once the backfill
-            # has had its say — see `_seed_node_views`.
             ("nodes.display_view", "ALTER TABLE nodes ADD COLUMN display_view JSON"),
-            # A zone or a group describes no device, so it has no inventory row to
-            # keep its text on. Furniture keeps it here instead — see `Node.description`.
             ("nodes.description", "ALTER TABLE nodes ADD COLUMN description TEXT"),
-            # The device's own port numbering, per connection point (#495). Added
-            # before `_drop_legacy_node_columns`, whose rebuild copies it across.
+            # Before `_drop_legacy_node_columns`, whose rebuild copies it.
             ("nodes.port_labels", "ALTER TABLE nodes ADD COLUMN port_labels JSON"),
         ):
             await _try_migrate(conn, sql, label=label)
-        # 3.3.x — the inventory row owns the device's rack modelisation: the
-        # faceplate it wears, its size and its ports (labels, types, positions).
-        # A mount reads them at load and writes them back on save, so a device
-        # keeps the same front panel in every rack it is mounted in.
+        # 3.3.x: the inventory row owns the rack modelisation (faceplate, size, ports).
         for label, sql in (
             (
                 "device_inventory.rack_faceplate_id",
@@ -690,10 +601,6 @@ async def init_db() -> None:
         ):
             await _try_migrate(conn, sql, label=label)
 
-        # Documents. create_all makes the two tables on a fresh database; this
-        # brings an existing one up to the current shape — the columns create_all
-        # would never add, the FTS5 index and the partial uniques that keep one
-        # document per device / node / design.
         for label, sql in DOCUMENT_DDL:
             await _try_migrate(conn, sql, label=label)
 
@@ -706,9 +613,7 @@ async def init_db() -> None:
 
 
 
-# Columns `nodes` carried before 3.3.0, when a node owned the device facts. They
-# belong to `device_inventory` now; the backfill above copies them across, and
-# this rebuild removes them.
+# Device columns `nodes` carried before 3.3.0, removed once backfilled.
 _LEGACY_NODE_COLUMNS = (
     "hostname", "ip", "mac", "os", "status", "check_method", "check_target",
     "services", "notes", "cpu_count", "cpu_model", "ram_gb", "disk_gb",
@@ -751,15 +656,10 @@ _NODE_KEPT = (
 
 
 async def _relax_legacy_node_columns(conn: AsyncConnection, info: list[Any]) -> None:
-    """Make the retained legacy `nodes` columns nullable — SQLite table rebuild.
+    """Drop NOT NULL from the legacy `nodes` columns (table rebuild), keeping their values.
 
-    The 3.2.0 schema declares `status`, `services`, `properties` and
-    `show_hardware` NOT NULL with no server-side default. The 3.3.0 model no
-    longer maps them, so every INSERT omits them and SQLite rejects the row —
-    approving a device, creating a node, importing a canvas all fail with
-    ``NOT NULL constraint failed: nodes.status``. Dropping the columns is the
-    real fix, but it waits on a complete backfill; until then they have to stop
-    blocking writes. Values are preserved: only the constraint goes.
+    The model no longer writes them, so until they can be dropped every INSERT
+    would fail the constraint.
     """
     kept = [row for row in info if row[1] in _LEGACY_NODE_COLUMNS]
     if not any(row[3] for row in kept):  # PRAGMA `notnull`
@@ -777,13 +677,7 @@ async def _relax_legacy_node_columns(conn: AsyncConnection, info: list[Any]) -> 
 
 
 async def _rebuild_nodes(conn: AsyncConnection, *, columns_sql: str, copied: str, what: str) -> None:
-    """Recreate `nodes` with a new column list — SQLite cannot alter constraints.
-
-    Never fatal: a rebuild that fails leaves the table it could not replace, and
-    the boot carries on. Foreign keys go off for the swap, because `edges` and
-    `rack_devices` point at `nodes`, and back on in every case — the pragma is
-    per connection and this one returns to the pool.
-    """
+    """Recreate `nodes` with a new column list. Never fatal; foreign keys are off only for the swap."""
     try:
         await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
         # A previous attempt that failed after the create would block this one.
@@ -800,14 +694,10 @@ async def _rebuild_nodes(conn: AsyncConnection, *, columns_sql: str, copied: str
 
 
 async def _drop_legacy_node_columns() -> None:
-    """Remove the device columns from `nodes` (3.3.0) — SQLite table rebuild.
+    """Remove the device columns from `nodes` (table rebuild) once every device node is linked.
 
-    Runs only after the backfill has linked every device node to its inventory
-    row. If any non-furniture node is still unlinked the drop is skipped and
-    logged: the columns are the only remaining copy of that node's facts, and
-    losing them is not recoverable. The skip then relaxes their NOT NULL instead,
-    because the 3.3.0 model no longer writes them and the database must stay
-    insertable while the backfill is retried on later boots.
+    With any node still unlinked they hold its only copy of the facts: the drop
+    is skipped and the columns are only relaxed, to retry next boot.
     """
     async with engine.begin() as conn:
         info = (await conn.exec_driver_sql("PRAGMA table_info(nodes)")).fetchall()
@@ -840,13 +730,7 @@ async def _drop_legacy_node_columns() -> None:
 
 
 async def _backfill_node_devices() -> None:
-    """Link existing canvas nodes to their Device Inventory rows (3.3.0).
-
-    Runs outside the DDL connection because the merge is Python-side, not SQL.
-    Self-limiting: it only looks at nodes with no ``device_id``, so a second boot
-    finds nothing to do. Never fatal — a failure here leaves the canvas working
-    off its own columns, which still carry the data at this point.
-    """
+    """Link existing canvas nodes to their Device Inventory rows (3.3.0). Never fatal."""
     # Imported here: app.services imports app.db.models, which imports this module.
     from app.services.inventory_sync import backfill_node_devices
 
@@ -870,15 +754,7 @@ async def _backfill_node_devices() -> None:
 
 
 def _pre_split_backup() -> Path | None:
-    """The newest backup still holding the per-node device columns, if any.
-
-    `_backup_db` copies the database *before* the migrations of each new
-    version, so a user who upgraded to 3.3.0 has a `homelab.db.back-3.3.0`
-    carrying the last state in which `nodes` still owned its own services and
-    properties. That copy is the only record of which canvas showed what, since
-    3.3.0's backfill unioned them all onto one inventory row. Newest first: it is
-    the state closest to the upgrade, so it is what the user last saw.
-    """
+    """The newest pre-migration backup whose `nodes` still own their services and properties."""
     db_path = Path(settings.sqlite_path)
     candidates = sorted(
         db_path.parent.glob(f"{db_path.name}.back-*"),
@@ -897,12 +773,7 @@ def _pre_split_backup() -> Path | None:
 
 
 def _views_from_backup() -> dict[str, dict[str, Any]]:
-    """What each node drew, read out of the pre-3.3.0 backup. Empty when there is none.
-
-    Keyed by node id, which is a uuid and stable across every version. A backup
-    that cannot be opened, or holds nodes this database no longer has, simply
-    contributes nothing — the caller falls back to the inventory row.
-    """
+    """What each node drew, by node id, read from the pre-3.3.0 backup; empty when unusable."""
     path = _pre_split_backup()
     if path is None:
         return {}
@@ -930,25 +801,10 @@ def _views_from_backup() -> dict[str, dict[str, Any]]:
 
 
 async def _seed_node_views() -> None:
-    """Give pre-existing nodes an explicit view of their inventory row (3.3.3).
+    """Give pre-existing nodes an explicit view of their row (3.3.3). Never fatal.
 
-    Order and visibility for services and properties moved to the node, so one
-    device drawn on two canvases can be rendered two ways. A node from before
-    that has no view, and where it comes from decides whether the user gets
-    their arrangement back:
-
-    * upgrading from 3.2.0, the backfill has already seeded it from the node's
-      own columns — nothing here to do;
-    * upgrading from 3.3.0-3.3.2, those columns are gone and the row holds the
-      union of every canvas, so the view is recovered from the backup taken
-      before the 3.3.0 migration. That is the difference between a canvas coming
-      back as the user left it and coming back showing every other canvas'
-      properties;
-    * with no usable backup, the row itself is the seed: what shows today keeps
-      showing, and only what the row gains *later* is held back.
-
-    Never fatal: without a view the node simply shows the whole row, which is
-    the behaviour it has now.
+    From 3.3.0-3.3.2 the view is recovered from the pre-3.3.0 backup; without
+    one, the row seeds it.
     """
     # Imported here: app.services imports app.db.models, which imports this module.
     from app.services.inventory_sync import seed_node_views
@@ -964,21 +820,9 @@ async def _seed_node_views() -> None:
 
 
 async def _backfill_zone_size() -> None:
-    """Move a zone's size out of the custom_colors blob into the real columns.
+    """Copy a zone's size from its `custom_colors` blob into `width`/`height` where NULL.
 
-    Every node type stored its size in `nodes.width` / `nodes.height` except
-    `groupRect`, which stashed it inside the `custom_colors` JSON alongside its
-    colours. The serializer writes the columns for zones too now, so a canvas
-    saved before this upgrade would come back at the default 360x240 without
-    this backfill.
-
-    Only fills a column that is still NULL, so it cannot overwrite a size the
-    user has set since, and re-running it is a no-op. Parsed in Python rather
-    than with `json_extract`, so it does not depend on the SQLite build being
-    compiled with JSON1.
-
-    Never fatal: the reader falls back to the blob, so the worst case of a
-    failure here is that the geometry keeps coming from where it always did.
+    Parsed in Python so it does not need SQLite's JSON1. Idempotent, never fatal.
     """
     try:
         async with engine.begin() as conn:
@@ -1001,8 +845,7 @@ async def _backfill_zone_size() -> None:
                     continue
 
                 width, height = blob.get("width"), blob.get("height")
-                # A bool is an int in Python; a size that is not a real number
-                # is left alone rather than written as garbage.
+                # bool is an int in Python.
                 if not isinstance(width, int | float) or isinstance(width, bool):
                     width = None
                 if not isinstance(height, int | float) or isinstance(height, bool):
@@ -1024,26 +867,10 @@ async def _backfill_zone_size() -> None:
 
 
 async def _repair_self_parent_nodes() -> None:
-    """Detach any node that is recorded as its own parent.
+    """Clear ``parent_id`` on nodes recorded as their own parent.
 
-    Several write paths could persist ``parent_id = id`` before the guards
-    added alongside this repair: a YAML import resolving a parent by a label
-    that mapped back to the node, the node dedupe re-pointing a canonical node
-    that had been nested under one of its own duplicates, and any client PATCH
-    or canvas save, neither of which validated it (#370).
-
-    The row is fatal on the canvas: the parent walks assume an acyclic tree, so
-    dragging the node overflowed the stack inside the change reducer and the
-    move was silently dropped — the node selected but would not move. It also
-    renders unparented, so it sits wherever its stored coordinates put it
-    rather than inside the container it appears to belong to.
-
-    Clearing the column is the only safe repair: the real parent is not
-    recoverable from the row, and NULL simply returns the node to the top level
-    where the user can re-nest it. Idempotent — a second run matches nothing.
-
-    Never fatal: a failure here leaves the row as it was, and the runtime cycle
-    guards keep the canvas usable either way.
+    Such a node breaks the canvas's tree walks (a drag overflows the stack), and
+    its real parent is unrecoverable. Idempotent, never fatal.
     """
     try:
         async with engine.begin() as conn:
@@ -1065,16 +892,7 @@ async def _repair_self_parent_nodes() -> None:
 
 
 async def _reindex_documents_fts() -> None:
-    """Rebuild the document search index from the documents table.
-
-    The index is maintained on every write, so this only has to catch up the
-    rows a write path could not have seen: the first boot after the feature
-    lands, a restored backup, or a hand-edited database. Cheap enough to run on
-    every boot — it does nothing once the counts already match.
-
-    Never fatal: SQLite may be built without FTS5, in which case the search
-    endpoint falls back to LIKE and this is a no-op.
-    """
+    """Rebuild the document search index when its count drifts (restore, hand edit). Never fatal."""
     try:
         async with engine.begin() as conn:
             indexed = (await conn.exec_driver_sql("SELECT COUNT(*) FROM documents_fts")).scalar_one()

@@ -1,31 +1,13 @@
-"""Reconcile a device document against the live device facts — the engine
-behind "Update from device".
+"""Three-way merge behind "Update from device". Pure: nothing here touches the database.
 
-``regenerate`` throws the body away, so it is only right for a user who wants a
-fresh document. The everyday need is different: the device moved on, and the
-document should keep up without losing the notes, annotations and reformatting
-the user added around the generated sections. This module is that path, built
-on a three-way comparison:
+* **baseline** — the body generated at the last sync (``doc.baseline_body``),
+  with ``doc.facts_snapshot`` as fallback for the tables it can rebuild;
+* **current** — the body the user has now;
+* **new** — a fresh generation from the live device.
 
-* **baseline** — the body recorded at the last sync (``doc.baseline_body``),
-  with ``doc.facts_snapshot`` as a fallback for the tables it can reconstruct
-  (the Device Information cells, Hardware and Properties);
-* **current** — the body the user has *now*, manual edits included;
-* **new** — a freshly generated body from the live device.
-
-Comparing current vs new alone cannot tell a device change from a user edit. A
-fact that reads the same in current as in baseline was never touched by the
-user, so the device's new value can be applied without asking; a fact the user
-changed *and* the device changed is a conflict the user must resolve (keep /
-take the device / write their own). User-owned sections — Configuration,
-Operations, Troubleshooting, Dependencies, Changelog, Notes, the preamble, any
-heading this module does not know — are never touched. Where the baseline
-cannot reconstruct what a fact used to say, the module is deliberately
-conservative: the user decides rather than risking a silent overwrite.
-
-Nothing here writes to the database. It turns three bodies, the old device
-facts and optional resolutions into a proposed body plus the list of changes
-and the decisions behind them.
+A fact unchanged since the baseline takes the device value automatically; one
+the user *and* the device changed is a conflict to resolve. User-owned sections
+are never touched, and an unreconstructable baseline means the user decides.
 """
 
 import hashlib
@@ -56,8 +38,7 @@ class _SectionAction(Enum):
     SKIP = "skip"
     REMOVE = "remove"
 
-# The rows of the generated Device Information table, mapped to the words a
-# decision surface should use for them ("IP" is not an IP *address*).
+# Device Information rows, mapped to the words the UI uses for them.
 _INFO_ROWS = (
     ("Type", "Type"),
     ("Vendor / Model", "Vendor / Model"),
@@ -77,13 +58,8 @@ _DEVICE_SECTIONS = ("Hardware", "Physical location", "Properties", "Services", "
 # The table of facts every generated device document opens with.
 _DEVICE_INFO_HEADING = "Device Information"
 
-# Section names that own their block: the generated ones plus the user-owned
-# sections that end a generated document. A block boundary is one of these, the
-# device-name H1, or any level-2 heading (a user's free `## Something` must not
-# be swallowed by the section above it). Anything else — the `### <service>` sub
-# blocks under Services, `### Start / stop` under Operations, an arbitrary
-# `###` decoration — stays inside the block that hosts it, which is exactly what
-# lets a whole generated section be compared and replaced in one piece.
+# Headings that own their block (with the H1 and any `##`); deeper headings stay
+# inside their host block, so a generated section is compared as one piece.
 _SECTION_NAMES = frozenset((_DEVICE_INFO_HEADING, *_DEVICE_SECTIONS))
 _USER_SECTION_NAMES = frozenset(
     ("Configuration", "Operations", "Troubleshooting", "Dependencies", "Changelog", "Notes")
@@ -103,12 +79,7 @@ class Block:
 
 @dataclass
 class Change:
-    """One fact or section whose disposition the preview surfaces.
-
-    ``status`` is ``same``, ``auto`` or ``conflict``. A conflict carries a
-    resolution once the user has decided, and that resolution changes what the
-    merged body holds for it.
-    """
+    """One fact or section the preview surfaces, with its status and, for a conflict, its resolution."""
 
     id: str
     name: str
@@ -149,7 +120,6 @@ class Result:
         return [c for c in self.changes if c.status == CONFLICT and not c.resolution]
 
 
-# ── parsing ─────────────────────────────────────────────────────────────────
 
 
 def _norm(text: str | None) -> str:
@@ -167,14 +137,7 @@ def _or_none(text: str | None) -> str | None:
 
 
 def split_blocks(body: str) -> list[Block]:
-    """The body as a list of blocks.
-
-    The preamble comes first, then one block per section. A block boundary is a
-    heading that owns its block (a generated section, a user section, the
-    device-name H1) or any level-2 heading; everything between two such
-    boundaries — including nested ``###`` subheadings such as the per-service
-    entries under ``## Services`` — stays inside the block that hosts it.
-    """
+    """The body as blocks: the preamble, then one per owning heading (see ``_ALL_SECTION_NAMES``)."""
     blocks: list[Block] = []
     current = Block(level=0, heading=None, lines=[])
     for line in body.splitlines():
@@ -207,11 +170,9 @@ def _first_h1(blocks: list[Block]) -> str | None:
 
 
 def _parse_heading(line: str) -> tuple[int, str] | None:
-    """The (level, name) of a `#`–`###` heading line, or None for anything else.
+    """The (level, name) of a `#`–`###` heading line, or None.
 
-    Parsed by hand rather than with a regex: the body is user-written, and a
-    lazy group between two whitespace runs backtracks quadratically on a long
-    run of spaces.
+    Parsed by hand: a regex backtracks quadratically on a long run of spaces.
     """
     rest = line.lstrip("#")
     level = len(line) - len(rest)
@@ -274,28 +235,17 @@ def _table_rows(text: str) -> list[tuple[str, str]]:
 
 
 def _first_cells(rows: list[tuple[str, str]]) -> dict[str, str]:
-    """Label → cell for the first (representational) row of the table.
-
-    The first copy of a duplicated label provides the ``documented`` cell of
-    the change surfaced for it; it is *not* treated as "the generated row".
-    Duplicates are ambiguous and therefore require an explicit decision — the
-    proposed body never guesses which copy is which (see ``_rebuild_info_table``).
-    """
+    """Label → cell, first copy of a duplicated label (duplicates always need a decision)."""
     cells: dict[str, str] = {}
     for label, value in rows:
         cells.setdefault(label, value)
     return cells
 
 
-# ── baseline reconstruction from the old device facts ──────────────────────
 
 
 def _info_old_cell(snapshot: dict[str, Any] | None, label: str) -> str | None:
-    """What a Device Information cell read at snapshot time, if reconstructable.
-
-    ``None`` means the snapshot cannot say — the reconcile then treats the fact
-    conservatively (the user decides if current and device values differ).
-    """
+    """What a Device Information cell read at snapshot time, or ``None`` when unknowable."""
     if not snapshot:
         return None
     if label == "Type":
@@ -373,7 +323,6 @@ def _properties_old_content(snapshot: dict[str, Any] | None) -> str | None:
     return "\n".join(["| Key | Value |", "|---|---|", *rows])
 
 
-# ── the three-way decision ──────────────────────────────────────────────────
 
 
 def decide(cur: str | None, old: str | None, new: str | None) -> str:
@@ -410,7 +359,6 @@ def _inform_closed_change(change: Change, resolutions: dict[str, Resolution]) ->
         change.custom = resolution.custom
 
 
-# ── the reconcile ───────────────────────────────────────────────────────────
 
 
 def reconcile(
@@ -420,13 +368,7 @@ def reconcile(
     snapshot: dict[str, Any] | None = None,
     resolutions: list[Resolution] | None = None,
 ) -> Result:
-    """Merge ``current`` up to the device's current facts.
-
-    ``baseline_body`` is the body recorded at the last sync; ``snapshot`` backs
-    it up for the tables it can reconstruct. ``resolutions`` settle conflicts;
-    anything left open keeps the user's text in the proposed body, so a preview
-    reads like a draft, not a guess.
-    """
+    """Merge ``current`` up to the device's facts; an unresolved conflict keeps the user's text."""
     by_id = {r.id: r for r in (resolutions or [])}
     new_blocks = split_blocks(new)
     baseline_blocks = split_blocks(baseline_body) if baseline_body else []
@@ -437,7 +379,7 @@ def reconcile(
         changes.append(change)
         return change
 
-    # ── Device name ─────────────────────────────────────────────────────────
+    # Device name
     new_name = _first_h1(new_blocks) or ""
     cur_name = _first_h1(split_blocks(current))
     old_name = (snapshot or {}).get("label") if snapshot else None
@@ -453,7 +395,7 @@ def reconcile(
         )
     )
 
-    # ── Document title in frontmatter — decided independently of the H1 ────
+    # Frontmatter title, decided independently of the H1
     current_blocks = split_blocks(current)
     cur_title = _frontmatter_title(next((b for b in current_blocks if b.level == 0), None))
     old_title = _frontmatter_title(next((b for b in baseline_blocks if b.level == 0), None))
@@ -472,7 +414,7 @@ def reconcile(
         )
     )
 
-    # ── Device Information rows ─────────────────────────────────────────────
+    # Device Information rows
     cur_info = _find(current_blocks, "Device Information")
     new_info = _find(new_blocks, "Device Information")
     baseline_info = _find(baseline_blocks, "Device Information")
@@ -501,10 +443,7 @@ def reconcile(
                 new_cell,
             )
             if (row_counts.get(label, 0) > 1 or info_heading_count > 1) and status == AUTO:
-                # A duplicated label or duplicate Device Information heading is
-                # ambiguous: which row or table is the generator's own copy is
-                # unknowable, so never auto-apply to a guess; surface an
-                # explicit decision instead.
+                # Duplicates are ambiguous: ask rather than guess.
                 status = CONFLICT
             change = add(
                 Change(
@@ -533,7 +472,7 @@ def reconcile(
                     )
                 )
 
-    # ── generated sections ──────────────────────────────────────────────────
+    # Generated sections
     section_counts: dict[str, int] = {}
     for block in current_blocks:
         if block.heading is not None and block.heading in _DEVICE_SECTIONS:
@@ -572,9 +511,7 @@ def reconcile(
             )
         )
         if section_counts.get(name, 0) > 1 and status == AUTO:
-            # A duplicated heading is ambiguous: the generator's own copy is
-            # unknowable, so never overwrite a guessed first block; surface an
-            # explicit decision instead.
+            # Duplicates are ambiguous: ask rather than guess.
             status = CONFLICT
         section_changes[name] = add(
             Change(
@@ -588,12 +525,10 @@ def reconcile(
             )
         )
 
-    # ── Device Information handled sectionally when the user dropped the table ─
+    # Device Information, when the user dropped the table
     info_table_change: Change | None = None
     if new_info is not None and cur_info is None:
-        # A recorded baseline that lacks this block proves it was absent.  An
-        # absent baseline, though, is not proof that this is a newly added
-        # section: a legacy document may have deleted the table deliberately.
+        # Only a recorded baseline proves absence; a legacy doc may have deleted it.
         old_text = (
             None
             if baseline_body is not None and baseline_info is None
@@ -634,7 +569,6 @@ def reconcile(
     return Result(changes=changes, proposed_body=proposed, summary=_summarise(changes))
 
 
-# ── assembling the merged body ──────────────────────────────────────────────
 
 
 def _assemble(
@@ -770,17 +704,9 @@ def _explicit_row_resolution(change: Change | None) -> bool:
 
 
 def _rebuild_info_table(block: Block, info_changes: dict[str, Change]) -> None:
-    """Rebuild the Device Information rows according to the decisions.
+    """Rebuild the Device Information data rows in place, appending new labels when decided.
 
-    The non-data lines (the header and separator of the table, and the blank
-    lines around them) stay exactly where they are; the data rows are replaced
-    in place, and a label the device has but the document does not is appended
-    at the end of the table when its decision calls for it.
-
-    A duplicated label is ambiguous — which row is the generator's own copy is
-    unknowable. Every copy is kept byte for byte, silently, and only an
-    explicit device/custom decision writes the first copy; nothing ever guesses
-    which duplicate is "the" row.
+    Duplicated labels are kept byte for byte; only an explicit decision writes the first copy.
     """
     counts: dict[str, int] = {}
     content = _content(block)
@@ -944,16 +870,10 @@ def _set_frontmatter_title(block: Block, title: str) -> None:
     lines.insert(close_index, rendered)
 
 
-# ── summary & fingerprint ───────────────────────────────────────────────────
 
 
 def _updated(change: Change) -> str:
-    """One line for a value taken from the device.
-
-    A field's new value is short enough to quote. A section's is a whole block
-    of markdown — a table collapsed onto one line reads as noise — so it is
-    named, not quoted.
-    """
+    """One line for a value taken from the device: a field is quoted, a section only named."""
     if not change.device:
         return f"{change.name} removed"
     if change.kind == "section":
@@ -984,14 +904,7 @@ def preview_id(
     baseline_body: str | None = None,
     live: dict[str, Any] | None = None,
 ) -> str:
-    """Stable id for a preview, so a stale save is rejected instead of overwriting.
-
-    Binds the latest ``updated_at``, the facts the preview was computed against,
-    the body it began from, the generation baseline and the live device facts,
-    render context and generated body the proposal was computed from: any of
-    them moving since the modal opened means a new preview is needed before the
-    resolution can be saved.
-    """
+    """Stable id over every input of a preview, so a save against a stale one is rejected."""
     material = {
         "updated_at": updated_at,
         "snapshot": snapshot,

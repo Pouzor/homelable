@@ -11,6 +11,13 @@ os.environ.setdefault("AUTH_PASSWORD", "admin")
 from app.main import app  # noqa: E402
 
 
+@pytest.fixture(scope="session")
+def anyio_backend():
+    # The server only ever runs on asyncio; anyio would otherwise repeat every
+    # test on each backend it finds installed.
+    return "asyncio"
+
+
 @pytest.fixture
 def api_key():
     return "test_key"

@@ -117,15 +117,6 @@ def _services(raw: Any) -> list[RackServiceInfo]:
     return out
 
 
-def _ip_tokens(ip: str | None) -> list[str]:
-    """Split a device ``ip`` field into individual addresses.
-
-    Mirrors the scan routes: the canvas stores multiple addresses in one
-    comma-separated string, so matching must compare per-address.
-    """
-    return [t.strip() for t in ip.split(",") if t.strip()] if ip else []
-
-
 def _rack_model(device: InventoryDevice) -> dict[str, Any] | None:
     """The rack modelisation the inventory row owns, or None when never modelled.
 

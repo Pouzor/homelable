@@ -1,21 +1,8 @@
 """Documents — the markdown documentation space.
 
-A document is either a page or a folder in the Library tree, or it describes one
-thing elsewhere in the app: a Device Inventory row, a piece of canvas furniture
-(a zone, a group), or a whole canvas. The tree the user navigates is *not* stored
-here: device documents are pivoted client-side by zone, subnet, type and so on,
-because every one of those groupings is derivable from data the frontend already
-holds and re-pivoting must be instant.
-
-The generated header is written once, at creation; `GET /blocks` hands the editor
-a freshly generated section on request, and `facts_snapshot` is what lets the UI
-say the device has moved on since the document was written. The one flow that
-rewrites a body is `POST /{id}/update-from-device`, and only through the guided
-three-way merge of `app.services.doc_reconcile`: nothing is overwritten unless
-the device simply moved on (automatic) or the user resolved the conflict
-explicitly. `baseline_body` records the body that was *generated* at the last
-sync — never the merged one — so a value the user deliberately kept is surfaced
-again when the device moves on once more.
+The device-document tree is pivoted client-side (zone, subnet, type…). The
+generated header is written once; the only flow that rewrites a body is
+update-from-device, through the three-way merge of `doc_reconcile`.
 """
 
 import re
@@ -79,11 +66,7 @@ from app.services.doc_tree import (
 
 router = APIRouter()
 
-# The furniture a device can sit *in*, and so be located by. Deliberately not
-# `inventory_sync.FURNITURE_TYPES`, which answers a different question: a `text`
-# annotation is furniture — it draws no device — but it is a caption, not a
-# place, and its content is nobody's zone name (#446). A device parented in one
-# keeps walking up to the zone that really holds it, if there is one.
+# Furniture a device can sit *in* — not `text`, a caption rather than a place.
 _ZONE_TYPES = {"group", "groupRect"}
 
 _INTERVAL = re.compile(r"^\s*(\d+)\s*([dwmy])\s*$", re.IGNORECASE)
@@ -110,11 +93,7 @@ def _parse_interval(raw: Any) -> timedelta | None:
 
 
 def _apply_body(doc: Document, body: str) -> None:
-    """Store a body and refresh the frontmatter/tags cache from it.
-
-    The body is the source of truth — it is what exports to disk — so the two
-    JSON columns are only ever derived from it, never edited on their own.
-    """
+    """Store a body and refresh the frontmatter/tags cache derived from it."""
     doc.body = body
     frontmatter = parse_frontmatter(body)
     doc.frontmatter = frontmatter
@@ -122,13 +101,7 @@ def _apply_body(doc: Document, body: str) -> None:
 
 
 async def _adopt_frontmatter_title(db: AsyncSession, doc: Document) -> None:
-    """Follow the name the body gives, since the body is what the user edits.
-
-    `title:` in the frontmatter is the only place a document is named — there is
-    no rename field anywhere in the UI — so a row that kept the title it was
-    created with went stale the moment someone edited that line, and the tree
-    went on showing the old name.
-    """
+    """Take the title from the frontmatter, the only place a document is named."""
     front = doc.frontmatter if isinstance(doc.frontmatter, dict) else {}
     title = front.get("title")
     if not isinstance(title, str) or not title.strip() or title.strip() == doc.title:
@@ -154,13 +127,9 @@ async def _record_revision(db: AsyncSession, doc: Document, reason: str) -> None
 
 
 async def _device_contexts(db: AsyncSession, device_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Zone, rack placement and canvas neighbours for a batch of devices.
+    """Zone, rack placement and canvas neighbours (each optional) for a batch of devices.
 
-    All three are optional: a device may be on no canvas, in no rack and in no
-    zone, and the template drops those sections rather than printing them empty.
-
-    The query count depends on how deep the zones nest, not on how many devices
-    are asked for — the document list resolves every drifted device at once.
+    Queries scale with zone nesting depth, not with the number of devices.
     """
     contexts: dict[str, dict[str, Any]] = {
         device_id: {"zone_label": None, "rack": None, "connections": []} for device_id in device_ids
@@ -176,8 +145,7 @@ async def _device_contexts(db: AsyncSession, device_ids: list[str]) -> dict[str,
         if node.device_id is not None:
             node_of.setdefault(node.device_id, node)
 
-    # Walk every parent chain one level per query until each device has met a
-    # zone, run out of parents or looped.
+    # One query per nesting level, until each chain meets a zone, ends or loops.
     known: dict[str, Node] = {}
     cursor = {device_id: node.parent_id for device_id, node in node_of.items() if node.parent_id}
     seen: dict[str, set[str]] = {device_id: set() for device_id in cursor}
@@ -265,8 +233,7 @@ async def _scaffold_body(db: AsyncSession, doc: Document, template_id: str | Non
             return
     if template_id == TEMPLATE_HOMEPAGE:
         designs = (await db.execute(select(Design).order_by(*LIST_ORDER))).scalars().all()
-        # Filtered here, not in SQL: a document being created has no id until it
-        # is flushed, and `id != NULL` matches nothing.
+        # Not in SQL: an unflushed document has no id, and `id != NULL` matches nothing.
         docs = [d for d in (await db.execute(select(Document))).scalars().all() if d is not doc]
         devices = (
             await db.execute(select(InventoryDevice).where(InventoryDevice.status != "hidden"))
@@ -284,19 +251,10 @@ async def _scaffold_body(db: AsyncSession, doc: Document, template_id: str | Non
 async def _drifted_ids(
     db: AsyncSession, pairs: list[tuple[Document, InventoryDevice | None]]
 ) -> set[str]:
-    """The documents whose device has moved on in a way they do not show yet.
+    """The documents whose device has moved on in a way the body does not show yet.
 
-    The comparison lives on the server rather than in the UI because
-    `facts_snapshot` is the server's own shape — `label` and `type` are stored
-    through their fallbacks and `properties` as a flat map — so nothing else
-    can compare it to a device row correctly. Same rule as the coverage count.
-
-    A snapshot that differs is necessary, not sufficient: the body may already
-    say what the device says now (the user wrote it, or the snapshot predates a
-    fact the body was generated with). "Update from device" would then have
-    nothing to offer, so the document is not flagged — the merge itself decides.
-    Only those candidates pay for a generated body, and their render contexts
-    are fetched together.
+    A changed snapshot only makes a candidate; the merge decides, since the body
+    may already say what the device says now.
     """
     candidates = [
         (doc, device)
@@ -351,12 +309,7 @@ async def _reconcile_document(
     generated: str,
     snapshot: dict[str, Any] | None,
 ) -> Result:
-    """The three-way merge of the live body against a fresh generation.
-
-    ``generated`` is the body the proposal is computed from — the caller has
-    already fetched the device context once and must pass the same body it will
-    record as the new baseline, so the merge never straddles two context reads.
-    """
+    """The three-way merge of the live body against ``generated``, the body later saved as baseline."""
     return reconcile(
         current=doc.body or "",
         new=generated,
@@ -367,34 +320,18 @@ async def _reconcile_document(
 
 
 async def _generated_body(db: AsyncSession, device: InventoryDevice) -> tuple[dict[str, Any], str]:
-    """The render context for a device and the body it generates, fetched once.
-
-    Both the preview token and the saved baseline are derived from this single
-    snapshot, so the proposal and the recorded baseline can never come from two
-    different device contexts.
-    """
+    """A device's render context and generated body, fetched once for both preview and baseline."""
     context = await _device_context(db, device.id)
     return context, render_device_document(device, **context)
 
 
 def _live_binding(device: InventoryDevice, context: dict[str, Any], generated: str) -> dict[str, Any]:
-    """The live inputs a proposal was computed from.
-
-    Binds the facts, the render context and the generated body itself — a
-    rendered-only change such as a service URL override or the migrated notes
-    would otherwise slip the fact-level bindings.
-    """
+    """The live inputs a proposal was computed from, generated body included."""
     return {"facts": facts_snapshot(device), "context": context, "generated": generated}
 
 
 def _preview_payload(doc: Document, result: Result, live: dict[str, Any]) -> UpdatePreviewResponse:
-    """The wire shape of a merge result, the preview id included.
-
-    The id binds the very inputs the merge began from — the document's `updated_at`,
-    the snapshot, the baseline, the body and the live device facts, context and
-    generated body the proposal was computed from — so a save is only valid
-    against the exact preview it was computed from.
-    """
+    """A merge result on the wire; its preview id binds every input, so a save matches its preview exactly."""
     return UpdatePreviewResponse(
         preview_id=preview_id(
             doc.updated_at.isoformat(),
@@ -410,7 +347,6 @@ def _preview_payload(doc: Document, result: Result, live: dict[str, Any]) -> Upd
     )
 
 
-# ── list / read ─────────────────────────────────────────────────────────────
 
 
 @router.get("", response_model=list[DocumentSummary])
@@ -427,9 +363,6 @@ async def list_documents(
 ) -> list[DocumentSummary]:
     query = select(Document)
     if orphaned:
-        # Deleting a device, node or design nulls the link (ON DELETE SET NULL,
-        # or by hand in the purge paths) but keeps the document, with nothing
-        # left to reach it from: this is how a cleanup finds them.
         query = query.where(
             or_(
                 and_(Document.kind == "device", Document.device_id.is_(None)),
@@ -473,7 +406,6 @@ async def coverage(
         doc = by_device.get(device.id)
         if doc is None:
             continue
-        # Never edited since it was generated: the template is all there is.
         if doc.edited_at is None and doc.reviewed_at is None:
             header_only += 1
         if doc.id in drifted_ids:
@@ -535,11 +467,7 @@ async def generated_block(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> dict[str, str]:
-    """Render one generated section, for the editor's `/` insert menu.
-
-    This is the counterpart to generating the header only once: the user can
-    always pull a fresh block in, but nothing pushes one at them.
-    """
+    """Render one generated section, for the editor's `/` insert menu."""
     if block not in BLOCKS:
         raise HTTPException(400, f"block must be one of {sorted(BLOCKS)}")
     device = await db.get(InventoryDevice, device_id)
@@ -578,8 +506,6 @@ async def export_documents(
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            # The browser reads the name from the header, and a cross-origin
-            # fetch cannot see it unless it is exposed.
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
@@ -632,21 +558,12 @@ async def list_backlinks(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> list[BacklinkHit]:
-    """The documents whose body links here.
-
-    Answered on the server because the browser only holds document *metadata* —
-    the list endpoint carries no bodies, and loading every body to invert the
-    links client-side would trade a small query for a large download on every
-    open.
-    """
+    """The documents whose body links here (the client holds no bodies)."""
     doc = await db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
 
-    # Every document is loaded because every one is a possible *target* of a
-    # link — a bare `[[VLAN plan]]` resolves by title. Only the bodies carrying
-    # `[[` are walked as sources, and the inventory is fetched only when a
-    # `[[device:…]]` is actually in play.
+    # Every document is a possible target (`[[VLAN plan]]` resolves by title).
     docs = list(
         (
             await db.execute(select(Document).order_by(Document.sort_order, Document.title))
@@ -694,7 +611,6 @@ async def get_revision(
     )
 
 
-# ── write ───────────────────────────────────────────────────────────────────
 
 
 @router.post("", response_model=DocumentResponse, status_code=201)
@@ -802,8 +718,7 @@ async def update_document(
         if sent["is_homepage"] and doc.kind != "page":
             raise HTTPException(400, "Only a page can be the homepage")
         if sent["is_homepage"] and not doc.is_homepage:
-            # Cleared and flushed first: the partial unique index would refuse a
-            # second homepage even for the instant between the two writes.
+            # Flushed first: the unique index refuses two homepages even briefly.
             await db.execute(
                 update(Document).where(Document.is_homepage.is_(True)).values(is_homepage=False)
             )
@@ -815,10 +730,7 @@ async def update_document(
         device = await db.get(InventoryDevice, doc.device_id)
         if device is not None:
             context = await _device_context(db, doc.device_id)
-            # Accepting the current facts also moves the merge baseline onto the
-            # body those facts *would* generate, so the next device change is
-            # still compared from a truthful common ancestor — the banner is
-            # dismissed, the safety of the three-way merge is not.
+            # The baseline moves too, so the next merge has a truthful ancestor.
             doc.baseline_body = render_device_document(device, **context)
             doc.facts_snapshot = facts_snapshot(device)
             doc.facts_synced_at = _now()
@@ -861,12 +773,7 @@ async def regenerate_document(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> DocumentResponse:
-    """Throw the body away and scaffold it again from what the database holds.
-
-    The one place that overwrites a body the user owns, so it is only ever
-    reached from an explicit confirmation. The replaced body is snapshotted
-    first, which makes the whole thing undoable from the history list.
-    """
+    """Re-scaffold the body from the database; the old body goes to history first."""
     doc = await db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
@@ -877,7 +784,6 @@ async def regenerate_document(
 
     await _record_revision(db, doc, "regenerate")
     await _scaffold_body(db, doc, doc.template_id)
-    # Back to a freshly generated document: nothing of the user's is left in it.
     doc.edited_at = None
     await db.flush()
     await doc_search.index_document(db, doc)
@@ -893,15 +799,7 @@ async def preview_device_update(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> UpdatePreviewResponse:
-    """Preview an update-from-device without changing anything.
-
-    The device document is re-rendered from the live facts and merged against
-    the body the user owns. The response is read-only: a changed device value
-    the user never touched is offered for automatic application, a value both
-    sides changed is a conflict to resolve, and the user's prose is untouched.
-    The caller folds resolutions in as they are chosen, so the previewed body is
-    always the server's merge rather than a local approximation.
-    """
+    """Preview an update-from-device (read-only): automatic changes, conflicts, and the merged body."""
     doc = await db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
@@ -924,18 +822,11 @@ async def apply_device_update(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> DocumentResponse:
-    """Apply a preview the user has reviewed.
+    """Apply a reviewed preview, recomputed with the given resolutions.
 
-    The merge is recomputed from the current state with the given resolutions,
-    so whatever the modal showed last is exactly what lands. The echoed
-    `preview_id` guards the flow: if the document or the device changed while
-    the preview was open — a device value the proposal was made against moved
-    on, or the body/baseline was edited — the id no longer matches and a 409 is
-    returned instead of a silent overwrite; nothing is saved and no history is
-    written. Every conflict must be resolved first — the endpoint will not
-    guess. The previous body is snapshotted (reason `sync`) and the baseline
-    is replaced by the *freshly generated* body the proposal was computed from,
-    so a deliberately kept value surfaces again when the device moves on.
+    409 when anything moved since the preview (the id no longer matches) or a
+    conflict is unresolved. The baseline becomes the freshly generated body, so
+    a value the user kept surfaces again on the next device change.
     """
     doc = await db.get(Document, document_id)
     if not doc:
@@ -969,19 +860,10 @@ async def apply_device_update(
             f"Resolve every conflict first: {', '.join(c.name for c in result.unresolved)}",
         )
 
-    # A body that already matched the device, with no decision to record, is
-    # an acknowledgement, not an edit: the facts below are still stored so the
-    # drift clears, but history gets no revision identical to the body it would
-    # restore. A kept conflict is a decision and keeps its revision.
+    # No change and no decision: an acknowledgement, recorded without a revision.
     if body.resolutions or result.proposed_body != (doc.body or ""):
         await _record_revision(db, doc, "sync")
         _apply_body(doc, result.proposed_body)
-    # The baseline is the body the device *actually* read — the very generated
-    # body the proposal above was merged from, fetched once — not the merged
-    # one: a decision the user made (a kept line, a custom value) must stay
-    # visible when the device moves again, and only a fresh generation records
-    # it. The proposal and the saved baseline therefore never come from two
-    # different context snapshots.
     doc.baseline_body = generated
     doc.facts_snapshot = facts_snapshot(device)
     doc.facts_synced_at = _now()
@@ -999,12 +881,7 @@ async def scaffold_documents(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> ScaffoldResponse:
-    """Create the device documents that do not exist yet.
-
-    This is the migration off `device_inventory.notes`: the old text is appended
-    verbatim under `## Notes` and the column is left untouched, so nothing is
-    lost and the move is repeatable.
-    """
+    """Create the missing device documents, with any `notes` appended under `## Notes` (column untouched)."""
     query = select(InventoryDevice).where(InventoryDevice.status != "hidden")
     if body.device_ids:
         query = query.where(InventoryDevice.id.in_(body.device_ids))
@@ -1067,8 +944,7 @@ async def delete_document(
     doc = await db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    # SQLite does not always enforce the ON DELETE CASCADE, so walk the subtree
-    # by hand — a folder takes its children with it.
+    # Foreign keys are off: delete the subtree by hand.
     for doc_id in reversed(await subtree_ids(db, document_id)):
         target = await db.get(Document, doc_id)
         if target is None:

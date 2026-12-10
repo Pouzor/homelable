@@ -123,7 +123,7 @@ async def test_run_scan_creates_new_pending_device(db_session: AsyncSession):
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -171,7 +171,7 @@ async def test_run_scan_keeps_stale_pending_for_canvas_nodes(db_session: AsyncSe
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -209,7 +209,7 @@ async def test_run_scan_records_ip_already_in_canvas(db_session: AsyncSession):
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -240,7 +240,7 @@ async def test_run_scan_refreshes_approved_device_without_duplicating(db_session
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -267,7 +267,7 @@ async def test_run_scan_collapses_existing_duplicate_rows(db_session: AsyncSessi
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -301,7 +301,7 @@ async def test_run_scan_skips_hidden_device(db_session: AsyncSession):
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
@@ -368,7 +368,7 @@ async def test_run_scan_cancelled_marks_status(db_session: AsyncSession):
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]) as mock_nmap,
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
         # nmap should not have been called — cancelled before first range
@@ -399,7 +399,7 @@ async def test_run_scan_cancelled_mid_scan_skips_remaining_cidrs(db_session: Asy
 
     with (
         patch("app.services.scanner._nmap_scan", side_effect=nmap_side_effect),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["10.0.0.0/24", "10.0.1.0/24"], db_session, run_id)
 
@@ -432,7 +432,7 @@ async def test_run_scan_updates_existing_pending_device(db_session: AsyncSession
 
     with (
         patch("app.services.scanner._nmap_scan", return_value=[MOCK_HOST]),
-        patch("app.api.routes.status.broadcast_scan_update", new_callable=AsyncMock),
+        patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock),
     ):
         await run_scan(["192.168.1.0/24"], db_session, run_id)
 
