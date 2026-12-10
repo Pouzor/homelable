@@ -198,12 +198,6 @@ describe('DeviceInventoryModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('shows source chip ZIGBEE for zigbee device', async () => {
-    render(<DeviceInventoryModal {...baseProps} />)
-    await waitFor(() => expect(screen.getByTestId('pending-card-dev-a')).toBeInTheDocument())
-    expect(screen.getByText('ZIGBEE')).toBeInTheDocument()
-  })
-
   it('filters by search query', async () => {
     render(<DeviceInventoryModal {...baseProps} />)
     await waitFor(() => expect(screen.getByTestId('pending-card-dev-a')).toBeInTheDocument())
@@ -242,7 +236,11 @@ describe('DeviceInventoryModal', () => {
     expect(screen.getByTestId('pending-card-dev-b')).toBeInTheDocument()
   })
 
-  it('shows source chip Z-WAVE for zwave device', async () => {
+  it('shows the ZIGBEE and Z-WAVE source chips', async () => {
+    const { unmount } = render(<DeviceInventoryModal {...baseProps} />)
+    await waitFor(() => expect(screen.getByTestId('pending-card-dev-a')).toBeInTheDocument())
+    expect(screen.getByText('ZIGBEE')).toBeInTheDocument()
+    unmount()
     mockPending.mockResolvedValue({ data: [DEVICE_IP, DEVICE_ZWAVE] })
     render(<DeviceInventoryModal {...baseProps} />)
     await waitFor(() => expect(screen.getByTestId('pending-card-dev-c')).toBeInTheDocument())
@@ -628,13 +626,11 @@ describe('DeviceInventoryModal', () => {
 
   // --- Device Inventory: rename, canvas badge, on-canvas filter ---
 
-  it('titles the pending view "Device Inventory"', async () => {
-    render(<DeviceInventoryModal {...baseProps} />)
+  it('titles the view "Device Inventory", or "Hidden Devices" in hidden mode', async () => {
+    const { unmount } = render(<DeviceInventoryModal {...baseProps} />)
     await waitFor(() => expect(screen.getByTestId('pending-card-dev-a')).toBeInTheDocument())
     expect(screen.getByText('Device Inventory')).toBeInTheDocument()
-  })
-
-  it('shows "Hidden Devices" title in hidden mode', async () => {
+    unmount()
     mockHidden.mockResolvedValue({ data: [{ ...DEVICE_IP, status: 'hidden' }] })
     render(<DeviceInventoryModal {...baseProps} initialStatus="hidden" />)
     await waitFor(() => expect(screen.getByTestId('pending-card-dev-a')).toBeInTheDocument())
@@ -858,18 +854,12 @@ describe('DeviceInventoryModal — the curated type wins over the discovery gues
     discovered_at: '2026-02-01T00:00:00Z',
   }
 
-  it('names the card from the curated label', async () => {
+  it('names and badges the card from the curated label and type', async () => {
     mockPending.mockResolvedValue({ data: [DEVICE_CANVAS] })
     render(<DeviceInventoryModal {...baseProps} />)
-    await waitFor(() => expect(screen.getByTestId('pending-card-dev-printer')).toBeInTheDocument())
+    const card = await screen.findByTestId('pending-card-dev-printer')
     expect(screen.getByText('Office printer')).toBeInTheDocument()
-  })
-
-  it('badges the curated type', async () => {
-    mockPending.mockResolvedValue({ data: [DEVICE_CANVAS] })
-    render(<DeviceInventoryModal {...baseProps} />)
-    await waitFor(() => expect(screen.getByTestId('pending-card-dev-printer')).toBeInTheDocument())
-    expect(within(screen.getByTestId('pending-card-dev-printer')).getByText('printer')).toBeInTheDocument()
+    expect(within(card).getByText('printer')).toBeInTheDocument()
   })
 
   it('prefers it over a stale discovery guess', async () => {
