@@ -31,11 +31,15 @@ api.interceptors.response.use(
   }
 )
 
+/** Default or weak credentials the backend still runs with. */
+export type SecurityWarning = 'default_admin_password' | 'weak_secret_key' | 'default_mcp_service_key'
+
 export const authApi = {
   config: () => publicApi.get<{ mode: AuthMode; oidc_login_url: string | null }>('/auth/config'),
   login: (username: string, password: string) =>
     api.post<{ access_token: string }>('/auth/login', { username, password }),
   me: () => api.get<AuthUser>('/auth/me'),
+  securityWarnings: () => api.get<{ warnings: SecurityWarning[] }>('/auth/security-warnings'),
   logout: () => api.post('/auth/logout'),
 }
 
