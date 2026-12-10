@@ -283,20 +283,38 @@ async def test_the_env_key_is_not_sent_when_no_env_host_is_set(
 
 
 @pytest.mark.asyncio
-async def test_another_host_still_falls_back_to_the_env_login(
-    client: AsyncClient, headers: dict, seen: dict
+@pytest.mark.parametrize("env_key", [_KEY, ""])
+async def test_the_env_login_is_never_sent_to_another_host(
+    client: AsyncClient, headers: dict, seen: dict, env_key: str
 ) -> None:
-    """Key-only binding: the env username/password fallback is unchanged."""
+    """Regression: the env username/password went to any host typed in the form."""
     settings.unifi_host = "192.168.1.1"
-    settings.unifi_api_key = _KEY
+    settings.unifi_api_key = env_key
     settings.unifi_username = "admin"
     settings.unifi_password = "pw"
+    for body in ({"host": "10.0.0.9"}, {"host": "10.0.0.9", "username": "admin"}):
+        res = await client.post("/api/v1/unifi/test-connection", headers=headers, json=body)
+        assert res.status_code == 400
+        assert "UNIFI_HOST" in res.json()["detail"]
+    assert seen == {}
+
+
+@pytest.mark.asyncio
+async def test_the_env_login_is_used_for_the_env_host(
+    client: AsyncClient, headers: dict, seen: dict
+) -> None:
+    settings.unifi_host = "192.168.1.1"
+    settings.unifi_username = "admin"
+    settings.unifi_password = "pw"
+    settings.unifi_verify_tls = True
     res = await client.post(
-        "/api/v1/unifi/test-connection", headers=headers, json={"host": "10.0.0.9"},
+        "/api/v1/unifi/test-connection", headers=headers,
+        json={"host": "192.168.1.1", "verify_tls": False},
     )
     assert res.status_code == 200
-    assert seen["api_key"] == ""
-    assert (seen["username"], seen["password"]) == ("admin", "pw")
+    assert (seen["username"], seen["password"], seen["api_key"]) == ("admin", "pw", "")
+    # The env login, like the env key, is never used below the env's TLS setting.
+    assert seen["verify_tls"] is True
 
 
 @pytest.mark.asyncio

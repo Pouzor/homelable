@@ -3,7 +3,7 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -17,6 +17,7 @@ from app.schemas.unifi import (
     UnifiSyncConfig,
     UnifiTestConnectionResponse,
 )
+from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.import_runs import Importer, fetch_then_persist
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
 from app.services.unifi_service import (
@@ -50,15 +51,42 @@ def _configured_modes() -> UnifiImportModes:
     )
 
 
+_CREDENTIAL_ERRORS = CredentialErrors(
+    other_target=(
+        "The server's UniFi credentials (UNIFI_API_KEY, UNIFI_USERNAME/UNIFI_PASSWORD) are only "
+        "sent to the controller in UNIFI_HOST/UNIFI_PORT — enter credentials for another controller."
+    ),
+    missing="No UniFi credentials provided and none configured on the server.",
+)
+
+
+def _login(username: str | None, password: str | None) -> dict[str, str] | None:
+    """Service kwargs for a full login, or None when half of it is missing."""
+    if not (username and password):
+        return None
+    return {"username": username, "password": password, "api_key": ""}
+
+
+def _key(api_key: str | None) -> dict[str, str] | None:
+    """Service kwargs for an API key, or None without one."""
+    return {"username": "", "password": "", "api_key": api_key} if api_key else None
+
+
 def _env_credentials() -> dict[str, str]:
     """The server env's credentials, as service kwargs. The API key wins."""
-    if settings.unifi_api_key:
-        return {"username": "", "password": "", "api_key": settings.unifi_api_key}
-    return {
+    return _key(settings.unifi_api_key) or {
         "username": settings.unifi_username,
         "password": settings.unifi_password,
         "api_key": "",
     }
+
+
+def _env_credentials_for(payload: UnifiConnectionRequest) -> dict[str, str] | None:
+    """The env's credentials for a request leaning on them: the API key, else
+    the env login, which a username or password typed alone completes."""
+    return _key(settings.unifi_api_key) or _login(
+        payload.username or settings.unifi_username, payload.password or settings.unifi_password
+    )
 
 
 def _targets_env_controller(payload: UnifiConnectionRequest) -> bool:
@@ -75,30 +103,21 @@ def _resolve_credentials(payload: UnifiConnectionRequest) -> tuple[dict[str, str
     them. An API key wins over a username/password at each level, so a key in
     the env still yields to a full login typed in the form.
 
-    The env API key is only ever sent to the env's own controller, with the
-    env's TLS setting: otherwise any host typed in the form would receive it.
+    The env's key or login is only ever sent to the env's own controller, never
+    with TLS verification below the env's: otherwise any host typed in the form
+    would receive it.
     """
-    if payload.api_key:
-        return {"username": "", "password": "", "api_key": payload.api_key}, payload.verify_tls
-    if not (payload.username and payload.password) and settings.unifi_api_key:
-        if _targets_env_controller(payload):
-            return _env_credentials(), settings.unifi_verify_tls
-        if not (settings.unifi_username and settings.unifi_password):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "The server's UNIFI_API_KEY is only sent to the controller in "
-                    "UNIFI_HOST/UNIFI_PORT — enter credentials for another controller."
-                ),
-            )
-    username = payload.username or settings.unifi_username
-    password = payload.password or settings.unifi_password
-    if not username or not password:
-        raise HTTPException(
-            status_code=400,
-            detail="No UniFi credentials provided and none configured on the server.",
-        )
-    return {"username": username, "password": password, "api_key": ""}, payload.verify_tls
+    credential = resolve_credential(
+        _key(payload.api_key) or _login(payload.username, payload.password),
+        env_secret=_env_credentials_for(payload),
+        env_configured=bool(settings.unifi_effective_host and settings.unifi_credentials_configured),
+        for_env_target=_targets_env_controller(payload),
+        verify_tls=payload.verify_tls,
+        env_verify_tls=settings.unifi_verify_tls,
+        weaker_tls="raise",
+        errors=_CREDENTIAL_ERRORS,
+    )
+    return credential.secret, credential.verify_tls
 
 
 @router.post("/test-connection", response_model=UnifiTestConnectionResponse)

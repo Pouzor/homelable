@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.core.config import settings
+from app.core.config import normalize_host, settings
 from app.db.database import get_db
 from app.db.models import InventoryDevice, InventoryDeviceLink, Node, ScanRun
 from app.schemas.scan import ScanRunResponse
@@ -32,6 +32,7 @@ from app.schemas.unraid import (
     UnraidSyncConfig,
     UnraidTestConnectionResponse,
 )
+from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.discovery_sources import add_source
 from app.services.import_runs import Importer, Job, JobOutcome, open_run, run_import_job
 from app.services.inventory_sync import attach_device_ids, merge_services
@@ -61,39 +62,35 @@ _UNRAID_IEEE_PREFIX = "unraid-"
 _ADOPTABLE_PREFIXES = (_UNRAID_IEEE_PREFIX, "unifi-", "omada-")
 
 
+_CREDENTIAL_ERRORS = CredentialErrors(
+    other_target="Custom Unraid hosts require an explicit API key",
+    missing="No Unraid API key provided and none configured on the server.",
+    weaker_tls="The server-configured Unraid API key requires TLS verification",
+)
+
+
 def _resolve_api_key(payload: UnraidConnectionRequest) -> str:
     """The key from the request, else the env key for the configured endpoint only."""
-    if payload.api_key:
-        return payload.api_key
-
-    configured_host = settings.unraid_host.strip().rstrip(".").lower()
-    request_host = payload.host.strip().rstrip(".").lower()
-    if (
-        not configured_host
-        or request_host != configured_host
-        or payload.effective_port != settings.unraid_effective_port
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Custom Unraid hosts require an explicit API key",
-        )
+    configured_host = normalize_host(settings.unraid_host)
+    credential = resolve_credential(
+        payload.api_key,
+        env_secret=settings.unraid_api_key,
+        env_configured=bool(configured_host and settings.unraid_api_key),
+        for_env_target=bool(configured_host)
+        and (normalize_host(payload.host), payload.effective_port)
+        == (configured_host, settings.unraid_effective_port),
+        verify_tls=payload.verify_tls,
+        env_verify_tls=settings.unraid_verify_tls,
+        weaker_tls="refuse",
+        errors=_CREDENTIAL_ERRORS,
+    )
     # Never send the env key in clear text to a server configured for HTTPS.
-    if settings.unraid_use_https and not payload.use_https:
+    if credential.from_env and settings.unraid_use_https and not payload.use_https:
         raise HTTPException(
             status_code=400,
             detail="The server-configured Unraid API key requires HTTPS",
         )
-    if settings.unraid_verify_tls and not payload.verify_tls:
-        raise HTTPException(
-            status_code=400,
-            detail="The server-configured Unraid API key requires TLS verification",
-        )
-    if not settings.unraid_api_key:
-        raise HTTPException(
-            status_code=400,
-            detail="No Unraid API key provided and none configured on the server.",
-        )
-    return settings.unraid_api_key
+    return credential.secret
 
 
 def _keep(nodes_raw: list[dict[str, Any]], include_offline: bool) -> list[dict[str, Any]]:

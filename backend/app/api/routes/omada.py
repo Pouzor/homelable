@@ -17,6 +17,7 @@ from app.schemas.omada import (
     OmadaSyncConfig,
     OmadaTestConnectionResponse,
 )
+from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.import_runs import Importer, fetch_then_persist
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
 from app.services.omada_service import (
@@ -59,6 +60,12 @@ IMPORTER = Importer(
 _UPSERT = UpsertSpec(source=SOURCE_INFRA, sources=frozenset({SOURCE_INFRA, SOURCE_CLIENT}))
 
 
+_CREDENTIAL_ERRORS = CredentialErrors(
+    other_target="No Omada client secret provided, and the server's is only used for OMADA_URL.",
+    missing="No Omada client ID/secret provided and none configured on the server.",
+)
+
+
 def _resolve_credentials(payload: OmadaConnectionRequest) -> _Credentials:
     """The request's credentials, else the env ones for the configured controller.
 
@@ -69,25 +76,22 @@ def _resolve_credentials(payload: OmadaConnectionRequest) -> _Credentials:
     """
     for_env_controller = bool(settings.omada_effective_url) and payload.url == settings.omada_effective_url
     omada_id = payload.omada_id or (settings.omada_id if for_env_controller else "")
-    verify_tls = payload.verify_tls
-    if payload.client_secret:
-        client_id = payload.client_id or (settings.omada_client_id if for_env_controller else "")
-        client_secret = payload.client_secret
-    elif for_env_controller:
-        client_id = payload.client_id or settings.omada_client_id
-        client_secret = settings.omada_client_secret
-        verify_tls = verify_tls or settings.omada_verify_tls
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="No Omada client secret provided, and the server's is only used for OMADA_URL.",
-        )
-    if not client_id or not client_secret:
-        raise HTTPException(
-            status_code=400,
-            detail="No Omada client ID/secret provided and none configured on the server.",
-        )
-    return _Credentials(omada_id or "", client_id, client_secret, verify_tls)
+    # The client id is not a secret: one typed with the env secret, or the
+    # env's with a typed secret, still only pairs up for OMADA_URL.
+    client_id = payload.client_id or (settings.omada_client_id if for_env_controller else "")
+    credential = resolve_credential(
+        payload.client_secret,
+        env_secret=settings.omada_client_secret,
+        env_configured=bool(settings.omada_effective_url and settings.omada_client_secret),
+        for_env_target=for_env_controller,
+        verify_tls=payload.verify_tls,
+        env_verify_tls=settings.omada_verify_tls,
+        weaker_tls="raise",
+        errors=_CREDENTIAL_ERRORS,
+    )
+    if not client_id:
+        raise HTTPException(status_code=400, detail=_CREDENTIAL_ERRORS.missing)
+    return _Credentials(omada_id or "", client_id, credential.secret, credential.verify_tls)
 
 
 @router.post("/test-connection", response_model=OmadaTestConnectionResponse)
