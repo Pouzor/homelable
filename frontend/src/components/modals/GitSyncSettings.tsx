@@ -1,11 +1,13 @@
 import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { useGitSyncStore } from '@/stores/gitSyncStore'
+import { useGitRestoreStore } from '@/stores/gitRestoreStore'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useRackStore } from '@/rack/store'
 import { useDesignStore } from '@/stores/designStore'
 import { formatRelative } from '@/utils/timeFormat'
 import type { GitSyncLast } from '@/api/client'
+import { GitRestoreModal } from './GitRestoreModal'
 
 const ACCENT = '#00d4ff'
 
@@ -38,6 +40,7 @@ export function GitSyncSettings() {
   const syncing = useGitSyncStore((s) => s.syncing)
   const load = useGitSyncStore((s) => s.load)
   const sync = useGitSyncStore((s) => s.sync)
+  const openRestore = useGitRestoreStore((s) => s.open)
   const isRack = useDesignStore((s) => s.activeDesignType) === 'rack'
   const canvasDirty = useCanvasStore((s) => s.hasUnsavedChanges)
   const rackDirty = useRackStore((s) => s.hasUnsavedChanges)
@@ -77,10 +80,19 @@ export function GitSyncSettings() {
             >
               {syncing || status.running ? 'Syncing…' : 'Sync now'}
             </Button>
-            <span className="text-[10px] text-muted-foreground leading-tight">
-              {`Pushes what is saved: README (first sync only), Documentation/, Diagrams/, Inventory/ and .homelable/ (document settings, history, app settings).${status.mask_passwords ? ' Passwords inside URLs are masked.' : ''}`}
-            </span>
+            <Button
+              variant="outline"
+              onClick={() => { void openRestore() }}
+              disabled={syncing || status.running}
+              className="h-7 text-xs"
+            >
+              Restore from git…
+            </Button>
           </div>
+          <p className="text-[10px] text-muted-foreground leading-tight">
+            {`Sync pushes what is saved: README (first sync only), Documentation/, Diagrams/, Inventory/ and .homelable/ (document settings, history, app settings).${status.mask_passwords ? ' Passwords inside URLs are masked.' : ''} Restore compares the latest backup with this instance; you choose what comes back.`}
+          </p>
+          <GitRestoreModal />
         </>
       )}
     </div>

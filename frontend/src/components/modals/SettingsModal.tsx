@@ -167,8 +167,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <DialogTitle className="text-foreground">Settings</DialogTitle>
         </DialogHeader>
 
-        {/* Three columns by kind: this app, backup + mesh networks, servers and
-            controllers. A column's first section drops the divider it would draw on top. */}
+        {/* Three columns by kind: this app, backup + home automation, servers and
+            networks. A column's first section drops the divider it would draw on top. */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 py-1">
           {/* App: status checks and canvas */}
           <div className={COLUMN} data-settings-column="app">
@@ -338,8 +338,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           </div>
           </div>
 
-          {/* Backup, then the mesh networks: Zigbee, Z-Wave, the tailnet */}
-          <div className={COLUMN} data-settings-column="mesh">
+          {/* Backup, then home automation: Zigbee, Z-Wave */}
+          <div className={COLUMN} data-settings-column="home">
           {/* Git sync — reads GIT_SYNC_* and runs a push; nothing to save. */}
           {!STANDALONE && <GitSyncSettings />}
 
@@ -368,44 +368,9 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             missing={<>No MQTT host configured. Set <span className="font-mono">ZWAVE_MQTT_HOST</span> in the server .env to enable auto-sync.</>}
             description="Re-imports the Z-Wave network into the pending inventory. Min 300s (5 min)."
           />
-
-          <AutoSyncSection
-            importer="tailscale"
-            sync={ts}
-            ready={ts.config?.credentials_configured ?? false}
-            missing={<>
-              No Tailscale credential configured. Set{' '}
-              <span className="font-mono">TAILSCALE_OAUTH_CLIENT_ID</span> and{' '}
-              <span className="font-mono">TAILSCALE_OAUTH_CLIENT_SECRET</span> (or{' '}
-              <span className="font-mono">TAILSCALE_API_KEY</span>) in the server .env to enable auto-sync.
-            </>}
-            toggleLabel="Auto-sync tailnet devices"
-            syncNote="Runs one import immediately with the server .env credential and the saved filters."
-          >
-            {/* The filters apply to auto-sync and to Re-sync now, not to the
-                import modal, which asks each time. */}
-            <div className="space-y-1.5 pt-1">
-              <label className="text-xs text-muted-foreground" htmlFor="ts-sync-tags">Only these tags</label>
-              <input
-                id="ts-sync-tags"
-                value={ts.extra.tags}
-                onChange={(ev) => { const tags = ev.target.value; ts.setExtra((e) => ({ ...e, tags })) }}
-                placeholder="tag:server, tag:nas — blank imports every device"
-                className="w-full px-2 py-1 rounded-md text-xs font-mono bg-background border border-border text-foreground focus:outline-none"
-                aria-label="Tailscale tag filter"
-              />
-              <SyncOption
-                label="Include devices shared in from other tailnets"
-                checked={ts.extra.include_shared}
-                onChange={(v) => ts.setExtra((e) => ({ ...e, include_shared: v }))}
-                ariaLabel="Include shared-in Tailscale devices"
-                accent={IMPORTER.tailscale.accent}
-              />
-            </div>
-          </AutoSyncSection>
           </div>
 
-          {/* Servers and network controllers */}
+          {/* Servers and networks */}
           <div className={COLUMN} data-settings-column="servers">
 
           <AutoSyncSection
@@ -507,6 +472,41 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               ariaPrefix="Import Omada"
               accent={IMPORTER.omada.accent}
             />
+          </AutoSyncSection>
+
+          <AutoSyncSection
+            importer="tailscale"
+            sync={ts}
+            ready={ts.config?.credentials_configured ?? false}
+            missing={<>
+              No Tailscale credential configured. Set{' '}
+              <span className="font-mono">TAILSCALE_OAUTH_CLIENT_ID</span> and{' '}
+              <span className="font-mono">TAILSCALE_OAUTH_CLIENT_SECRET</span> (or{' '}
+              <span className="font-mono">TAILSCALE_API_KEY</span>) in the server .env to enable auto-sync.
+            </>}
+            toggleLabel="Auto-sync tailnet devices"
+            syncNote="Runs one import immediately with the server .env credential and the saved filters."
+          >
+            {/* The filters apply to auto-sync and to Re-sync now, not to the
+                import modal, which asks each time. */}
+            <div className="space-y-1.5 pt-1">
+              <label className="text-xs text-muted-foreground" htmlFor="ts-sync-tags">Only these tags</label>
+              <input
+                id="ts-sync-tags"
+                value={ts.extra.tags}
+                onChange={(ev) => { const tags = ev.target.value; ts.setExtra((e) => ({ ...e, tags })) }}
+                placeholder="tag:server, tag:nas — blank imports every device"
+                className="w-full px-2 py-1 rounded-md text-xs font-mono bg-background border border-border text-foreground focus:outline-none"
+                aria-label="Tailscale tag filter"
+              />
+              <SyncOption
+                label="Include devices shared in from other tailnets"
+                checked={ts.extra.include_shared}
+                onChange={(v) => ts.setExtra((e) => ({ ...e, include_shared: v }))}
+                ariaLabel="Include shared-in Tailscale devices"
+                accent={IMPORTER.tailscale.accent}
+              />
+            </div>
           </AutoSyncSection>
 
           </div>
