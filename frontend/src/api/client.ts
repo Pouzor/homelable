@@ -298,6 +298,8 @@ export interface GitSyncStatus {
   branch: string | null
   path: string | null
   auth: 'token' | 'ssh' | 'none' | null
+  /** GIT_SYNC_MASK_PASSWORDS: URL passwords are masked in what is pushed; absent from older servers. */
+  mask_passwords?: boolean
   running: boolean
   last: GitSyncLast | null
 }
