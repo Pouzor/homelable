@@ -13,12 +13,26 @@ Layout, under `GIT_SYNC_PATH` (the repository root when empty):
     Diagrams/<name>/rack.json       racks, mounts, cables   (rack)
     Diagrams/<name>/floor-plan.*    the canvas' uploaded floor plan, if it has one
     Diagrams/<name>/icons/…         the uploaded icons its nodes and services use
+    Inventory/devices.json          the Device Inventory
+    Inventory/links.json            the mesh links discovered between devices
     .homelable/manifest.json        path -> id, for the import to come
+    .homelable/documents.json       what a document carries outside its body
+    .homelable/designs.json         what a design carries outside design.json
+    .homelable/history/<id>.json    a document's revision history
+    .homelable/settings.json        the settings saved from the UI (intervals, scan ranges)
 
-The three top folders are rewritten whole; nothing else is touched, so the
+The four top folders are rewritten whole; nothing else is touched, so the
 repository can be shared. Embedded uploads are relinked to `_media/` so the
 repository renders on its own; `canvas.json` keeps the raw URLs. The working
 copy is a cache, reset to the remote branch before every sync.
+
+Every file an earlier sync wrote keeps its exact bytes: the data added later
+lands in files of its own, listed in the manifest's `contents`, so a repository
+pushed before them only gains files. Nothing from `.env` (the git credentials
+included) is ever written. Everything else is: with GIT_SYNC_MASK_PASSWORDS on,
+the password inside a `scheme://user:password@` URL of a diagram, the inventory
+or the document settings is masked, and the manifest's `redactions` says so,
+so an import can warn that those values are not in the backup.
 """
 
 from __future__ import annotations
@@ -40,12 +54,30 @@ from app.services.doc_export import ExportDoc, export_layout, safe_segment
 
 DOCS_DIR = "Documentation"
 DIAGRAMS_DIR = "Diagrams"
+INVENTORY_DIR = "Inventory"
 META_DIR = ".homelable"
 MANIFEST = f"{META_DIR}/manifest.json"
+DOCUMENTS_META = f"{META_DIR}/documents.json"
+DESIGNS_META = f"{META_DIR}/designs.json"
+HISTORY_DIR = f"{META_DIR}/history"
+SETTINGS = f"{META_DIR}/settings.json"
+INVENTORY_DEVICES = f"{INVENTORY_DIR}/devices.json"
+INVENTORY_LINKS = f"{INVENTORY_DIR}/links.json"
 README = "README.md"
 # Directories the sync owns under its path: wiped and rewritten on every sync.
-MANAGED_DIRS = (DOCS_DIR, DIAGRAMS_DIR, META_DIR)
+MANAGED_DIRS = (DOCS_DIR, DIAGRAMS_DIR, INVENTORY_DIR, META_DIR)
+# The layout of the files format 1 defined. Data added since is additive and
+# announced in the manifest's `contents`, so a format-1 reader still reads it.
 MANIFEST_FORMAT = 1
+# Optional sections, as `contents` names them. An import treats a section
+# missing from `contents` as "not in this backup", never as "empty".
+CONTENT_DOCUMENTS_META = "documents-meta"
+CONTENT_DESIGNS_META = "designs-meta"
+CONTENT_HISTORY = "history"
+CONTENT_INVENTORY = "inventory"
+CONTENT_SETTINGS = "settings"
+# What the manifest's `redactions` lists when the sync masked something.
+REDACTION_URL_PASSWORDS = "url-passwords"
 MEDIA_DIR = f"{DOCS_DIR}/_media"
 # An upload as the editor writes it; a full `http://host/…` URL is someone else's.
 _MEDIA_NAME = r"[0-9a-f]{32}\.(?:png|jpg|webp|svg|pdf)"
@@ -60,6 +92,19 @@ _ICON_REF = re.compile(rf"url:/api/v1/media/({_MEDIA_NAME})")
 # Live reachability: committing it would make every sync a diff of pings.
 VOLATILE_NODE_KEYS = frozenset({"status", "last_seen", "last_scan", "response_time_ms"})
 VOLATILE_RACK_DEVICE_KEYS = frozenset({"status"})
+# Reachability, scan bookkeeping and radio quality of an inventory row.
+VOLATILE_INVENTORY_KEYS = frozenset(
+    {"status_live", "last_seen", "last_scan", "response_time_ms", "updated_at", "lqi"}
+)
+# A link row is rebuilt by every mesh import: its id and dates churn, its LQI moves.
+VOLATILE_LINK_KEYS = frozenset({"id", "lqi", "discovered_at"})
+
+# `scheme://user:password@` — the password part never reaches the repository.
+# Greedy up to the last `@` before the path, so a password holding a raw `@`,
+# `?` or `#` is masked whole. A query carrying an `@` with no path before it is
+# masked too far (the host with it) — the safe side of the ambiguity.
+_URL_PASSWORD = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/:@]*:)[^\s/]*@")
+MASK = "***"
 
 GIT_TIMEOUT = 120  # seconds, per git command
 
@@ -76,9 +121,12 @@ on the first sync only — edit it freely, it is never overwritten.
 - `Diagrams/` — one folder per canvas: `design.json`, plus `canvas.json` for a
   network or electrical canvas, or `rack.json` for a rack, the floor plan image
   when the canvas has one, and under `icons/` the uploaded icons its nodes use.
+- `Inventory/` — the Device Inventory and the links discovered between devices.
+- `.homelable/` — what the import needs: ids, document settings and history,
+  and the settings saved from the UI.
 
-`Documentation/`, `Diagrams/` and `.homelable/` are rewritten on every sync:
-anything changed there by hand is overwritten by the next one.
+`Documentation/`, `Diagrams/`, `Inventory/` and `.homelable/` are rewritten on
+every sync: anything changed there by hand is overwritten by the next one.
 """
 
 
@@ -120,6 +168,27 @@ class DiagramExport:
 
 
 @dataclass(frozen=True)
+class SyncExtras:
+    """What a sync carries beyond document bodies and diagram states.
+
+    Each field is plain JSON-able data. `settings` None means the settings file
+    could not be read, so the backup holds none (unlike `{}`, no setting saved).
+    """
+
+    # document id -> the fields a document carries outside its body
+    documents: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # design id -> the fields a design carries outside design.json
+    designs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # document id -> its revisions, any order
+    history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    inventory: list[dict[str, Any]] = field(default_factory=list)
+    links: list[dict[str, Any]] = field(default_factory=list)
+    settings: dict[str, Any] | None = None
+    # GIT_SYNC_MASK_PASSWORDS: mask URL passwords in the structured files.
+    mask_passwords: bool = False
+
+
+@dataclass(frozen=True)
 class SyncResult:
     status: str  # "pushed" | "unchanged"
     commit: str | None
@@ -144,15 +213,30 @@ def _strip(rows: list[dict[str, Any]], keys: frozenset[str]) -> list[dict[str, A
     return [{k: v for k, v in row.items() if k not in keys} for row in rows]
 
 
-def diagram_files(diagram: DiagramExport) -> dict[str, bytes]:
-    """The files of one diagram folder, relative to it."""
+def mask_credentials(value: Any) -> Any:
+    """`value` with the password of every `scheme://user:password@` URL in it masked.
+
+    Walks dicts and lists; dict keys are left alone. Document bodies are not
+    passed here: an export never rewrites what the user wrote.
+    """
+    if isinstance(value, str):
+        return _URL_PASSWORD.sub(lambda m: f"{m.group(1)}{MASK}@", value) if "@" in value else value
+    if isinstance(value, dict):
+        return {k: mask_credentials(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_credentials(v) for v in value]
+    return value
+
+
+def diagram_files(diagram: DiagramExport, *, mask: bool = False) -> dict[str, bytes]:
+    """The files of one diagram folder, relative to it; `mask` masks URL passwords."""
     meta = {
         "id": diagram.id,
         "name": diagram.name,
         "design_type": diagram.design_type,
         "icon": diagram.icon,
     }
-    state = dict(diagram.state)
+    state = mask_credentials(dict(diagram.state)) if mask else dict(diagram.state)
     if diagram.design_type == "rack":
         state["devices"] = _strip(list(state.get("devices", [])), VOLATILE_RACK_DEVICE_KEYS)
         return {"design.json": _json_bytes(meta), "rack.json": _json_bytes(state)}
@@ -203,9 +287,23 @@ def icon_refs(diagram: DiagramExport) -> set[str]:
     return names
 
 
-def media_refs(docs: list[ExportDoc], diagrams: list[DiagramExport] | None = None) -> set[str]:
-    """The upload names the documents embed and the diagrams use as floor plans or icons."""
-    names = {match.group(1) for doc in docs for match in _MEDIA_REF.finditer(doc.body or "")}
+def _body_refs(bodies: list[str]) -> set[str]:
+    return {match.group(1) for body in bodies for match in _MEDIA_REF.finditer(body or "")}
+
+
+def _revision_bodies(extras: SyncExtras | None) -> list[str]:
+    if extras is None:
+        return []
+    return [str(rev.get("body") or "") for revs in extras.history.values() for rev in revs]
+
+
+def media_refs(
+    docs: list[ExportDoc],
+    diagrams: list[DiagramExport] | None = None,
+    extras: SyncExtras | None = None,
+) -> set[str]:
+    """The upload names the documents (and their history) embed and the diagrams use as floor plans or icons."""
+    names = _body_refs([doc.body for doc in docs] + _revision_bodies(extras))
     for diagram in diagrams or []:
         name = floor_plan_ref(diagram)
         if name:
@@ -225,10 +323,53 @@ def _relink(body: str, path: str, media: Mapping[str, bytes]) -> str:
     return _MEDIA_REF.sub(swap, body)
 
 
+def _sorted_by_id(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: data[key] for key in sorted(data)}
+
+
+def _history_files(history: dict[str, list[dict[str, Any]]]) -> dict[str, bytes]:
+    """One file per document with a history, oldest revision first."""
+    files: dict[str, bytes] = {}
+    taken: set[str] = set()
+    for doc_id in sorted(history):
+        revisions = history[doc_id]
+        if not revisions:
+            continue
+        name, candidate, suffix = safe_segment(doc_id), safe_segment(doc_id), 2
+        while candidate in taken:
+            candidate = f"{name}-{suffix}"
+            suffix += 1
+        taken.add(candidate)
+        ordered = sorted(revisions, key=lambda r: (str(r.get("saved_at") or ""), str(r.get("id") or "")))
+        files[f"{HISTORY_DIR}/{candidate}.json"] = _json_bytes({"document_id": doc_id, "revisions": ordered})
+    return files
+
+
+def _extra_files(extras: SyncExtras) -> tuple[dict[str, bytes], list[str]]:
+    """The files of the sections added after format 1, and their `contents` names."""
+    masked = mask_credentials if extras.mask_passwords else (lambda value: value)
+    devices = sorted(_strip(extras.inventory, VOLATILE_INVENTORY_KEYS), key=lambda d: str(d.get("id")))
+    links = _strip(extras.links, VOLATILE_LINK_KEYS)
+    links.sort(key=lambda link: json.dumps(link, sort_keys=True, default=str))
+    files: dict[str, bytes] = {
+        DOCUMENTS_META: _json_bytes(masked(_sorted_by_id(extras.documents))),
+        DESIGNS_META: _json_bytes(_sorted_by_id(extras.designs)),
+        INVENTORY_DEVICES: _json_bytes(masked(devices)),
+        INVENTORY_LINKS: _json_bytes(links),
+    }
+    files.update(_history_files(extras.history))
+    contents = [CONTENT_DOCUMENTS_META, CONTENT_DESIGNS_META, CONTENT_HISTORY, CONTENT_INVENTORY]
+    if extras.settings is not None:
+        files[SETTINGS] = _json_bytes(_sorted_by_id(extras.settings))
+        contents.append(CONTENT_SETTINGS)
+    return files, contents
+
+
 def build_tree(
     docs: list[ExportDoc],
     diagrams: list[DiagramExport],
     media: Mapping[str, bytes] | None = None,
+    extras: SyncExtras | None = None,
 ) -> dict[str, bytes]:
     """Every file the sync owns, by path under the sync path. Pure."""
     media = media or {}
@@ -247,7 +388,8 @@ def build_tree(
     diagram_media: dict[str, str] = {}
     for diagram, folder in _diagram_folders(diagrams):
         base = f"{DIAGRAMS_DIR}/{folder}"
-        for name, content in diagram_files(diagram).items():
+        mask = extras is not None and extras.mask_passwords
+        for name, content in diagram_files(diagram, mask=mask).items():
             files[f"{base}/{name}"] = content
         diagram_entries[base] = {"id": diagram.id, "design_type": diagram.design_type}
         plan = floor_plan_ref(diagram)
@@ -261,20 +403,25 @@ def build_tree(
             diagram_media[path] = f"/api/v1/media/{icon}"
 
     media_entries: dict[str, str] = {}
-    for name in sorted(media_refs(docs) & media.keys()):
+    for name in sorted(media_refs(docs, extras=extras) & media.keys()):
         files[f"{MEDIA_DIR}/{name}"] = media[name]
         # What the import turns the relative link back into.
         media_entries[f"{MEDIA_DIR}/{name}"] = f"/api/v1/media/{name}"
     media_entries.update(diagram_media)
 
-    files[MANIFEST] = _json_bytes(
-        {
-            "format": MANIFEST_FORMAT,
-            "documents": doc_entries,
-            "diagrams": diagram_entries,
-            "media": media_entries,
-        }
-    )
+    manifest: dict[str, Any] = {
+        "format": MANIFEST_FORMAT,
+        "documents": doc_entries,
+        "diagrams": diagram_entries,
+        "media": media_entries,
+    }
+    if extras is not None:
+        extra, contents = _extra_files(extras)
+        files.update(extra)
+        manifest["contents"] = contents
+        # Values the backup does not hold as they are: an import warns about them.
+        manifest["redactions"] = [REDACTION_URL_PASSWORDS] if extras.mask_passwords else []
+    files[MANIFEST] = _json_bytes(manifest)
     return files
 
 

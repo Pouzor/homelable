@@ -207,6 +207,9 @@ class Settings(BaseSettings):
     git_sync_ssh_key: str = ""
     git_sync_author_name: str = "Homelable"
     git_sync_author_email: str = "homelable@localhost"
+    # Mask the password of `scheme://user:password@` URLs in the pushed diagrams,
+    # inventory and document settings. Off: everything is pushed as stored.
+    git_sync_mask_passwords: bool = False
 
     # Proxmox VE. token_id is 'user@realm!tokenname' (a PVEAuditor role suffices).
     proxmox_token_id: str = ""
@@ -354,6 +357,10 @@ class Settings(BaseSettings):
     def unifi_credentials_configured(self) -> bool:
         """An API key, or a username and a password, is set in the env."""
         return bool(self.unifi_api_key or (self.unifi_username and self.unifi_password))
+
+    def override_path(self) -> Path:
+        """The settings saved from the UI (scan ranges, intervals, import toggles)."""
+        return self._override_path()
 
     def _override_path(self) -> Path:
         return Path(self.sqlite_path).parent / "scan_config.json"

@@ -22,9 +22,11 @@ from app.services.git_sync import (
     DiagramExport,
     GitSyncConfig,
     GitSyncError,
+    SyncExtras,
     build_tree,
     commit_message,
     git_env,
+    mask_credentials,
     media_refs,
     public_url,
     push,
@@ -733,3 +735,312 @@ class TestRoutes:
             assert status["running"] is True
         finally:
             git_sync_route._lock.release()
+
+
+# ── Data added after format 1: metadata, history, inventory ──────────────────
+
+
+def _extras(**overrides) -> SyncExtras:
+    base = {
+        "documents": {"p1": {"parent_id": None, "icon": "book", "sort_order": 2, "starred": True,
+                             "is_homepage": False, "title": "Notes"}},
+        "designs": {"g1": {"position": 3, "created_at": "2026-01-02T00:00:00"}},
+        "history": {"p1": [
+            {"id": "r2", "title": "Notes", "body": "v2\n", "reason": "edit", "saved_at": "2026-02-02T00:00:00"},
+            {"id": "r1", "title": "Notes", "body": "v1\n", "reason": "edit", "saved_at": "2026-02-01T00:00:00"},
+        ]},
+        "inventory": [
+            {"id": "inv-2", "hostname": "nas", "status": "approved", "status_live": "online",
+             "last_seen": "x", "last_scan": "x", "response_time_ms": 4, "updated_at": "x", "lqi": 80,
+             "rack_faceplate_id": "nas-4bay", "notes": "in the closet"},
+            {"id": "inv-1", "hostname": "router", "status": "hidden"},
+        ],
+        "links": [
+            {"id": "l2", "source_ieee": "0xB", "target_ieee": "0xC", "lqi": 50, "discovered_at": "x",
+             "discovery_source": "zigbee"},
+            {"id": "l1", "source_ieee": "0xA", "target_ieee": "0xB", "lqi": 90, "discovered_at": "y",
+             "discovery_source": "zigbee"},
+        ],
+    }
+    base.update(overrides)
+    return SyncExtras(**base)
+
+
+class TestExtras:
+    def test_without_extras_the_tree_is_exactly_format_1(self):
+        files = build_tree([_doc("p1", "Notes")], [_diagram("g1", "Lan")])
+        assert "contents" not in json.loads(files[".homelable/manifest.json"])
+        assert not any(path.startswith("Inventory/") for path in files)
+        assert ".homelable/documents.json" not in files
+
+    def test_every_file_an_older_sync_wrote_keeps_its_bytes(self):
+        """A repository pushed before these sections must only gain files."""
+        docs = [_doc("p1", "Notes", body=f"![a](/api/v1/media/{IMG})\n")]
+        diagrams = [_diagram("g1", "Lan")]
+        media = {IMG: b"png"}
+        before = build_tree(docs, diagrams, media)
+        after = build_tree(docs, diagrams, media, _extras())
+
+        for path, content in before.items():
+            if path != ".homelable/manifest.json":
+                assert after[path] == content, path
+        old_manifest = json.loads(before[".homelable/manifest.json"])
+        new_manifest = json.loads(after[".homelable/manifest.json"])
+        assert new_manifest.pop("contents") == ["documents-meta", "designs-meta", "history", "inventory"]
+        assert new_manifest.pop("redactions") == []
+        assert new_manifest == old_manifest
+
+    def test_document_and_design_metadata_are_keyed_by_id(self):
+        files = build_tree([_doc("p1", "Notes")], [_diagram("g1", "Lan")], extras=_extras())
+        assert json.loads(files[".homelable/documents.json"])["p1"]["icon"] == "book"
+        assert json.loads(files[".homelable/documents.json"])["p1"]["starred"] is True
+        assert json.loads(files[".homelable/designs.json"]) == {"g1": {"position": 3,
+                                                                     "created_at": "2026-01-02T00:00:00"}}
+
+    def test_history_is_one_file_per_document_oldest_first(self):
+        files = build_tree([_doc("p1", "Notes"), _doc("p2", "Other")], [], extras=_extras())
+        history = json.loads(files[".homelable/history/p1.json"])
+        assert history["document_id"] == "p1"
+        assert [r["id"] for r in history["revisions"]] == ["r1", "r2"]
+        assert ".homelable/history/p2.json" not in files
+
+    def test_an_upload_only_an_old_revision_embeds_is_still_pushed(self):
+        history = {"p1": [{"id": "r1", "title": "N", "body": f"![old](/api/v1/media/{IMG})\n",
+                           "reason": "edit", "saved_at": "2026-02-01T00:00:00"}]}
+        extras = _extras(history=history)
+        docs = [_doc("p1", "Notes", body="no image now\n")]
+        assert IMG in media_refs(docs, [], extras)
+        files = build_tree(docs, [], {IMG: b"png"}, extras)
+        assert files[f"Documentation/_media/{IMG}"] == b"png"
+        manifest = json.loads(files[".homelable/manifest.json"])
+        assert manifest["media"][f"Documentation/_media/{IMG}"] == f"/api/v1/media/{IMG}"
+        # The revision keeps the raw URL, as the database holds it.
+        revision = json.loads(files[".homelable/history/p1.json"])["revisions"][0]
+        assert revision["body"] == f"![old](/api/v1/media/{IMG})\n"
+
+    def test_inventory_is_sorted_and_stripped_of_live_fields(self):
+        files = build_tree([], [], extras=_extras())
+        devices = json.loads(files["Inventory/devices.json"])
+        assert [d["id"] for d in devices] == ["inv-1", "inv-2"]
+        assert devices[1] == {"id": "inv-2", "hostname": "nas", "status": "approved",
+                              "rack_faceplate_id": "nas-4bay", "notes": "in the closet"}
+
+    def test_links_drop_what_every_mesh_import_rewrites(self):
+        files = build_tree([], [], extras=_extras())
+        links = json.loads(files["Inventory/links.json"])
+        assert links == [
+            {"source_ieee": "0xA", "target_ieee": "0xB", "discovery_source": "zigbee"},
+            {"source_ieee": "0xB", "target_ieee": "0xC", "discovery_source": "zigbee"},
+        ]
+
+    def test_the_saved_settings_are_pushed_as_they_are(self):
+        files = build_tree([], [], extras=_extras(settings={"status_checker_interval": 30,
+                                                            "scanner_ranges": ["10.0.0.0/24"]}))
+        assert json.loads(files[".homelable/settings.json"]) == {"scanner_ranges": ["10.0.0.0/24"],
+                                                                 "status_checker_interval": 30}
+        assert "settings" in json.loads(files[".homelable/manifest.json"])["contents"]
+
+    def test_no_setting_ever_saved_is_an_empty_settings_file(self):
+        files = build_tree([], [], extras=_extras(settings={}))
+        assert json.loads(files[".homelable/settings.json"]) == {}
+
+    def test_unreadable_settings_are_left_out_and_not_claimed(self):
+        files = build_tree([], [], extras=_extras(settings=None))
+        assert ".homelable/settings.json" not in files
+        assert "settings" not in json.loads(files[".homelable/manifest.json"])["contents"]
+
+    def test_same_extras_in_any_order_build_the_same_bytes(self):
+        a = _extras()
+        b = _extras(
+            inventory=list(reversed(a.inventory or [])),
+            links=list(reversed(a.links)),
+            history={"p1": list(reversed(a.history["p1"]))},
+        )
+        assert build_tree([], [], extras=a) == build_tree([], [], extras=b)
+
+
+class TestCredentialMasking:
+    def test_a_password_in_a_url_is_masked(self):
+        assert mask_credentials("http://admin:hunter2@10.0.0.5/health") == "http://admin:***@10.0.0.5/health"  # trufflehog:ignore
+        assert mask_credentials({"a": ["rtsp://u:p@cam/stream"]}) == {"a": ["rtsp://u:***@cam/stream"]}  # trufflehog:ignore
+
+    def test_a_password_holding_an_at_sign_is_masked_whole(self):
+        assert mask_credentials("http://u:p@ss@host/x") == "http://u:***@host/x"  # trufflehog:ignore
+        # No path before a query holding an `@`: masked too far rather than too little.
+        assert mask_credentials("http://u:p@host?q=a@b") == "http://u:***@b"  # trufflehog:ignore
+        assert mask_credentials("http://u:p@host/x?q=a@b") == "http://u:***@host/x?q=a@b"  # trufflehog:ignore
+
+    def test_a_password_holding_a_question_mark_or_hash_is_masked_whole(self):
+        assert mask_credentials("http://u:p#ss@host/x") == "http://u:***@host/x"  # trufflehog:ignore
+        assert mask_credentials("http://u:p?ss@host") == "http://u:***@host"  # trufflehog:ignore
+        two = "see http://u:a@b@h1/ and ftp://v:c@d@h2"  # trufflehog:ignore
+        assert mask_credentials(two) == "see http://u:***@h1/ and ftp://v:***@h2"
+
+    def test_anything_else_is_left_alone(self):
+        for value in ("http://10.0.0.5/health", "https://user@git.example.com/x", "me@example.com",
+                      f"url:/api/v1/media/{IMG}", 3, None, True):
+            assert mask_credentials(value) == value
+
+    @staticmethod
+    def _tree_with_a_password(mask: bool) -> dict[str, bytes]:
+        url = "http://admin:hunter2@10.0.0.5/health"  # trufflehog:ignore
+        node = {"id": "n1", "check_target": url}
+        return build_tree(
+            [_doc("p1", "Notes", body=f"{url}\n")],
+            [_diagram("g1", "Lan", state={"nodes": [node], "edges": [], "viewport": {}})],
+            extras=_extras(
+                inventory=[{"id": "inv-1", "check_target": url}],
+                documents={"p1": {"facts_snapshot": {"check_target": url}}},
+                mask_passwords=mask,
+            ),
+        )
+
+    def test_by_default_every_value_is_pushed_as_stored(self):
+        files = self._tree_with_a_password(mask=False)
+        for path in ("Diagrams/lan/canvas.json", "Inventory/devices.json", ".homelable/documents.json"):
+            assert "admin:hunter2@" in files[path].decode(), path
+        assert json.loads(files[".homelable/manifest.json"])["redactions"] == []
+
+    def test_the_option_masks_diagrams_inventory_and_document_settings_and_records_it(self):
+        files = self._tree_with_a_password(mask=True)
+        for path in ("Diagrams/lan/canvas.json", "Inventory/devices.json", ".homelable/documents.json"):
+            assert "hunter2" not in files[path].decode(), path
+            assert "admin:***@" in files[path].decode(), path
+        # What the user wrote goes out byte for byte.
+        assert files["Documentation/notes.md"] == b"http://admin:hunter2@10.0.0.5/health\n"  # trufflehog:ignore
+        assert json.loads(files[".homelable/manifest.json"])["redactions"] == ["url-passwords"]
+
+
+class TestUpgradeOnTheRemote:
+    def test_a_format_1_repository_only_gains_files(self, tmp_path):
+        remote = _bare(tmp_path)
+        docs, diagrams = [_doc("p1", "Notes")], [_diagram("g1", "Lan")]
+        _push(tmp_path, remote, build_tree(docs, diagrams))
+        _push(tmp_path, remote, build_tree(docs, diagrams, extras=_extras()))
+
+        changes = _run("--git-dir", str(remote), "diff", "--name-status", "main~1", "main").splitlines()
+        status = dict(line.split("\t", 1)[::-1] for line in changes)
+        assert status.pop(".homelable/manifest.json") == "M"
+        assert set(status.values()) == {"A"}
+        assert set(status) == {
+            ".homelable/documents.json", ".homelable/designs.json", ".homelable/history/p1.json",
+            "Inventory/devices.json", "Inventory/links.json",
+        }
+
+
+class TestExtrasRoutes:
+    async def test_sync_pushes_metadata_history_and_inventory(self, client: AsyncClient, headers, configured):
+        await _seed(client, headers)
+        doc = (await client.post("/api/v1/documents", json={"title": "Runbook", "body": "# v1\n"},
+                                 headers=headers)).json()
+        res = await client.patch(f"/api/v1/documents/{doc['id']}",
+                                 json={"body": "---\ntags: [ops]\n---\n# v2\n", "icon": "wrench", "starred": True},
+                                 headers=headers)
+        assert res.status_code == 200, res.text
+        res = await client.post("/api/v1/scan/pending",
+                                json={"hostname": "printer", "ip": "10.0.0.9", "notes": "2nd floor"},
+                                headers=headers)
+        assert res.status_code == 201, res.text
+
+        assert (await client.post("/api/v1/git-sync", headers=headers)).status_code == 200
+        tree = _tree(configured)
+        meta = json.loads(_show(configured, ".homelable/documents.json"))[doc["id"]]
+        assert meta["icon"] == "wrench"
+        assert meta["starred"] is True
+        # Every field but the body, which is the `.md` file.
+        assert "body" not in meta
+        assert meta["tags"] == ["ops"]
+        assert meta["frontmatter"]["tags"] == ["ops"]
+        assert meta["updated_at"]
+        history = json.loads(_show(configured, f".homelable/history/{doc['id']}.json"))
+        assert [r["body"] for r in history["revisions"]] == ["# v1\n"]
+        designs = json.loads(_show(configured, ".homelable/designs.json"))
+        assert len(designs) == 2
+        assert all("created_at" in d and "name" not in d for d in designs.values())
+        devices = json.loads(_show(configured, "Inventory/devices.json"))
+        printer = next(d for d in devices if d["hostname"] == "printer")
+        assert printer["notes"] == "2nd floor"
+        assert "status_live" not in printer
+        assert "Inventory/links.json" in tree
+        manifest = json.loads(_show(configured, ".homelable/manifest.json"))
+        assert manifest["contents"] == ["documents-meta", "designs-meta", "history", "inventory", "settings"]
+        assert manifest["redactions"] == []
+
+    async def test_status_says_whether_passwords_are_masked(self, client: AsyncClient, headers, configured,
+                                                            monkeypatch):
+        assert (await client.get("/api/v1/git-sync", headers=headers)).json()["mask_passwords"] is False
+        monkeypatch.setattr(settings, "git_sync_mask_passwords", True)
+        assert (await client.get("/api/v1/git-sync", headers=headers)).json()["mask_passwords"] is True
+
+    async def test_a_device_documents_facts_and_baseline_are_pushed(self, client: AsyncClient, headers,
+                                                                    configured, db_session):
+        from app.db.models import Document as DocumentRow
+
+        db_session.add(DocumentRow(id="doc-dev", kind="device", title="nas", slug="nas", body="# nas\n",
+                                   facts_snapshot={"ip": "10.0.0.42", "mac": "aa:bb:cc:dd:ee:ff"},
+                                   baseline_body="# nas\nIP 10.0.0.42\n"))
+        await db_session.commit()
+
+        assert (await client.post("/api/v1/git-sync", headers=headers)).status_code == 200
+        meta = json.loads(_show(configured, ".homelable/documents.json"))["doc-dev"]
+        assert meta["facts_snapshot"] == {"ip": "10.0.0.42", "mac": "aa:bb:cc:dd:ee:ff"}
+        assert meta["baseline_body"] == "# nas\nIP 10.0.0.42\n"
+
+    async def test_no_server_configuration_or_credential_reaches_the_repository(
+        self, client: AsyncClient, headers, configured, monkeypatch, tmp_path
+    ):
+        secrets = {
+            "git_sync_token": "tok-canary-1",
+            "proxmox_token_secret": "pve-canary-4",
+            "zigbee_mqtt_password": "mqtt-canary-5",
+        }
+        for key, value in secrets.items():
+            monkeypatch.setattr(settings, key, value)
+        # The login secrets stay as they are (the test's token is signed with them).
+        canaries = [*secrets.values(), settings.secret_key, settings.auth_password_hash]
+        # Files the server keeps beside the database.
+        data = tmp_path / "data"
+        data.mkdir(exist_ok=True)
+        (data / ".env").write_text("SECRET_KEY=secret-canary-2\n")
+        (data / "scan_config.json").write_text('{"scanner_ranges": ["10.0.0.0/24"]}')
+        await _seed(client, headers)
+        lan = (await client.post("/api/v1/designs", json={"name": "Checks", "design_type": "network"},
+                                 headers=headers)).json()["id"]
+        node = {"id": str(uuid.uuid4()), "type": "server", "label": "cam", "ip": "10.0.0.7", "pos_x": 0,
+                "pos_y": 0, "check_method": "http", "check_target": "http://admin:pw-canary-6@10.0.0.7/"}  # trufflehog:ignore
+        res = await client.post("/api/v1/canvas/save",
+                                json={"design_id": lan, "nodes": [node], "edges": [], "viewport": {}},
+                                headers=headers)
+        assert res.status_code == 200, res.text
+
+        res = await client.post("/api/v1/git-sync", headers=headers)
+        assert res.status_code == 200, res.text
+
+        tree = _tree(configured)
+        assert not any(Path(p).name in {".env", "scan_config.json", "git-sync-state.json"} for p in tree)
+        pushed = "".join(_show(configured, path) for path in tree)
+        for canary in canaries:
+            assert canary and canary not in pushed, canary
+        # Data outside .env is pushed as stored: the check URL with its password,
+        # and the settings saved from the UI.
+        assert "http://admin:pw-canary-6@10.0.0.7/" in pushed  # trufflehog:ignore
+        assert json.loads(_show(configured, ".homelable/settings.json")) == {"scanner_ranges": ["10.0.0.0/24"]}
+
+    async def test_mask_passwords_masks_a_check_url_and_records_it(self, client: AsyncClient, headers,
+                                                                   configured, monkeypatch):
+        monkeypatch.setattr(settings, "git_sync_mask_passwords", True)
+        lan = (await client.post("/api/v1/designs", json={"name": "Checks", "design_type": "network"},
+                                 headers=headers)).json()["id"]
+        node = {"id": str(uuid.uuid4()), "type": "server", "label": "cam", "ip": "10.0.0.7", "pos_x": 0,
+                "pos_y": 0, "check_method": "http", "check_target": "http://admin:pw-canary-6@10.0.0.7/"}  # trufflehog:ignore
+        res = await client.post("/api/v1/canvas/save",
+                                json={"design_id": lan, "nodes": [node], "edges": [], "viewport": {}},
+                                headers=headers)
+        assert res.status_code == 200, res.text
+
+        assert (await client.post("/api/v1/git-sync", headers=headers)).status_code == 200
+        tree = _tree(configured)
+        pushed = "".join(_show(configured, path) for path in tree)
+        assert "pw-canary-6" not in pushed
+        assert "http://admin:***@10.0.0.7/" in pushed
+        assert json.loads(_show(configured, ".homelable/manifest.json"))["redactions"] == ["url-passwords"]

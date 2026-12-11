@@ -78,7 +78,7 @@ export function GitSyncSettings() {
               {syncing || status.running ? 'Syncing…' : 'Sync now'}
             </Button>
             <span className="text-[10px] text-muted-foreground leading-tight">
-              Pushes what is saved: README (first sync only), Documentation/ and Diagrams/.
+              {`Pushes what is saved: README (first sync only), Documentation/, Diagrams/, Inventory/ and .homelable/ (document settings, history, app settings).${status.mask_passwords ? ' Passwords inside URLs are masked.' : ''}`}
             </span>
           </div>
         </>

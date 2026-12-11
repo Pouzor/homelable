@@ -10,6 +10,30 @@ credential on GitHub and GitLab and how to set it in `.env`.
 > ⚠️ Documents can contain internal addresses and credentials. **Use a private
 > repository.**
 
+## What is pushed
+
+| Path | Content |
+|---|---|
+| `Documentation/` | One `.md` per document, and the uploads they embed in `_media/` |
+| `Diagrams/<name>/` | `design.json`, `canvas.json` or `rack.json`, floor plan, uploaded icons |
+| `Inventory/` | `devices.json` and `links.json` — the Device Inventory and the links between devices |
+| `.homelable/` | `manifest.json` (path → id), `documents.json` (every document field but the body), `designs.json`, `history/` (each document's revisions), `settings.json` (what Settings saved: intervals, scan ranges, import toggles) |
+
+Nothing from `.env` is pushed — these credentials included. Everything else is,
+except live state (online status, last seen, response time, link quality), so a
+sync with nothing edited commits nothing.
+
+### Masking passwords
+
+`GIT_SYNC_MASK_PASSWORDS=true` pushes the password of any `user:password@` URL
+(for instance a check target with a login in it) as `***` in the
+diagrams, the inventory and `documents.json`. Document bodies and their history
+go out as written. The manifest records it in `redactions`, so a restore from
+that backup warns that those passwords are not in it.
+
+Upgrading from an older version keeps every file already in the repository
+byte for byte: the first sync after it only adds the new files.
+
 ---
 
 ## Which credential?

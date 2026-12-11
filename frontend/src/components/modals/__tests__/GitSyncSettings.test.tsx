@@ -50,6 +50,15 @@ describe('GitSyncSettings', () => {
     expect(screen.getByText(/No repository configured/)).toBeInTheDocument()
   })
 
+  it('says when the server masks URL passwords', () => {
+    const { unmount } = setup(STATUS)
+    expect(screen.getByText(/Inventory\/ and \.homelable\//)).toBeInTheDocument()
+    expect(screen.queryByText(/Passwords inside URLs are masked/)).toBeNull()
+    unmount()
+    setup({ ...STATUS, mask_passwords: true })
+    expect(screen.getByText(/Passwords inside URLs are masked/)).toBeInTheDocument()
+  })
+
   it('shows where the sync pushes', () => {
     setup(STATUS)
     expect(screen.getByText('https://git.example.com/lab.git')).toBeInTheDocument()
