@@ -7,6 +7,7 @@ import { describe, it, expect } from 'vitest'
 import {
   DEVICE_FACT_FIELDS,
   changedFactFields,
+  clearedFactFields,
   deviceFactsToNodeData,
   factsBaselineOf,
   factsBaselines,
@@ -215,5 +216,27 @@ describe('deviceFactsToNodeData', () => {
   it('falls back through the same name precedence the inventory shows', () => {
     expect(deviceFactsToNodeData(row({ friendly_name: 'Nas box' })).label).toBe('Nas box')
     expect(deviceFactsToNodeData(row()).label).toBe('nas.lan')
+  })
+})
+
+describe('clearedFactFields', () => {
+  const loaded: Partial<NodeData> = { label: 'NAS', type: 'server', os: 'Debian', cpu_count: 8, notes: '' }
+
+  it('reports a value the canvas was given and then emptied', () => {
+    const baseline = factsBaselineOf(loaded)
+    expect(clearedFactFields({ ...loaded, os: undefined, cpu_count: null as unknown as number }, baseline))
+      .toEqual(['os', 'cpu_count'])
+  })
+
+  it('treats an empty string as a clear', () => {
+    expect(clearedFactFields({ ...loaded, os: '' }, factsBaselineOf(loaded))).toEqual(['os'])
+  })
+
+  it('reports nothing for a fact that was already blank', () => {
+    expect(clearedFactFields({ ...loaded, notes: undefined }, factsBaselineOf(loaded))).toEqual([])
+  })
+
+  it('reports nothing without a baseline — a missing fact is not a clear', () => {
+    expect(clearedFactFields({ label: 'NAS', type: 'server' }, undefined)).toEqual([])
   })
 })

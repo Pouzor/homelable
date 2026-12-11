@@ -580,6 +580,7 @@ async def link_facts(
     replace_lists: bool = False,
     only_changed: bool = False,
     changed_fields: list[str] | None = None,
+    cleared_fields: list[str] | None = None,
     strict_view: bool = False,
 ) -> InventoryDevice | None:
     """Point one node at its inventory row, creating or merging as needed.
@@ -590,6 +591,10 @@ async def link_facts(
     * ``changed_fields`` — what the sender says it edited; authoritative, since
       any other difference means the row moved on, not the sender.
     * ``only_changed`` — drop facts already equal to the row.
+    * ``cleared_fields`` — scalars the sender emptied on purpose. The merge never
+      lets a blank overwrite a value, so these are cleared here, and only on the
+      row the node was already linked to: an identity match is a different
+      device as far as the sender's baseline knows.
     """
     if is_furniture(node.type):
         node.device_id = None
@@ -601,6 +606,7 @@ async def link_facts(
     device = None
     if node.device_id:
         device = await db.get(InventoryDevice, node.device_id)
+    linked = device is not None
     if device is None:
         device = await find_device_for(
             db, ip=facts.get("ip"), mac=facts.get("mac"), ieee=facts.get("ieee_address")
@@ -625,6 +631,10 @@ async def link_facts(
             overwrite_scalars=overwrite_scalars,
             replace_lists=replace_lists,
         )
+        if linked:
+            for field in set(cleared_fields or ()) & set(DEVICE_SCALARS):
+                if _blank(facts.get(field)):
+                    setattr(device, field, None)
         # Origin first: mesh imports leave the list empty, and `["canvas"]` alone
         # would file the device under Canvas only.
         device.discovery_sources = add_source(

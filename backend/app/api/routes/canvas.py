@@ -93,7 +93,7 @@ async def save_canvas(
     # Upsert nodes, then route their device facts to the inventory row that owns
     # them — an edit made on this canvas is an edit to the device itself, and
     # every other canvas showing it follows.
-    saved: list[tuple[Node, dict[str, Any], list[str] | None]] = []
+    saved: list[tuple[Node, dict[str, Any], list[str] | None, list[str]]] = []
     for node_data in body.nodes:
         db_node = await db.get(Node, node_data.id)
         payload = node_data.model_dump()
@@ -101,14 +101,15 @@ async def save_canvas(
         facts = facts_from_payload(payload, label=node_data.label, node_type=node_data.type)
         columns = node_columns(payload)
         if db_node and db_node.device_id and not columns.get("device_id"):
-            # A node linked to an IEEE-identified row (an approve or import of a
-            # Zigbee/Z-Wave/Proxmox device) keeps it when the client sent none.
-            # The save payload carries no IEEE, so link_facts could never match
-            # that row again: it would mint a stray IEEE-less one on every save,
-            # and the mesh links, resolved by IEEE, would lose the node.
+            # A node keeps the row it is linked to when the client sent none. The
+            # client does not learn the id a save assigns until it reloads, so a
+            # null here means "not known yet", never "unlink". Dropping the link
+            # let link_facts re-resolve by identity, and a node with none of it —
+            # no IP, no MAC, and no IEEE (the save payload never carries one) —
+            # minted a fresh row on every save (#622).
             # Furniture is still detached, by link_facts below.
             row = await db.get(InventoryDevice, db_node.device_id)
-            if row is not None and row.ieee_address:
+            if row is not None:
                 columns["device_id"] = db_node.device_id
         if db_node:
             for field, value in columns.items():
@@ -116,10 +117,10 @@ async def save_canvas(
         else:
             db_node = Node(**columns)
             db.add(db_node)
-        saved.append((db_node, facts, node_data.changed_facts))
+        saved.append((db_node, facts, node_data.changed_facts, node_data.cleared_facts))
 
     await db.flush()
-    for node, facts, changed in saved:
+    for node, facts, changed, cleared in saved:
         # The payload carries a full copy of each device, hydrated when this
         # canvas loaded. Routing all of it back would rewrite the row from a
         # stale snapshot — a save made for nothing but a moved node could revert
@@ -134,6 +135,7 @@ async def save_canvas(
             replace_lists=True,
             only_changed=True,
             changed_fields=changed,
+            cleared_fields=cleared,
         )
 
     # Upsert edges

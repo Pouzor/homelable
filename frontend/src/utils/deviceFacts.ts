@@ -117,6 +117,42 @@ export function changedFactFields(
   return DEVICE_FACT_FIELDS.filter((field) => encodeFacts(field, data[field]) !== baseline[field])
 }
 
+/** The plain-value facts a node can empty; label and type are never blank. */
+const CLEARABLE_FACT_FIELDS = [
+  'hostname',
+  'ip',
+  'mac',
+  'os',
+  'notes',
+  'cpu_count',
+  'cpu_model',
+  'ram_gb',
+  'disk_gb',
+  'check_method',
+  'check_target',
+] as const satisfies readonly DeviceFactField[]
+
+const BLANK_ENCODINGS = new Set([encode(null), encode('')])
+
+/**
+ * The facts this node emptied since its baseline was taken.
+ *
+ * The backend never lets a blank overwrite a value: a node's data can lack a
+ * fact the row holds (a card placed from the inventory carries no `os` or
+ * `notes`), and `changedFactFields` reports every field when there is no
+ * baseline. Only a value the canvas was given and then emptied is a deliberate
+ * clear, so with no baseline there is nothing to report.
+ */
+export function clearedFactFields(
+  data: Partial<NodeData>,
+  baseline: FactsBaseline | undefined,
+): DeviceFactField[] {
+  if (!baseline) return []
+  return CLEARABLE_FACT_FIELDS.filter(
+    (field) => !BLANK_ENCODINGS.has(baseline[field]) && BLANK_ENCODINGS.has(encode(data[field])),
+  )
+}
+
 /**
  * The port a service key names, the form the match falls back to.
  *

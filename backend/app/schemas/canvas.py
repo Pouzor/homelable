@@ -29,6 +29,11 @@ class NodeSave(BaseModel):
     # be hours old. `None` (an older client, an import, the MCP server) keeps the
     # previous behaviour: every fact is a candidate write.
     changed_facts: list[str] | None = None
+    # Which plain-value facts this canvas emptied since it loaded them. A blank
+    # never overwrites the row on its own (the node may just not carry the fact),
+    # so a deliberate clear has to be named. Honoured only on the row the node
+    # is already linked to.
+    cleared_facts: list[str] = Field(default_factory=list)
     hostname: str | None = None
     ip: str | None = None
     mac: str | None = None
