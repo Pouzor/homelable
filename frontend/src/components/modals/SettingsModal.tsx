@@ -34,6 +34,8 @@ import {
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
+const COLUMN = 'space-y-4 min-w-0 [&>*:first-child]:border-t-0 [&>*:first-child]:pt-0'
+
 interface SettingsModalProps {
   open: boolean
   onClose: () => void
@@ -160,14 +162,16 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="bg-popover border-border max-w-[calc(100%-2rem)] sm:max-w-3xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="bg-popover border-border max-w-[calc(100%-2rem)] sm:max-w-3xl lg:max-w-6xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-foreground">Settings</DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5 py-2">
-          {/* Left column */}
-          <div className="space-y-5">
+        {/* Three columns by kind: this app, backup + home automation, servers and
+            networks. A column's first section drops the divider it would draw on top. */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 py-1">
+          {/* App: status checks and canvas */}
+          <div className={COLUMN} data-settings-column="app">
           {/* Status checker */}
           {!STANDALONE && (
           <div className="space-y-1.5">
@@ -334,8 +338,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           </div>
           </div>
 
-          {/* Right column */}
-          <div className="space-y-5">
+          {/* Backup, then home automation: Zigbee, Z-Wave */}
+          <div className={COLUMN} data-settings-column="home">
           {/* Git sync — reads GIT_SYNC_* and runs a push; nothing to save. */}
           {!STANDALONE && <GitSyncSettings />}
 
@@ -364,6 +368,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             missing={<>No MQTT host configured. Set <span className="font-mono">ZWAVE_MQTT_HOST</span> in the server .env to enable auto-sync.</>}
             description="Re-imports the Z-Wave network into the pending inventory. Min 300s (5 min)."
           />
+          </div>
+
+          {/* Servers and networks */}
+          <div className={COLUMN} data-settings-column="servers">
 
           <AutoSyncSection
             importer="proxmox"
@@ -500,6 +508,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               />
             </div>
           </AutoSyncSection>
+
           </div>
         </div>
 

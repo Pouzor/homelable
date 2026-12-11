@@ -106,3 +106,17 @@ describe('GitSyncSettings', () => {
     expect(screen.getByRole('button', { name: 'Syncing…' })).toBeDisabled()
   })
 })
+
+describe('GitSyncSettings — restore', () => {
+  it('opens the restore, and not while a sync runs', async () => {
+    const { useGitRestoreStore } = await import('@/stores/gitRestoreStore')
+    const open = vi.fn(async () => {})
+    useGitRestoreStore.setState({ open })
+    const { unmount } = setup(STATUS)
+    fireEvent.click(screen.getByRole('button', { name: 'Restore from git…' }))
+    expect(open).toHaveBeenCalledTimes(1)
+    unmount()
+    setup({ ...STATUS, running: true })
+    expect(screen.getByRole('button', { name: 'Restore from git…' })).toBeDisabled()
+  })
+})
