@@ -160,6 +160,34 @@ describe('InventoryDeviceModal — deep rescan', () => {
     expect(mockRun.mock.calls.length).toBe(calls)
   })
 
+  it('still folds the result in when the fresh row lands after a re-render (#664)', async () => {
+    // In a browser the modal re-renders between the end of the run and the
+    // reply to the follow-up fetch. act() hides that: it flushes renders only
+    // once the callback is done. So this one runs on real timers, waiting in
+    // waitFor (outside act, on React's own scheduler), with a fetch that takes
+    // a while, as over a real network.
+    const { toast } = await import('sonner')
+    const onSaved = vi.fn()
+    const fresh = makeDevice({
+      services: [{ port: 8096, protocol: 'tcp', service_name: 'Jellyfin' }],
+    })
+    render(<InventoryDeviceModal {...noop} onSaved={onSaved} device={makeDevice()} />)
+    await startScan()
+    await waitFor(() => expect(screen.getByTestId('device-rescan-stop')).toBeInTheDocument())
+
+    mockRun.mockResolvedValue({ data: { id: 'run-1', status: 'done', error: null } })
+    mockPending.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ data: [fresh] }), 300)),
+    )
+
+    // One 3s poll, then the slow fetch.
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(fresh), { timeout: 6000 })
+    expect(toast.success).toHaveBeenCalledWith('Scan done — 1 service')
+    expect(screen.getByTestId('device-rescan')).toBeInTheDocument()
+    // One report per run, however slow the fetch.
+    expect(mockPending).toHaveBeenCalledTimes(1)
+  }, 10000)
+
   it('keeps an edit in progress when the scan lands', async () => {
     // The parent patches the row in place on onSaved (`setSelected(saved)`),
     // handing down a new object for the same device. That must not throw away
