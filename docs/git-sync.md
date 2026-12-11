@@ -1,8 +1,9 @@
-# Git Sync — credentials
+# Git Sync
 
-Git sync pushes your documentation and diagrams to a git repository you own. It
-only needs **write access to that one repository**. This page shows how to get a
-credential on GitHub and GitLab and how to set it in `.env`.
+Git sync pushes your documentation and diagrams to a git repository you own, and
+can [restore](#restore) them from it. It only needs **write access to that one
+repository**. This page shows how to get a credential on GitHub and GitLab, how
+to set it in `.env`, and how a restore works.
 
 > 🔒 **Server-dependent feature**: it needs the Homelable backend and is hidden in
 > the standalone build.
@@ -191,6 +192,73 @@ delete that file.
 
 ---
 
+## Restore
+
+**Settings → Git sync → Restore from git…** reads the latest commit of the
+branch and compares it with this instance. Nothing changes until you click
+**Apply**.
+
+### On a fresh instance
+
+When the instance holds nothing yet (no document, no inventory, no canvas with a
+node or a rack), the modal lists what the backup contains and offers **Restore
+everything**. This is the way to move Homelable to a new server: set the same
+`GIT_SYNC_*` variables in its `.env`, start it, and restore.
+
+### On an instance with data
+
+Each kind of data gets one row, with how many items are only in git, changed,
+only here, and unchanged:
+
+| Row | What it covers |
+|---|---|
+| Diagrams | Network and electrical canvases: nodes, links, layout |
+| Racks | Rack canvases: racks, mounted gear, cables |
+| Canvas styles | The theme and custom style of each canvas |
+| Documents | Bodies and settings of every document |
+| Document history | Earlier versions of each document |
+| Device inventory | Devices, and the links discovered between them (one item) |
+| Media files | Uploaded images |
+| Settings | What Settings saved: intervals, scan ranges, import toggles |
+
+Set a row to **Keep local** (the default) or **Use git**. Expand it to set single
+items the other way. With **Use git**, items only in git are added and changed
+items are overwritten. Items only here are kept unless you tick **Remove what
+exists only here**. The footer counts what Apply will write and remove.
+
+A few rules hold whatever you choose:
+
+- **Media files** are only ever added, never overwritten or removed.
+- **Settings** are merged over the local ones: a key the backup does not have
+  keeps its local value. `.env` is never touched.
+- **Masked passwords** (`***`, see [Masking passwords](#masking-passwords))
+  never overwrite a real local value; a new item comes back without its
+  password. The modal warns when the backup was masked.
+- An item that would clash with a different local one (same device IEEE address,
+  a second document for the same device, a second homepage) is **skipped** and
+  listed in the warnings.
+- Links that no longer point anywhere (a document linked to a deleted node, a
+  rack mount on a removed device) are cleared after the restore.
+- An older backup without `Inventory/` rebuilds the devices its diagrams use from
+  the nodes in `canvas.json`.
+
+### Safety
+
+Before writing anything, the backend copies the database to
+`<data>/backups/homelab-<UTC date>.db`. The result screen shows the path. To undo
+a restore, stop the backend, put that file back as `homelab.db`, and start it
+again. These copies are never deleted automatically.
+
+The whole restore runs in one transaction: if anything fails, nothing is
+written. A sync and a restore never run at the same time: the second one is
+refused until the first is done.
+
+Click **Reload Homelable** when it is done. Unsaved changes on the open canvas
+are not part of the comparison and are lost on the reload; the modal warns about
+them.
+
+---
+
 ## Troubleshooting
 
 | Error | Cause / fix |
@@ -201,6 +269,11 @@ delete that file.
 | `The key you are authenticating with has been marked as read only` | The deploy key was added without write access. Edit it and tick write access. |
 | `Host key verification failed` | The server's host key changed since the first sync. Check why, then delete `<data>/git-sync-known_hosts`. |
 | `The remote branch moved during the sync` | Someone pushed while the sync was running. Click Sync again. |
+| `Nothing to restore: the branch … does not exist yet` | Nothing was ever synced to this branch, or `GIT_SYNC_BRANCH` names another one. |
+| `The repository holds no Homelable backup` | The repository or `GIT_SYNC_PATH` doesn't point at a Homelable sync. |
+| `Unsupported backup format` | The backup was made by a newer Homelable. Update this instance first. |
+| `The backup changed since the preview` | A sync ran between the preview and Apply. Click **Read again**. |
+| `A git sync or restore is already running` | Wait for it to finish, then retry. |
 
 The token is never written to disk by Homelable, never shown in the UI and never
 logged. It is sent to git through an environment variable for each push and
