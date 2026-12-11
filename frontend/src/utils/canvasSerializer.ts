@@ -2,7 +2,7 @@ import type { Node, Edge } from '@xyflow/react'
 import type { NodeData, EdgeData, Waypoint } from '@/types'
 import { normalizeHandle, clampHandles, handleId, handleCountField, normalizePortLabels, prunePortLabels, type Side } from '@/utils/handleUtils'
 import { normalizeMarker } from '@/utils/edgeMarkers'
-import { changedFactFields, type FactsBaseline } from '@/utils/deviceFacts'
+import { changedFactFields, clearedFactFields, type FactsBaseline } from '@/utils/deviceFacts'
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -131,6 +131,9 @@ export function serializeNode(
     // The row is shared, so without this the backend cannot tell an edit from a
     // stale copy and a moved node would revert someone else's change.
     changed_facts: changedFactFields(n.data, factsBaseline),
+    // Which of them it emptied. A blank never overwrites the row on its own —
+    // the node may simply not carry that fact — so a clear is said explicitly.
+    cleared_facts: clearedFactFields(n.data, factsBaseline),
     hostname: n.data.hostname ?? null,
     ip: n.data.ip ?? null,
     mac: n.data.mac ?? null,

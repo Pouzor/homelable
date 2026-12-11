@@ -349,7 +349,7 @@ async def test_save_canvas_hardware_fields_cleared_on_update(client: AsyncClient
     n1 = node_payload(cpu_count=8, ram_gb=32.0)
     await client.post("/api/v1/canvas/save", json={"nodes": [n1], "edges": [], "viewport": {}}, headers=headers)
 
-    n1_cleared = {**n1, "cpu_count": None, "ram_gb": None}
+    n1_cleared = {**n1, "cpu_count": None, "ram_gb": None, "cleared_facts": ["cpu_count", "ram_gb"]}
     await client.post("/api/v1/canvas/save", json={"nodes": [n1_cleared], "edges": [], "viewport": {}}, headers=headers)
 
     canvas = (await client.get("/api/v1/canvas", headers=headers)).json()
@@ -884,3 +884,84 @@ async def test_save_canvas_still_detaches_a_node_turned_into_furniture(client: A
     await client.post("/api/v1/canvas/save", json={"nodes": [zone], "edges": [], "viewport": {}}, headers=headers)
     db_session.expire_all()
     assert (await db_session.get(Node, node_id)).device_id is None
+
+
+async def test_save_canvas_never_mints_a_row_per_save_for_an_identity_less_node(
+    client: AsyncClient, headers: dict, db_session
+):
+    """A node with no ip, mac or IEEE must keep the one row its first save made.
+
+    The client never learns the device_id a save assigns until it reloads, so it
+    keeps sending none. With nothing to re-match on, every save (autosave every
+    minute) minted another inventory row — hundreds of "5-Port Switch" (#622).
+    """
+    from sqlalchemy import select
+
+    from app.db.models import InventoryDevice, Node
+
+    node = node_payload(type="switch", label="5-Port Switch")
+    for _ in range(3):
+        res = await client.post(
+            "/api/v1/canvas/save",
+            json={"nodes": [{**node, "device_id": None}], "edges": [], "viewport": {}},
+            headers=headers,
+        )
+        assert res.status_code == 200
+
+    db_session.expire_all()
+    rows = (await db_session.execute(select(InventoryDevice))).scalars().all()
+    assert len(rows) == 1
+    assert (await db_session.get(Node, node["id"])).device_id == rows[0].id
+
+
+async def test_save_canvas_edits_the_linked_row_of_an_identity_less_node(
+    client: AsyncClient, headers: dict, db_session
+):
+    """A rename saved without device_id lands on the node's row, not a new one."""
+    from sqlalchemy import select
+
+    from app.db.models import InventoryDevice
+
+    node = node_payload(type="docker_container", label="immich")
+    await client.post("/api/v1/canvas/save", json={"nodes": [node], "edges": [], "viewport": {}}, headers=headers)
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [{**node, "label": "immich-ml", "changed_facts": ["label"]}], "edges": [], "viewport": {}},
+        headers=headers,
+    )
+
+    db_session.expire_all()
+    rows = (await db_session.execute(select(InventoryDevice))).scalars().all()
+    assert [r.label for r in rows] == ["immich-ml"]
+
+
+async def test_save_canvas_a_blank_alone_never_clears_the_row(client: AsyncClient, headers: dict):
+    """A node may just not carry a fact (a card placed from the inventory has no
+    os or cpu); without ``cleared_facts`` its blank must leave the row alone."""
+    n1 = node_payload(cpu_count=8, os="Debian")
+    await client.post("/api/v1/canvas/save", json={"nodes": [n1], "edges": [], "viewport": {}}, headers=headers)
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [{**n1, "cpu_count": None, "os": None}], "edges": [], "viewport": {}},
+        headers=headers,
+    )
+
+    node = (await client.get("/api/v1/canvas", headers=headers)).json()["nodes"][0]
+    assert node["cpu_count"] == 8
+    assert node["os"] == "Debian"
+
+
+async def test_save_canvas_cleared_facts_never_touch_a_row_matched_by_identity(
+    client: AsyncClient, headers: dict, db_session
+):
+    """A clear applies to the row the node was linked to, not one it joins by ip."""
+    from app.db.models import InventoryDevice
+
+    db_session.add(InventoryDevice(id="d-scan", ip="10.0.0.9", os="Debian", status="approved"))
+    await db_session.commit()
+
+    joining = {**node_payload(ip="10.0.0.9"), "cleared_facts": ["os"]}
+    await client.post("/api/v1/canvas/save", json={"nodes": [joining], "edges": [], "viewport": {}}, headers=headers)
+
+    db_session.expire_all()
+    assert (await db_session.get(InventoryDevice, "d-scan")).os == "Debian"

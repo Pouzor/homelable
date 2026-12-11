@@ -140,6 +140,19 @@ describe('canvasStore — clipboard', () => {
     expect(ids).toHaveLength(2)
   })
 
+  it('pasteNodes drops the inventory link so a copy is its own device (#622)', () => {
+    const original = makeNode('a', { label: 'Immich', device_id: 'dev-1', ip: '10.0.0.5' })
+    useCanvasStore.setState({ nodes: [original], edges: [], clipboard: { nodes: [original], edges: [] } })
+    useCanvasStore.getState().pasteNodes()
+    const { nodes } = useCanvasStore.getState()
+    const pasted = nodes.find((n) => n.id !== 'a')!
+    expect(pasted.data.device_id).toBeUndefined()
+    // The rest of the copied device is kept, and the original keeps its link.
+    expect(pasted.data.label).toBe('Immich')
+    expect(pasted.data.ip).toBe('10.0.0.5')
+    expect(nodes.find((n) => n.id === 'a')!.data.device_id).toBe('dev-1')
+  })
+
   it('pasteNodes does nothing when clipboard is empty', () => {
     useCanvasStore.setState({ nodes: [makeNode('n1')], edges: [], clipboard: { nodes: [], edges: [] } })
     useCanvasStore.getState().pasteNodes()

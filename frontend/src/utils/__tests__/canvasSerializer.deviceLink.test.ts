@@ -66,3 +66,15 @@ describe('deserializeApiNode — device link', () => {
     expect(rf.data.device_id).toBe('dev-1')
   })
 })
+
+describe('serializeNode — cleared_facts', () => {
+  it('names a fact the user emptied, so the row clears it too', () => {
+    const n = node({ device_id: 'dev-1', os: 'Debian' })
+    const baseline = factsBaselineOf(n.data)
+    expect(serializeNode(node({ device_id: 'dev-1' }), baseline).cleared_facts).toEqual(['os'])
+  })
+
+  it('names nothing for a node new to the server', () => {
+    expect(serializeNode(node({ device_id: 'dev-1' })).cleared_facts).toEqual([])
+  })
+})
