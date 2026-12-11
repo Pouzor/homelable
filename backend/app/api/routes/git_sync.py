@@ -1,13 +1,16 @@
-"""Git sync — push the documentation and every diagram to a git repository.
+"""Git sync — push the documentation and every diagram to a git repository,
+and restore from it.
 
 Configured in `.env` only (`GIT_SYNC_*`); the UI reads what is configured and
 triggers a sync, it never edits the connection. See `services/git_sync.py` for
-what lands in the repository.
+what lands in the repository, `services/git_restore.py` and
+`services/git_restore_apply.py` for the way back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from datetime import date, datetime, timezone
@@ -23,6 +26,15 @@ from app.api.deps import get_current_user
 from app.api.routes.canvas import load_canvas
 from app.api.routes.racks import load_racks
 from app.core.config import settings
+from app.core.scheduler import (
+    SYNC_IMPORTERS,
+    reschedule_service_checks,
+    reschedule_status_checks,
+    reschedule_sync,
+    set_service_checks_enabled,
+    set_sync_enabled,
+    sync_interval,
+)
 from app.db.database import Base, get_db
 from app.db.models import (
     Design,
@@ -32,7 +44,26 @@ from app.db.models import (
     InventoryDeviceLink,
 )
 from app.services.doc_export import ExportDoc
+from app.services.git_restore import (
+    CATEGORIES,
+    MEDIA,
+    SETTINGS_CATEGORY,
+    SETTINGS_ITEM,
+    Choice,
+    Item,
+    RestoreError,
+    Snapshot,
+    diff,
+    fetch_tip,
+    is_empty,
+    link_warnings,
+    missing_sections,
+    parse_tree,
+    resolve,
+)
+from app.services.git_restore_apply import apply, backup_database, merge_settings, write_media
 from app.services.git_sync import (
+    REDACTION_URL_PASSWORDS,
     DiagramExport,
     GitSyncConfig,
     GitSyncError,
@@ -49,7 +80,8 @@ from app.services.git_sync import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# One sync at a time: two would share the working copy.
+# One sync or restore at a time: a restore must not read a half-written state,
+# nor a sync push one.
 _lock = asyncio.Lock()
 
 
@@ -300,4 +332,207 @@ async def sync(
         documents=len(docs),
         diagrams=len(diagrams),
         synced_at=now,
+    )
+
+
+# ── Restore ───────────────────────────────────────────────────────────────────
+
+Category = Literal["diagrams", "racks", "styles", "documents", "history", "inventory", "media", "settings"]
+ItemStatus = Literal["git_only", "local_only", "changed", "unchanged"]
+
+
+class RestoreItem(BaseModel):
+    id: str
+    label: str
+    status: ItemStatus
+
+
+class RestoreCategory(BaseModel):
+    # status -> number of items
+    counts: dict[str, int]
+    items: list[RestoreItem]
+
+
+class RestorePreview(BaseModel):
+    commit: str
+    # `empty`: nothing on this instance yet — restore everything. `merge`: choose.
+    mode: Literal["empty", "merge"]
+    categories: dict[str, RestoreCategory]
+    # Categories this backup does not hold (made by an older version).
+    missing: list[str]
+    # What the backup holds only masked, e.g. "url-passwords".
+    redactions: list[str]
+    warnings: list[str]
+
+
+class RestoreRequest(BaseModel):
+    # The commit the preview showed: the restore refuses one that has moved since.
+    commit: str
+    decisions: dict[Category, Choice] = {}
+    overrides: dict[Category, dict[str, Choice]] = {}
+    # With "git": also remove what exists only on this instance.
+    prune_local_only: bool = False
+
+
+class RestoreResult(BaseModel):
+    commit: str
+    # The database as it was just before the restore.
+    backup_path: str
+    applied: dict[str, int]
+    removed: dict[str, int]
+    skipped: list[str]
+    relinked: int
+
+
+def _restore_dir() -> Path:
+    # Its own working copy: the sync's is reset to the remote on every push.
+    return settings.git_sync_dir().parent / "git-restore"
+
+
+def _media_names() -> set[str]:
+    base = settings.media_dir()
+    return {entry.name for entry in base.iterdir() if entry.is_file()} if base.is_dir() else set()
+
+
+def _configured() -> GitSyncConfig:
+    cfg = _config()
+    if cfg is None:
+        raise HTTPException(400, "Git sync is not configured — set GIT_SYNC_REPO_URL in the server .env")
+    try:
+        sync_subdir(cfg.path)
+    except GitSyncError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return cfg
+
+
+async def _compare(
+    db: AsyncSession, cfg: GitSyncConfig
+) -> tuple[str, Snapshot, Snapshot, dict[str, list[Item]]]:
+    """`(commit, git, local, items)` for the branch tip. Raises the HTTP error to send."""
+    try:
+        fetched = await asyncio.to_thread(fetch_tip, cfg, _restore_dir(), _data_dir() / "git-sync-known_hosts")
+    except GitSyncError as exc:
+        raise HTTPException(502, f"Could not read the repository: {scrub(str(exc), cfg)}") from exc
+    except RestoreError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if fetched is None:
+        raise HTTPException(404, f"Nothing to restore: the branch {cfg.branch!r} does not exist yet")
+    commit, files = fetched
+    try:
+        git = parse_tree(files)
+    except RestoreError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    docs, diagrams, extras = await _collect(db)
+    # Masked like the backup was, so an untouched value compares equal to its masked copy.
+    extras = dataclasses.replace(extras, mask_passwords=REDACTION_URL_PASSWORDS in git.redactions)
+    local = parse_tree(build_tree(docs, diagrams, {}, extras))
+    items = diff(git, local, await asyncio.to_thread(_media_names))
+    return commit, git, local, items
+
+
+def _apply_ui_settings() -> None:
+    """Reload the settings file and put the schedules in step, as saving them from the UI does."""
+    settings.load_overrides()
+    reschedule_status_checks(max(10, settings.status_checker_interval))
+    set_service_checks_enabled(settings.service_check_enabled)
+    if settings.service_check_enabled:
+        reschedule_service_checks(max(30, settings.service_check_interval))
+    for kind in SYNC_IMPORTERS:
+        set_sync_enabled(kind, bool(getattr(settings, f"{kind}_sync_enabled")))
+        reschedule_sync(kind, sync_interval(kind))
+
+
+@router.get("/restore/preview", response_model=RestorePreview)
+async def restore_preview(
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> RestorePreview:
+    cfg = _configured()
+    if _lock.locked():
+        raise HTTPException(409, "A git sync or restore is already running")
+    async with _lock:
+        commit, git, local, items = await _compare(db, cfg)
+
+    missing = missing_sections(git)
+    warnings = list(git.warnings)
+    if missing:
+        warnings.append("This backup was made by an older version and does not hold: " + ", ".join(missing))
+    if REDACTION_URL_PASSWORDS in git.redactions:
+        warnings.append(
+            "Passwords inside URLs were masked in this backup: where the local value is the same URL, "
+            "its password is kept; anything new comes back without one"
+        )
+    warnings += link_warnings(git, local)
+    categories = {
+        category: RestoreCategory(
+            counts={status: sum(1 for i in category_items if i.status == status) for status in ItemStatus.__args__},  # type: ignore[attr-defined]
+            items=[RestoreItem(id=i.id, label=i.label, status=i.status) for i in category_items],
+        )
+        for category, category_items in items.items()
+    }
+    return RestorePreview(
+        commit=commit,
+        mode="empty" if is_empty(local) else "merge",
+        categories=categories,
+        missing=missing,
+        redactions=sorted(git.redactions),
+        warnings=warnings,
+    )
+
+
+@router.post("/restore", response_model=RestoreResult)
+async def restore(
+    body: RestoreRequest,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> RestoreResult:
+    cfg = _configured()
+    if _lock.locked():
+        raise HTTPException(409, "A git sync or restore is already running")
+    async with _lock:
+        commit, git, _local, items = await _compare(db, cfg)
+        if commit != body.commit:
+            raise HTTPException(409, "The backup changed since the preview — preview it again")
+        actions = resolve(
+            items,
+            {str(k): v for k, v in body.decisions.items()},
+            {str(k): v for k, v in body.overrides.items()},
+            body.prune_local_only,
+        )
+
+        try:
+            backup = await asyncio.to_thread(backup_database, Path(settings.sqlite_path), _data_dir() / "backups")
+        except Exception as exc:
+            logger.exception("git restore: could not back up the database")
+            raise HTTPException(500, "Could not back up the database — nothing was restored") from exc
+
+        media = {name: git.media[name] for name, action in actions.get(MEDIA, {}).items() if action == "write"}
+        await asyncio.to_thread(write_media, settings.media_dir(), media)
+        try:
+            result = await apply(db, git, actions)
+        except Exception as exc:
+            logger.exception("git restore failed")
+            raise HTTPException(
+                500, f"The restore failed and was rolled back. The database before it: {backup}"
+            ) from exc
+        if media:
+            result.applied[MEDIA] = len(media)
+
+        if actions.get(SETTINGS_CATEGORY, {}).get(SETTINGS_ITEM) == "write" and git.settings is not None:
+            try:
+                await asyncio.to_thread(merge_settings, settings.override_path(), git.settings)
+                _apply_ui_settings()
+                result.applied[SETTINGS_CATEGORY] = 1
+            except Exception:
+                logger.exception("git restore: could not apply the settings")
+                result.skipped.append("Settings: could not be written")
+
+    return RestoreResult(
+        commit=commit,
+        backup_path=str(backup),
+        applied={c: result.applied[c] for c in CATEGORIES if c in result.applied},
+        removed={c: result.removed[c] for c in CATEGORIES if c in result.removed},
+        skipped=result.skipped,
+        relinked=result.relinked,
     )
