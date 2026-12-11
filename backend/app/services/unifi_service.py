@@ -8,7 +8,6 @@ Two ways in, same classic endpoints (/api/s/<site>/stat/device & co.):
 
 Supports both legacy UniFi Controller (port 8443) and UniFi OS (port 443).
 """
-import contextlib
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -57,6 +56,8 @@ class _Auth:
 # data; the UI buckets both under one UniFi filter.
 SOURCE_INFRA = "unifi"
 SOURCE_CLIENT = "unifi-client"
+# device_inventory_links.discovery_source of an infra device's uplink.
+SOURCE_UPLINK = "unifi_uplink"
 
 # Map UniFi device type codes to homelable node types
 _TYPE_MAP: dict[str, str] = {
@@ -334,96 +335,6 @@ async def _fetch_devices(
     )
 
 
-async def fetch_unifi_topology(
-    host: str,
-    port: int,
-    site: str,
-    username: str = "",
-    password: str = "",
-    verify_tls: bool = False,
-    api_key: str = "",
-) -> dict[str, Any]:
-    """Return UniFi topology: LLDP edges between infra, client uplinks, infra MAC map."""
-    empty: dict[str, Any] = {
-        "lldp_edges": [], "client_uplinks": {}, "infra_macs": {}, "device_uplinks": {}, "stp_priorities": {}
-    }
-    client = httpx.AsyncClient(verify=verify_tls, timeout=15.0)
-    try:
-        auth = await _authenticate(client, host, port, username, password, api_key)
-        if auth is None:
-            return empty
-
-        infra_devices = await _fetch_devices(client, host, port, site, auth)
-        clients = await _fetch_clients(client, host, port, site, auth)
-
-        lldp_edges: list[tuple[str, str]] = []
-        infra_macs: dict[str, dict[str, str]] = {}
-
-        # Device MAC → uplink MAC; an unknown uplink marks a core switch for the BFS root.
-        device_uplinks: dict[str, str] = {}
-        # Device MAC → STP priority (lower = closer to the root bridge).
-        stp_priorities: dict[str, int] = {}
-
-        for device in infra_devices:
-            dev_mac = (device.get("mac") or "").lower()
-            raw_type = (device.get("type") or "").lower()
-            node_type = _TYPE_MAP.get(raw_type, "device")
-            name = device.get("name") or device.get("hostname") or dev_mac
-            if dev_mac:
-                infra_macs[dev_mac] = {"type": node_type, "name": name}
-            for neighbor in (device.get("lldp_table") or []):
-                neighbor_mac = (
-                    neighbor.get("chassis_id") or neighbor.get("lldp_chassis_id") or ""
-                ).lower()
-                if dev_mac and neighbor_mac and dev_mac != neighbor_mac:
-                    lldp_edges.append((dev_mac, neighbor_mac))
-            uplink = device.get("uplink") or {}
-            uplink_mac = (uplink.get("mac") or uplink.get("uplink_mac") or "").lower()
-            if dev_mac and uplink_mac and uplink_mac != dev_mac:
-                device_uplinks[dev_mac] = uplink_mac
-            if raw_type.startswith("usw"):
-                stp_val = device.get("stp_priority")
-                if stp_val is None:
-                    # Also try nested locations some firmware versions use
-                    stp_val = (device.get("config") or {}).get("stp_priority")
-                if stp_val is not None:
-                    with contextlib.suppress(ValueError, TypeError):
-                        stp_priorities[dev_mac] = int(stp_val)
-
-        logger.info(
-            "unifi_topology: device_uplinks (%d entries): %s",
-            len(device_uplinks),
-            {infra_macs.get(k, {}).get("name", k): v for k, v in device_uplinks.items()},
-        )
-        logger.info(
-            "unifi_topology: stp_priorities (%d entries): %s",
-            len(stp_priorities),
-            {infra_macs.get(k, {}).get("name", k): v for k, v in sorted(stp_priorities.items(), key=lambda x: x[1])},
-        )
-
-        client_uplinks: dict[str, str] = {}
-        for sta in clients:
-            sta_mac = (sta.get("mac") or "").lower()
-            if not sta_mac:
-                continue
-            uplink = (sta.get("ap_mac") or sta.get("sw_mac") or "").lower()
-            if uplink:
-                client_uplinks[sta_mac] = uplink
-
-        return {
-            "lldp_edges": lldp_edges,
-            "client_uplinks": client_uplinks,
-            "infra_macs": infra_macs,
-            "device_uplinks": device_uplinks,
-            "stp_priorities": stp_priorities,
-        }
-    except Exception as exc:
-        logger.warning("UniFi topology fetch failed: %s", exc)
-        return empty
-    finally:
-        await client.aclose()
-
-
 async def _fetch_clients(
     client: httpx.AsyncClient,
     host: str,
@@ -507,6 +418,54 @@ def _normalize(d: dict[str, Any]) -> dict[str, Any]:
         "properties": props,
         "raw_type": raw_type,
         "source": SOURCE_INFRA,
+        "uplink": _uplink(d, mac),
+    }
+
+
+def _port(value: Any) -> int | None:
+    """A port number from a UniFi field (int or numeric string), else None."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _speed_label(mbps: Any) -> str | None:
+    """``1000`` → ``1 Gbps``, ``2500`` → ``2.5 Gbps``, ``100`` → ``100 Mbps``."""
+    n = _port(mbps)
+    if n is None:
+        return None
+    if n < 1000:
+        return f"{n} Mbps"
+    return f"{n / 1000:g} Gbps"
+
+
+def _uplink(d: dict[str, Any], mac: str) -> dict[str, str | None] | None:
+    """The device's upstream link from stat/device ``uplink``, or None.
+
+    ``uplink_mac`` is the upstream device; ``uplink.mac`` is this device's own
+    interface and must not be read as the parent. A wireless (mesh) uplink
+    points at the parent AP. A gateway's WAN uplink names a device outside the
+    import, which the caller drops.
+    """
+    up = d.get("uplink") or {}
+    parent = (up.get("uplink_mac") or up.get("uplink_ap_mac") or "").lower()
+    if not parent or parent == mac:
+        return None
+    if (up.get("type") or "").lower() == "wireless":
+        return {"mac": parent, "edge_type": "wifi", "label": None, "speed": None}
+
+    remote, local = _port(up.get("uplink_remote_port")), _port(up.get("port_idx"))
+    label = None
+    if remote is not None:
+        label = f"port {remote}" + (f" → {local}" if local is not None else "")
+    fibre = (up.get("media") or "").upper().startswith("SFP")
+    return {
+        "mac": parent,
+        "edge_type": "fibre" if fibre else "ethernet",
+        "label": label,
+        "speed": _speed_label(up.get("speed")),
     }
 
 

@@ -4,11 +4,14 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db.database import get_db
+from app.db.models import InventoryDeviceLink
 from app.schemas.unifi import (
     UnifiConfig,
     UnifiConnectionRequest,
@@ -19,10 +22,12 @@ from app.schemas.unifi import (
 )
 from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.import_runs import Importer, fetch_then_persist
+from app.services.inventory_sync import find_device_for
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
 from app.services.unifi_service import (
     SOURCE_CLIENT,
     SOURCE_INFRA,
+    SOURCE_UPLINK,
     fetch_unifi_inventory,
     test_unifi_connection,
 )
@@ -138,8 +143,55 @@ async def test_connection_endpoint(
     return UnifiTestConnectionResponse(connected=connected, message=message, counts=counts)
 
 
+async def _replace_uplinks(db: AsyncSession, devices: list[dict[str, Any]]) -> int:
+    """Rewrite the upstream→device links of this import's infrastructure.
+
+    Links are keyed by the IEEE each row actually holds: a switch an IP scan or
+    Proxmox found first keeps its own, not ``unifi-{mac}``. Only links touching
+    a device of this import are wiped, so another controller's stay.
+    """
+    infra = [d for d in devices if d.get("source", SOURCE_INFRA) == SOURCE_INFRA and d.get("mac")]
+    ieee_by_mac: dict[str, str] = {}
+    for dev in infra:
+        row = await find_device_for(db, ip=None, mac=dev["mac"], ieee=dev.get("ieee_address"))
+        if row is not None and row.ieee_address:
+            ieee_by_mac[dev["mac"]] = row.ieee_address
+    if not ieee_by_mac:
+        return 0
+
+    imported = list(ieee_by_mac.values())
+    await db.execute(
+        sa_delete(InventoryDeviceLink).where(
+            InventoryDeviceLink.discovery_source == SOURCE_UPLINK,
+            or_(InventoryDeviceLink.source_ieee.in_(imported), InventoryDeviceLink.target_ieee.in_(imported)),
+        )
+    )
+    recorded = 0
+    for dev in infra:
+        uplink = dev.get("uplink")
+        child = ieee_by_mac.get(dev["mac"])
+        parent = ieee_by_mac.get(uplink["mac"]) if uplink else None
+        # An upstream outside the import (the gateway's WAN modem) draws nothing.
+        if not (uplink and child and parent) or parent == child:
+            continue
+        db.add(
+            InventoryDeviceLink(
+                source_ieee=parent,
+                target_ieee=child,
+                discovery_source=SOURCE_UPLINK,
+                edge_type=uplink["edge_type"],
+                label=uplink["label"],
+                speed=uplink["speed"],
+            )
+        )
+        recorded += 1
+    await db.commit()
+    return recorded
+
+
 async def _persist_devices(db: AsyncSession, devices: list[dict[str, Any]]) -> UnifiImportResponse:
     counts = await upsert_inventory(db, _UPSERT, devices)
+    await _replace_uplinks(db, devices)
     kept = [d for d in devices if d.get("ieee_address")]
     clients = sum(1 for d in kept if d.get("source") == SOURCE_CLIENT)
     return UnifiImportResponse(

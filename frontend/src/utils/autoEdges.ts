@@ -20,6 +20,9 @@ export interface AutoEdge {
   target_handle?: string | null
   /** Measured link quality, carried from the import (mesh links have no other home). */
   lqi?: number | null
+  /** Port label and link speed an importer knows (UniFi uplinks). */
+  label?: string | null
+  speed?: string | null
 }
 
 /** Side a handle id sits on ('left-t' → 'left', 'bottom-2' → 'bottom'). */
@@ -54,6 +57,10 @@ export function applyAutoEdges(
     const targetHandle = e.target_handle ?? 'top'
     mark(e.source, handleSide(sourceHandle))
     mark(e.target, handleSide(targetHandle))
+    const data: EdgeData = { type }
+    if (e.lqi != null) data.lqi = e.lqi
+    if (e.label) data.label = e.label
+    if (e.speed) data.speed = e.speed
     return {
       id: e.id,
       source: e.source,
@@ -61,7 +68,7 @@ export function applyAutoEdges(
       sourceHandle,
       targetHandle,
       type,
-      data: (e.lqi == null ? { type } : { type, lqi: e.lqi }) as EdgeData,
+      data,
     }
   })
 
