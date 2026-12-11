@@ -406,6 +406,11 @@ async def init_db() -> None:
             conn, "ALTER TABLE edges ADD COLUMN lqi INTEGER",
             label="edges.lqi",
         )
+        for column in ("edge_type", "label", "speed"):
+            await _try_migrate(
+                conn, f"ALTER TABLE device_inventory_links ADD COLUMN {column} TEXT",
+                label=f"device_inventory_links.{column}",
+            )
 
         # Migrate canvas_state from id=1 to design_id PK (SQLite rebuild)
         try:

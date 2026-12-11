@@ -268,6 +268,10 @@ class InventoryDeviceLink(Base):
     source_ieee: Mapped[str] = mapped_column(String, nullable=False, index=True)
     target_ieee: Mapped[str] = mapped_column(String, nullable=False, index=True)
     lqi: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # What the importer knows of the wire (UniFi uplinks); copied onto the Edge it becomes.
+    edge_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    label: Mapped[str | None] = mapped_column(String, nullable=True)
+    speed: Mapped[str | None] = mapped_column(String, nullable=True)
     discovery_source: Mapped[str] = mapped_column(String, nullable=False, default="zigbee")
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

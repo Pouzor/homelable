@@ -89,6 +89,9 @@ def _edge_shape(discovery_source: str | None) -> tuple[str, str, str]:
         return "virtual", "bottom", "top"
     if discovery_source == "proxmox_cluster":
         return "cluster", "right", "left"
+    if discovery_source == "unifi_uplink":
+        # The link's own edge_type (ethernet / fibre / wifi) overrides this.
+        return "ethernet", "bottom", "top"
     if discovery_source == "zigbee_mesh":
         # A neighbour link, drawn sideways so it reads apart from the tree.
         return "zigbee_mesh", "right", "left"
@@ -156,10 +159,14 @@ async def resolve_pending_links_for_ieee(
         if (src_id, tgt_id) in existing_pairs or (tgt_id, src_id) in existing_pairs:
             continue
         edge_type, src_handle, tgt_handle = _edge_shape(link.discovery_source)
+        # An importer that knows the wire (UniFi: copper, fibre, mesh) says so.
+        edge_type = link.edge_type or edge_type
         edge = Edge(
             source=src_id,
             target=tgt_id,
             type=edge_type,
+            label=link.label,
+            speed=link.speed,
             source_handle=src_handle,
             target_handle=tgt_handle,
             design_id=design_id or self_node.design_id,
@@ -177,6 +184,8 @@ async def resolve_pending_links_for_ieee(
             "source_handle": src_handle,
             "target_handle": tgt_handle,
             "lqi": link.lqi,
+            "label": link.label,
+            "speed": link.speed,
         })
     return created
 
