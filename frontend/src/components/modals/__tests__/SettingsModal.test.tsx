@@ -594,7 +594,9 @@ describe('SettingsModal — layout', () => {
     await screen.findByText('Tailscale auto-sync')
     expect(column('Status check interval (s)')).toBe('app')
     expect(column('Canvas')).toBe('app')
-    for (const mesh of ['Zigbee', 'Z-Wave', 'Tailscale']) expect(column(`${mesh} auto-sync`)).toBe('mesh')
-    for (const server of ['Proxmox', 'Unraid', 'UniFi', 'Omada']) expect(column(`${server} auto-sync`)).toBe('servers')
+    for (const home of ['Zigbee', 'Z-Wave']) expect(column(`${home} auto-sync`)).toBe('home')
+    for (const server of ['Proxmox', 'Unraid', 'UniFi', 'Omada', 'Tailscale']) {
+      expect(column(`${server} auto-sync`)).toBe('servers')
+    }
   })
 })

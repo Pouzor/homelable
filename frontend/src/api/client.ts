@@ -313,9 +313,58 @@ export interface GitSyncResult {
   synced_at: string
 }
 
+/** What a restore can bring back from the git sync repository, one category per kind of data. */
+export type RestoreCategory =
+  | 'diagrams' | 'racks' | 'styles' | 'documents' | 'history' | 'inventory' | 'media' | 'settings'
+
+/** Where an item exists, compared between the backup and this instance. */
+export type RestoreItemStatus = 'git_only' | 'local_only' | 'changed' | 'unchanged'
+
+export type RestoreChoice = 'local' | 'git'
+
+export interface RestoreItem {
+  id: string
+  label: string
+  status: RestoreItemStatus
+}
+
+export interface RestorePreview {
+  /** The commit compared: the restore refuses to apply once the branch has moved. */
+  commit: string
+  /** `empty`: nothing on this instance yet. `merge`: the user picks per category. */
+  mode: 'empty' | 'merge'
+  /** Only the categories the backup holds. */
+  categories: Partial<Record<RestoreCategory, { counts: Record<RestoreItemStatus, number>; items: RestoreItem[] }>>
+  /** Categories a backup made by an older version does not hold. */
+  missing: RestoreCategory[]
+  /** What the backup holds only masked, e.g. `url-passwords`. */
+  redactions: string[]
+  warnings: string[]
+}
+
+export interface RestoreRequest {
+  commit: string
+  decisions: Partial<Record<RestoreCategory, RestoreChoice>>
+  overrides: Partial<Record<RestoreCategory, Record<string, RestoreChoice>>>
+  prune_local_only: boolean
+}
+
+export interface RestoreResult {
+  commit: string
+  /** The database as it was just before the restore, on the server. */
+  backup_path: string
+  applied: Partial<Record<RestoreCategory, number>>
+  removed: Partial<Record<RestoreCategory, number>>
+  skipped: string[]
+  /** References cleared because what they pointed at is gone. */
+  relinked: number
+}
+
 export const gitSyncApi = {
   status: () => api.get<GitSyncStatus>('/git-sync'),
   sync: () => api.post<GitSyncResult>('/git-sync'),
+  restorePreview: () => api.get<RestorePreview>('/git-sync/restore/preview'),
+  restore: (body: RestoreRequest) => api.post<RestoreResult>('/git-sync/restore', body),
 }
 
 // Shape returned by every background-scan trigger (import-pending / sync-now).
