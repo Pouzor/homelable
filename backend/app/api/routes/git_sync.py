@@ -507,8 +507,6 @@ async def restore(
             logger.exception("git restore: could not back up the database")
             raise HTTPException(500, "Could not back up the database — nothing was restored") from exc
 
-        media = {name: git.media[name] for name, action in actions.get(MEDIA, {}).items() if action == "write"}
-        await asyncio.to_thread(write_media, settings.media_dir(), media)
         try:
             result = await apply(db, git, actions)
         except Exception as exc:
@@ -516,8 +514,18 @@ async def restore(
             raise HTTPException(
                 500, f"The restore failed and was rolled back. The database before it: {backup}"
             ) from exc
+
+        # After the commit, so a rolled-back restore leaves no file behind.
+        media = {name: git.media[name] for name, action in actions.get(MEDIA, {}).items() if action == "write"}
         if media:
-            result.applied[MEDIA] = len(media)
+            try:
+                written = await asyncio.to_thread(write_media, settings.media_dir(), media)
+            except OSError:
+                logger.exception("git restore: could not write the media files")
+                result.skipped.append("Media files: could not be written")
+            else:
+                if written:
+                    result.applied[MEDIA] = written
 
         if actions.get(SETTINGS_CATEGORY, {}).get(SETTINGS_ITEM) == "write" and git.settings is not None:
             try:

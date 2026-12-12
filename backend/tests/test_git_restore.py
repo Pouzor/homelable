@@ -356,6 +356,47 @@ class TestRestoreRoutes:
         preview = await _preview(client, headers)
         assert all(i["status"] == "unchanged" for c in preview["categories"].values() for i in c["items"])
 
+    async def test_a_failed_restore_writes_no_media(
+        self, client: AsyncClient, headers, instance, db_session, monkeypatch
+    ):
+        await _seed_full(client, headers, db_session)
+        await _sync(client, headers)
+        (settings.media_dir() / MEDIA_NAME).unlink()
+        preview = await _preview(client, headers)
+
+        async def boom(*_args, **_kwargs):
+            raise RuntimeError("disk on fire")
+
+        monkeypatch.setattr(git_sync_route, "apply", boom)
+        res = await client.post("/api/v1/git-sync/restore", json={"commit": preview["commit"], "decisions": ALL_GIT},
+                                headers=headers)
+        assert res.status_code == 500
+        assert "rolled back" in res.json()["detail"]
+        assert not (settings.media_dir() / MEDIA_NAME).exists()
+
+    async def test_media_count_is_what_was_written(
+        self, client: AsyncClient, headers, instance, db_session, monkeypatch
+    ):
+        await _seed_full(client, headers, db_session)
+        await _sync(client, headers)
+        media = settings.media_dir() / MEDIA_NAME
+        media.unlink()
+        preview = await _preview(client, headers)
+        assert preview["categories"][MEDIA]["counts"]["git_only"] == 1
+
+        # The file comes back after the restore compared, before it writes: nothing to write.
+        backup = git_sync_route.backup_database
+
+        def backup_then_upload(*args):
+            media.write_bytes(b"local")
+            return backup(*args)
+
+        monkeypatch.setattr(git_sync_route, "backup_database", backup_then_upload)
+
+        result = await _restore(client, headers, preview["commit"], decisions={MEDIA: "git"})
+        assert MEDIA not in result["applied"]
+        assert media.read_bytes() == b"local"
+
     async def test_a_restored_canvas_keeps_its_device_links_and_view(
         self, client: AsyncClient, headers, instance, db_session
     ):
