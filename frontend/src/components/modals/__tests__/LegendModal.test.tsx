@@ -160,13 +160,22 @@ describe('LegendModal', () => {
     expect(screen.getByTestId('legend-preview-column-1')).toBeDefined()
   })
 
-  it('previews at the legend\'s canvas size, capped in height', () => {
-    render(
-      <LegendModal open onClose={vi.fn()} onSubmit={vi.fn()} types={TYPES} size={{ width: 420, height: 900 }} />,
-    )
-    const box = screen.getAllByTestId('legend-preview-node').at(-1)!.parentElement!
-    expect(box.style.width).toBe('420px')
-    expect(box.style.height).toBe('260px')
+  it('previews a legend that fits the column at full size', () => {
+    render(<LegendModal open onClose={vi.fn()} onSubmit={vi.fn()} types={TYPES} size={{ width: 240, height: 200 }} />)
+    const drawing = screen.getAllByTestId('legend-preview-node').at(-1)!.parentElement!
+    expect(drawing.style.transform).toBe('scale(1)')
+    expect(screen.getByTestId('legend-preview-frame').style.width).toBe('240px')
+  })
+
+  it('shrinks a legend wider than the column, and caps its height', () => {
+    render(<LegendModal open onClose={vi.fn()} onSubmit={vi.fn()} types={TYPES} size={{ width: 520, height: 2000 }} />)
+    const drawing = screen.getAllByTestId('legend-preview-node').at(-1)!.parentElement!
+    expect(drawing.style.width).toBe('520px')
+    expect(drawing.style.height).toBe('520px')
+    expect(drawing.style.transform).toBe('scale(0.5)')
+    const frame = screen.getByTestId('legend-preview-frame')
+    expect(frame.style.width).toBe('260px')
+    expect(frame.style.height).toBe('260px')
   })
 
   it('reorders rows by dragging them in the preview', async () => {

@@ -32,8 +32,14 @@ import { EDGE_TYPE_LABELS, type EdgeType, type LegendConfig, type LegendEntryKin
 
 const EDGE_TYPES = Object.keys(EDGE_TYPE_LABELS) as EdgeType[]
 const COLUMN_CHOICES = Array.from({ length: LEGEND_MAX_COLUMNS }, (_, i) => i + 1)
-/** The preview never grows the modal past this; a taller legend scrolls inside, as on the canvas. */
-const PREVIEW_MAX_HEIGHT = 260
+/**
+ * The preview draws the legend at its canvas size in the modal's left column.
+ * A legend wider than the column shrinks as a whole — text and icons too — so
+ * the preview always shows the real layout.
+ */
+const PREVIEW_FIT_WIDTH = 260
+/** Canvas height (before scaling) the preview stops at; a taller legend scrolls inside, as on the canvas. */
+const PREVIEW_MAX_HEIGHT = 520
 
 const triggerClass = `bg-secondary border-border text-sm h-8 cursor-pointer ${modalStyles['modal-interactive']} ${modalStyles['modal-radius']}`
 
@@ -89,6 +95,7 @@ export function LegendModal({ open, onClose, onSubmit, onDelete, initial, types,
   const columnCount = clampLegendColumns(draft.columns)
   const previewWidth = size?.width || LEGEND_SIZE.width
   const previewHeight = Math.min(size?.height || LEGEND_SIZE.height, PREVIEW_MAX_HEIGHT)
+  const previewScale = Math.min(1, PREVIEW_FIT_WIDTH / previewWidth)
 
   const listed = useMemo(() => {
     const byKind: Record<LegendEntryKind, Set<string>> = { node: new Set(), edge: new Set() }
@@ -108,172 +115,188 @@ export function LegendModal({ open, onClose, onSubmit, onDelete, initial, types,
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="bg-popover border-border text-foreground max-w-[calc(100%-2rem)] sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="bg-popover border-border text-foreground max-w-[calc(100%-2rem)] sm:max-w-5xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4 mt-1">
+        {/* Preview on the left (30%), everything that edits it on the right (70%). */}
+        <form onSubmit={handleSubmit} className="grid grid-cols-[3fr_7fr] items-start gap-6 mt-1">
           {/* The legend as it will be drawn, at its canvas size, before any save.
-              A dot grid behind it, like the canvas it sits on. */}
-          <section className="flex flex-col gap-2">
+              A dot grid behind it, like the canvas it sits on. Sticky, so it
+              stays in view while the rows scroll. */}
+          <section className="sticky top-0 flex min-w-0 flex-col gap-2">
             <SectionHeader aside={<span className="text-[11px] text-muted-foreground/60">Drag rows to reorder</span>}>
               Preview
             </SectionHeader>
             <div
               data-testid="legend-preview"
-              className="flex justify-center overflow-x-auto rounded-lg border border-border bg-background px-4 py-4"
+              className="flex justify-center rounded-lg border border-border bg-background px-3 py-4"
               style={{
                 backgroundImage: 'radial-gradient(rgba(139,148,158,0.18) 1px, transparent 1px)',
                 backgroundSize: '14px 14px',
               }}
             >
-              <div style={{ width: previewWidth, height: previewHeight, maxWidth: '100%', flexShrink: 0 }}>
-                <LegendView legend={legend} sortable onMove={moveKey} testIdPrefix="legend-preview" />
-              </div>
-            </div>
-          </section>
-
-          <section className="flex flex-col gap-3">
-            <SectionHeader>Settings</SectionHeader>
-            <div className="grid grid-cols-[1fr_auto] gap-3 items-end">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="legend-title" className="text-xs text-muted-foreground">Title</Label>
-                <Input
-                  id="legend-title"
-                  value={draft.title ?? ''}
-                  placeholder={LEGEND_DEFAULT_TITLE}
-                  onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
-                  className="bg-secondary border-border h-8 text-sm"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label className="text-xs text-muted-foreground">Columns</Label>
-                <Select
-                  value={String(columnCount)}
-                  onValueChange={(v) => setDraft((d) => setLegendColumns(d, types, Number(v)))}
+              <div
+                data-testid="legend-preview-frame"
+                style={{ width: previewWidth * previewScale, height: previewHeight * previewScale, flexShrink: 0, overflow: 'hidden' }}
+              >
+                <div
+                  style={{
+                    width: previewWidth,
+                    height: previewHeight,
+                    transform: `scale(${previewScale})`,
+                    transformOrigin: 'top left',
+                  }}
                 >
-                  <SelectTrigger className={`${triggerClass} w-20`} aria-label="Legend columns">
-                    <SelectValue>{String(columnCount)}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent className="bg-secondary border-border">
-                    {COLUMN_CHOICES.map((n) => (
-                      <SelectItem key={n} value={String(n)} className="text-sm">{n}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  <LegendView legend={legend} sortable onMove={moveKey} testIdPrefix="legend-preview" />
+                </div>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer w-fit">
-              <input
-                type="checkbox"
-                checked={draft.auto !== false}
-                onChange={(e) => setDraft((d) => ({ ...d, auto: e.target.checked }))}
-              />
-              List the node and link types used on this canvas automatically
-            </label>
           </section>
 
-          <section className="flex flex-col gap-3">
-            <SectionHeader
-              aside={
-                <div className="flex gap-2">
-                  <AddRowSelect kind="node" exclude={listed.node} onAdd={(t) => setDraft((d) => addLegendRow(d, 'node', t))} />
-                  <AddRowSelect kind="edge" exclude={listed.edge} onAdd={(t) => setDraft((d) => addLegendRow(d, 'edge', t))} />
+          <div className="flex min-w-0 flex-col gap-4">
+            <section className="flex flex-col gap-3">
+              <SectionHeader>Settings</SectionHeader>
+              <div className="grid grid-cols-[1fr_auto] gap-3 items-end">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="legend-title" className="text-xs text-muted-foreground">Title</Label>
+                  <Input
+                    id="legend-title"
+                    value={draft.title ?? ''}
+                    placeholder={LEGEND_DEFAULT_TITLE}
+                    onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))}
+                    className="bg-secondary border-border h-8 text-sm"
+                  />
                 </div>
-              }
-            >
-              Rows
-            </SectionHeader>
-            <div className="flex flex-col gap-3 max-h-[32vh] overflow-y-auto pr-1">
-              {legend.columns.map((rows, column) => (
-                <div key={column} className="flex flex-col gap-1.5" data-testid={`legend-modal-column-${column}`}>
-                  {columnCount > 1 && (
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">
-                      Column {column + 1} · {rows.length}
-                    </div>
-                  )}
-                  {rows.length === 0 && (
-                    <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground/60">
-                      Empty — drag a row here in the preview, or use ← →
-                    </div>
-                  )}
-                  {rows.map((row, index) => (
-                    <div key={row.key} className="flex items-center gap-2" data-testid={`legend-modal-row-${row.key}`}>
-                      <span className="flex w-6 shrink-0 justify-center" title={row.kind === 'node' ? 'Node type' : 'Link type'}>
-                        <LegendSwatch kind={row.kind} type={row.type} />
-                      </span>
-                      <Select value={row.type} onValueChange={(v) => v && setDraft((d) => changeLegendRowType(d, row.key, v))}>
-                        <SelectTrigger className={`${triggerClass} w-44 shrink-0`} aria-label={`Type of ${row.label}`}>
-                          <SelectValue>{row.defaultLabel}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent className="bg-secondary border-border">
-                          <TypeOptions kind={row.kind} exclude={new Set([...listed[row.kind]].filter((t) => t !== row.type))} />
-                        </SelectContent>
-                      </Select>
-                      <div className="relative flex-1 min-w-0">
-                        <Input
-                          aria-label={`Label of ${row.defaultLabel}`}
-                          value={row.customLabel}
-                          placeholder={row.defaultLabel}
-                          onChange={(e) => setDraft((d) => setLegendLabel(d, row.key, e.target.value))}
-                          className={`bg-secondary border-border h-8 text-sm ${row.present ? '' : 'pr-24'}`}
-                        />
-                        {!row.present && (
-                          <span
-                            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border px-2 py-px text-[10px] text-muted-foreground"
-                            title="Listed by hand: no node or link of this type is on the canvas"
-                          >
-                            not on canvas
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center overflow-hidden rounded-md border border-border divide-x divide-border">
-                        <RowButton label={`Move ${row.label} up`} disabled={index === 0} onClick={() => move(row, column, index - 1)}>
-                          <ChevronUp size={14} />
-                        </RowButton>
-                        <RowButton label={`Move ${row.label} down`} disabled={index === rows.length - 1} onClick={() => move(row, column, index + 2)}>
-                          <ChevronDown size={14} />
-                        </RowButton>
-                        {columnCount > 1 && (
-                          <>
-                            <RowButton label={`Move ${row.label} left`} disabled={column === 0} onClick={() => move(row, column - 1, index)}>
-                              <ChevronLeft size={14} />
-                            </RowButton>
-                            <RowButton label={`Move ${row.label} right`} disabled={column === columnCount - 1} onClick={() => move(row, column + 1, index)}>
-                              <ChevronRight size={14} />
-                            </RowButton>
-                          </>
-                        )}
-                      </div>
-                      <RowButton
-                        label={`Remove ${row.label}`}
-                        className="rounded-md hover:text-[#f85149]"
-                        onClick={() => setDraft((d) => removeLegendRow(d, row.key))}
-                      >
-                        <X size={14} />
-                      </RowButton>
-                    </div>
-                  ))}
+                <div className="flex flex-col gap-1.5">
+                  <Label className="text-xs text-muted-foreground">Columns</Label>
+                  <Select
+                    value={String(columnCount)}
+                    onValueChange={(v) => setDraft((d) => setLegendColumns(d, types, Number(v)))}
+                  >
+                    <SelectTrigger className={`${triggerClass} w-20`} aria-label="Legend columns">
+                      <SelectValue>{String(columnCount)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent className="bg-secondary border-border">
+                      {COLUMN_CHOICES.map((n) => (
+                        <SelectItem key={n} value={String(n)} className="text-sm">{n}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
-              ))}
-            </div>
-          </section>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer w-fit">
+                <input
+                  type="checkbox"
+                  checked={draft.auto !== false}
+                  onChange={(e) => setDraft((d) => ({ ...d, auto: e.target.checked }))}
+                />
+                List the node and link types used on this canvas automatically
+              </label>
+            </section>
 
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="flex gap-2">
-              {onDelete && (
-                <Button type="button" variant="ghost" size="sm" className="text-[#f85149] hover:text-[#f85149]" onClick={() => { onDelete(); onClose() }}>
-                  <Trash2 size={14} /> Delete
+            <section className="flex flex-col gap-3">
+              <SectionHeader
+                aside={
+                  <div className="flex gap-2">
+                    <AddRowSelect kind="node" exclude={listed.node} onAdd={(t) => setDraft((d) => addLegendRow(d, 'node', t))} />
+                    <AddRowSelect kind="edge" exclude={listed.edge} onAdd={(t) => setDraft((d) => addLegendRow(d, 'edge', t))} />
+                  </div>
+                }
+              >
+                Rows
+              </SectionHeader>
+              <div className="flex flex-col gap-3 max-h-[48vh] overflow-y-auto pr-1">
+                {legend.columns.map((rows, column) => (
+                  <div key={column} className="flex flex-col gap-1.5" data-testid={`legend-modal-column-${column}`}>
+                    {columnCount > 1 && (
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+                        Column {column + 1} · {rows.length}
+                      </div>
+                    )}
+                    {rows.length === 0 && (
+                      <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground/60">
+                        Empty — drag a row here in the preview, or use ← →
+                      </div>
+                    )}
+                    {rows.map((row, index) => (
+                      <div key={row.key} className="flex items-center gap-2" data-testid={`legend-modal-row-${row.key}`}>
+                        <span className="flex w-6 shrink-0 justify-center" title={row.kind === 'node' ? 'Node type' : 'Link type'}>
+                          <LegendSwatch kind={row.kind} type={row.type} />
+                        </span>
+                        <Select value={row.type} onValueChange={(v) => v && setDraft((d) => changeLegendRowType(d, row.key, v))}>
+                          <SelectTrigger className={`${triggerClass} w-44 shrink-0`} aria-label={`Type of ${row.label}`}>
+                            <SelectValue>{row.defaultLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectContent className="bg-secondary border-border">
+                            <TypeOptions kind={row.kind} exclude={new Set([...listed[row.kind]].filter((t) => t !== row.type))} />
+                          </SelectContent>
+                        </Select>
+                        <div className="relative flex-1 min-w-0">
+                          <Input
+                            aria-label={`Label of ${row.defaultLabel}`}
+                            value={row.customLabel}
+                            placeholder={row.defaultLabel}
+                            onChange={(e) => setDraft((d) => setLegendLabel(d, row.key, e.target.value))}
+                            className={`bg-secondary border-border h-8 text-sm ${row.present ? '' : 'pr-24'}`}
+                          />
+                          {!row.present && (
+                            <span
+                              className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-full border border-border px-2 py-px text-[10px] text-muted-foreground"
+                              title="Listed by hand: no node or link of this type is on the canvas"
+                            >
+                              not on canvas
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center overflow-hidden rounded-md border border-border divide-x divide-border">
+                          <RowButton label={`Move ${row.label} up`} disabled={index === 0} onClick={() => move(row, column, index - 1)}>
+                            <ChevronUp size={14} />
+                          </RowButton>
+                          <RowButton label={`Move ${row.label} down`} disabled={index === rows.length - 1} onClick={() => move(row, column, index + 2)}>
+                            <ChevronDown size={14} />
+                          </RowButton>
+                          {columnCount > 1 && (
+                            <>
+                              <RowButton label={`Move ${row.label} left`} disabled={column === 0} onClick={() => move(row, column - 1, index)}>
+                                <ChevronLeft size={14} />
+                              </RowButton>
+                              <RowButton label={`Move ${row.label} right`} disabled={column === columnCount - 1} onClick={() => move(row, column + 1, index)}>
+                                <ChevronRight size={14} />
+                              </RowButton>
+                            </>
+                          )}
+                        </div>
+                        <RowButton
+                          label={`Remove ${row.label}`}
+                          className="rounded-md hover:text-[#f85149]"
+                          onClick={() => setDraft((d) => removeLegendRow(d, row.key))}
+                        >
+                          <X size={14} />
+                        </RowButton>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex gap-2">
+                {onDelete && (
+                  <Button type="button" variant="ghost" size="sm" className="text-[#f85149] hover:text-[#f85149]" onClick={() => { onDelete(); onClose() }}>
+                    <Trash2 size={14} /> Delete
+                  </Button>
+                )}
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDraft((d) => resetLegend(d))}>
+                  <RotateCcw size={14} /> Reset rows
                 </Button>
-              )}
-              <Button type="button" variant="ghost" size="sm" onClick={() => setDraft((d) => resetLegend(d))}>
-                <RotateCcw size={14} /> Reset rows
-              </Button>
-            </div>
-            <div className="flex gap-2">
-              <Button type="button" variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-              <Button type="submit" size="sm">Save</Button>
+              </div>
+              <div className="flex gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
+                <Button type="submit" size="sm">Save</Button>
+              </div>
             </div>
           </div>
         </form>

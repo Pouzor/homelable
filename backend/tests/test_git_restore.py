@@ -577,3 +577,107 @@ class TestRestoreRoutes:
         assert (device.ip, device.hostname, device.status) == ("10.0.0.7", "nas.lan", "approved")
         doc = await db_session.get(Document, "p1")
         assert (doc.title, doc.slug, doc.body) == ("Notes", "notes", "# Notes\n")
+
+
+# ── Legend ────────────────────────────────────────────────────────────────────
+
+LEGEND = {
+    "title": "Key",
+    "auto": True,
+    "columns": 3,
+    "entries": [
+        {"kind": "node", "type": "server", "label": "Hypervisors"},
+        {"kind": "edge", "type": "wifi", "hidden": True},
+        {"kind": "edge", "type": "fibre", "pinned": True},
+    ],
+    "layout": [["node:server", "edge:fibre"], [], ["node:router"]],
+}
+
+
+async def _seed_legend(client: AsyncClient, headers: dict, legend: dict = LEGEND) -> tuple[str, str]:
+    """A network canvas with a device node and a configured, resized legend."""
+    design = (await client.post("/api/v1/designs", json={"name": "Keyed LAN", "design_type": "network"},
+                                headers=headers)).json()["id"]
+    legend_id = str(uuid.uuid4())
+    nodes = [
+        {"id": str(uuid.uuid4()), "type": "server", "label": "srv", "ip": "10.0.0.9", "pos_x": 0, "pos_y": 0},
+        {"id": legend_id, "type": "legend", "label": "Key", "pos_x": 400, "pos_y": 50,
+         "width": 520, "height": 180, "legend": legend},
+    ]
+    res = await client.post("/api/v1/canvas/save", json={
+        "design_id": design, "nodes": nodes, "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1},
+    }, headers=headers)
+    assert res.status_code == 200, res.text
+    return design, legend_id
+
+
+def _stored_legend(node: dict) -> dict:
+    """The legend settings as the API reports them, defaults included."""
+    return {k: node["legend"][k] for k in ("title", "auto", "columns", "layout")} | {
+        "entries": [{k: v for k, v in e.items() if v not in (None, False)} for e in node["legend"]["entries"]],
+    }
+
+
+class TestLegendBackup:
+    async def test_the_backup_carries_a_legend_and_its_settings(
+        self, client: AsyncClient, headers, instance, db_session
+    ):
+        _, legend_id = await _seed_legend(client, headers)
+        await _sync(client, headers)
+
+        tree = await _tree(db_session)
+        canvas = next(json.loads(body) for path, body in tree.items()
+                      if path.endswith("canvas.json") and legend_id.encode() in body)
+        node = next(n for n in canvas["nodes"] if n["id"] == legend_id)
+        assert node["type"] == "legend"
+        assert (node["width"], node["height"], node["pos_x"], node["pos_y"]) == (520, 180, 400, 50)
+        assert _stored_legend(node) == LEGEND
+        # A legend is furniture: the backup links it to no inventory row.
+        assert node["device_id"] is None
+
+    async def test_a_wiped_instance_gets_its_legend_back(
+        self, client: AsyncClient, headers, instance, db_session
+    ):
+        design, legend_id = await _seed_legend(client, headers)
+        await _sync(client, headers)
+
+        await _wipe(db_session)
+        result = await _restore(client, headers, (await _preview(client, headers))["commit"], decisions=ALL_GIT)
+        assert result["skipped"] == []
+
+        nodes = (await client.get(f"/api/v1/canvas?design_id={design}", headers=headers)).json()["nodes"]
+        node = next(n for n in nodes if n["id"] == legend_id)
+        assert node["type"] == "legend"
+        assert (node["width"], node["height"]) == (520, 180)
+        assert _stored_legend(node) == LEGEND
+        assert node["device_id"] is None
+        # Restored furniture mints no inventory row of its own.
+        labels = (await db_session.execute(select(InventoryDevice.label))).scalars().all()
+        assert "Key" not in labels
+        # And the instance matches its backup again.
+        preview = await _preview(client, headers)
+        assert all(i["status"] == "unchanged" for c in preview["categories"].values() for i in c["items"])
+
+    async def test_a_legend_edited_since_the_backup_is_put_back_from_git(
+        self, client: AsyncClient, headers, instance, db_session
+    ):
+        design, legend_id = await _seed_legend(client, headers)
+        await _sync(client, headers)
+
+        edited = {"title": "Edited", "columns": 1}
+        nodes = (await client.get(f"/api/v1/canvas?design_id={design}", headers=headers)).json()["nodes"]
+        for n in nodes:
+            if n["id"] == legend_id:
+                n["legend"] = edited
+        res = await client.post("/api/v1/canvas/save", json={
+            "design_id": design, "nodes": nodes, "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1},
+        }, headers=headers)
+        assert res.status_code == 200, res.text
+
+        preview = await _preview(client, headers)
+        statuses = {i["id"]: i["status"] for i in preview["categories"]["diagrams"]["items"]}
+        assert statuses[design] == "changed"
+
+        await _restore(client, headers, preview["commit"], decisions={"diagrams": "git"})
+        nodes = (await client.get(f"/api/v1/canvas?design_id={design}", headers=headers)).json()["nodes"]
+        assert _stored_legend(next(n for n in nodes if n["id"] == legend_id)) == LEGEND
