@@ -63,4 +63,9 @@ describe('canvasNodeFactories', () => {
     expect(buildAddedNode('b', {}, group, center).position).toEqual({ x: 30, y: 60 })
     expect(buildAddedNode('c', {}, plain, center).position).toEqual({ x: 500, y: 400 })
   })
+
+  it('seeds a node picked into a zone near the zone corner (#629)', () => {
+    const zone = makeNode({ id: 'z', position: { x: 200, y: 300 }, data: { label: 'DMZ', type: 'groupRect', status: 'unknown', services: [] } })
+    expect(buildAddedNode('d', { parent_id: 'z' }, zone, center).position).toEqual({ x: 220, y: 350 })
+  })
 })

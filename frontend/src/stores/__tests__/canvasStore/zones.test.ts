@@ -133,6 +133,20 @@ describe('canvasStore — zone (groupRect) parenting', () => {
     expect(detached.parentId).toBeUndefined()
     expect(detached.position).toEqual({ x: 160, y: 220 })
   })
+
+  it('an edit that keeps the zone as parent leaves the node in place (#629)', () => {
+    // What the Edit Node modal submits for a node inside a zone: every field,
+    // the unchanged parent_id among them.
+    useCanvasStore.setState({
+      nodes: [zone('z1'), { ...makeNode('n1', { parent_id: 'z1' }), parentId: 'z1', position: { x: 60, y: 120 } }],
+    })
+    useCanvasStore.getState().updateNode('n1', { label: 'renamed', top_handles: 2, parent_id: 'z1' })
+    const child = useCanvasStore.getState().nodes.find((n) => n.id === 'n1')!
+    expect(child.parentId).toBe('z1')
+    expect(child.data.parent_id).toBe('z1')
+    expect(child.position).toEqual({ x: 60, y: 120 })
+    expect(child.data.label).toBe('renamed')
+  })
 })
 
 describe('canvasStore — batch parenting (#365)', () => {

@@ -120,8 +120,9 @@ export function textUpdate(data: TextFormData, existing?: NodeData['custom_color
 
 /**
  * A node added from the modal. Nested in its parent only when that parent is a
- * container or a group (the store's addNode decides parentId/extent): the
- * position is then seeded near the parent's corner, otherwise at `center`.
+ * container, a group or a zone — the same condition as the store's addNode,
+ * which decides parentId/extent: the position is then seeded near the parent's
+ * corner, otherwise at `center`.
  */
 export function buildAddedNode(
   id: string,
@@ -130,7 +131,11 @@ export function buildAddedNode(
   center: Center,
 ): Node<NodeData> {
   const isContainer = data.container_mode === true
-  const nests = !!parent && (!!parent.data.container_mode || parent.data.type === 'group')
+  const nests = !!parent && (
+    !!parent.data.container_mode
+    || parent.data.type === 'group'
+    || parent.data.type === 'groupRect'
+  )
   const position = nests && parent
     ? { x: parent.position.x + 20, y: parent.position.y + 50 }
     : isContainer ? center(CONTAINER_SIZE.width, CONTAINER_SIZE.height) : center(0, 0)
