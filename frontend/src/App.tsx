@@ -34,6 +34,9 @@ import { ImportSourceModal, type ImportSourceKey } from '@/components/modals/Imp
 import { IMPORTER } from '@/utils/importers'
 import { GroupRectModal, type GroupRectFormData } from '@/components/modals/GroupRectModal'
 import { TextModal, type TextFormData } from '@/components/modals/TextModal'
+import { LegendModal } from '@/components/modals/LegendModal'
+import { collectCanvasTypes, LEGEND_SIZE } from '@/utils/legend'
+import type { LegendConfig } from '@/types'
 import { ThemeModal } from '@/components/modals/ThemeModal'
 import { CustomStyleModal } from '@/components/modals/CustomStyleModal'
 import { SearchModal } from '@/components/modals/SearchModal'
@@ -70,7 +73,7 @@ import type { UnraidNode, UnraidEdge } from '@/components/unraid/types'
 import { useDesignCanvas } from '@/hooks/useDesignCanvas'
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 import {
-  buildAddedNode, buildTextNode, buildZoneNode, textUpdate, zoneUpdate, zoneZIndex, TEXT_SIZE, ZONE_SIZE,
+  buildAddedNode, buildLegendNode, legendUpdate, buildTextNode, buildZoneNode, textUpdate, zoneUpdate, zoneZIndex, TEXT_SIZE, ZONE_SIZE,
 } from '@/utils/canvasNodeFactories'
 import {
   applyImportPlan, planProxmoxImport, planUnraidImport, planZigbeeImport, planZwaveImport,
@@ -82,7 +85,7 @@ import { SecurityWarningBanner } from '@/components/common/SecurityWarningBanner
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
 export default function App() {
-  const { applyLayout, selectedNodeId, selectedNodeIds, addNode, updateNode, deleteNode, onConnect, updateEdge, deleteEdge, setProxmoxContainerMode, setNodeZIndex, editingGroupRectId, setEditingGroupRectId, editingTextId, setEditingTextId, nodes, edges, snapshotHistory, undo, redo, addNodesToGroup, addNodesToContainer, addNodesToZone, importZoneSubnet } = useCanvasStore()
+  const { applyLayout, selectedNodeId, selectedNodeIds, addNode, updateNode, deleteNode, onConnect, updateEdge, deleteEdge, setProxmoxContainerMode, setNodeZIndex, editingGroupRectId, setEditingGroupRectId, editingTextId, setEditingTextId, editingLegendId, setEditingLegendId, nodes, edges, snapshotHistory, undo, redo, addNodesToGroup, addNodesToContainer, addNodesToZone, importZoneSubnet } = useCanvasStore()
   const canvasRef = useRef<HTMLDivElement>(null)
   const { isAuthenticated, isInitialized } = useAuthStore()
   const authBootstrapStarted = useRef(false)
@@ -191,12 +194,12 @@ export default function App() {
       openInventoryModal(undefined, 'pending')
     },
     editFirstNode: () => {
-      const first = useCanvasStore.getState().nodes.find((n) => n.data.type !== 'groupRect' && n.data.type !== 'text')
+      const first = useCanvasStore.getState().nodes.find((n) => n.data.type !== 'groupRect' && n.data.type !== 'text' && n.data.type !== 'legend')
       if (first) setEditNodeId(first.id)
     },
     selectTwoNodes: () => {
       const ids = useCanvasStore.getState().nodes
-        .filter((n) => n.data.type !== 'groupRect' && n.data.type !== 'text')
+        .filter((n) => n.data.type !== 'groupRect' && n.data.type !== 'text' && n.data.type !== 'legend')
         .slice(0, 2)
         .map((n) => n.id)
       if (ids.length < 2) return
@@ -314,6 +317,25 @@ export default function App() {
     updateNode(editingTextId, textUpdate(data, existing?.data.custom_colors))
     setEditingTextId(null)
   }, [editingTextId, nodes, updateNode, setEditingTextId, snapshotHistory])
+
+  const handleAddLegend = useCallback(() => {
+    snapshotHistory()
+    addNode(buildLegendNode(generateUUID(), {}, getCenteredPosition(LEGEND_SIZE.width, LEGEND_SIZE.height)))
+  }, [addNode, snapshotHistory])
+
+  const handleUpdateLegend = useCallback((legend: LegendConfig) => {
+    if (!editingLegendId) return
+    snapshotHistory()
+    updateNode(editingLegendId, legendUpdate(legend))
+    setEditingLegendId(null)
+  }, [editingLegendId, updateNode, setEditingLegendId, snapshotHistory])
+
+  const handleDeleteLegend = useCallback(() => {
+    if (!editingLegendId) return
+    snapshotHistory()
+    deleteNode(editingLegendId)
+    setEditingLegendId(null)
+  }, [editingLegendId, deleteNode, setEditingLegendId, snapshotHistory])
 
   const handleDeleteText = useCallback(() => {
     if (!editingTextId) return
@@ -456,8 +478,8 @@ export default function App() {
     // 'group' uses inline rename (pencil button in header). Opening the
     // generic NodeModal would clobber the group's height (via the
     // properties-clears-height rule in updateNode) and lose its children.
-    // 'groupRect' has its own onDoubleClick that already routes to GroupRectModal.
-    if (node.data.type === 'group' || node.data.type === 'groupRect') return
+    // 'groupRect' and 'legend' have their own onDoubleClick that routes to their modal.
+    if (node.data.type === 'group' || node.data.type === 'groupRect' || node.data.type === 'legend') return
     handleEditNode(node.id)
   }, [handleEditNode])
 
@@ -505,6 +527,7 @@ export default function App() {
             onAddNode={() => setAddNodeOpen(true)}
             onAddGroupRect={() => setAddGroupRectOpen(true)}
             onAddText={() => setAddTextOpen(true)}
+            onAddLegend={handleAddLegend}
             onScan={() => setScanConfigOpen(true)}
             onOpenImports={() => setImportPickerOpen(true)}
             onSave={handleSave}
@@ -794,6 +817,23 @@ export default function App() {
           })()}
           title="Edit Text"
         />
+
+        {editingLegendId && (
+          <LegendModal
+            key={editingLegendId}
+            open
+            onClose={() => setEditingLegendId(null)}
+            onSubmit={handleUpdateLegend}
+            onDelete={handleDeleteLegend}
+            initial={nodes.find((nd) => nd.id === editingLegendId)?.data.legend}
+            size={(() => {
+              const n = nodes.find((nd) => nd.id === editingLegendId)
+              return { width: n?.width ?? n?.measured?.width, height: n?.height ?? n?.measured?.height }
+            })()}
+            types={collectCanvasTypes(nodes, edges)}
+            title="Edit Legend"
+          />
+        )}
 
         {/* key forces re-mount on open so useState captures current theme as original */}
         <ThemeModal

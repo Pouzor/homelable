@@ -331,6 +331,9 @@ interface CanvasState {
   setEditingGroupRectId: (id: string | null) => void
   editingTextId: string | null
   setEditingTextId: (id: string | null) => void
+  /** The legend node whose modal is open, if any. */
+  editingLegendId: string | null
+  setEditingLegendId: (id: string | null) => void
   toggleNodeCollapsed: (id: string) => void
   createGroup: (nodeIds: string[], name: string) => void
   ungroup: (groupId: string) => void
@@ -404,6 +407,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
   selectedNodeIds: [],
   editingGroupRectId: null,
   editingTextId: null,
+  editingLegendId: null,
   hideIp: readHideIp(),
   scanEventTs: 0,
   factsBaseline: {},
@@ -910,6 +914,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
   setEditingGroupRectId: (id) => set({ editingGroupRectId: id }),
 
   setEditingTextId: (id) => set({ editingTextId: id }),
+  setEditingLegendId: (id) => set({ editingLegendId: id }),
 
   toggleNodeCollapsed: (id) =>
     set((state) => ({

@@ -42,6 +42,7 @@ export interface ApiNode extends Record<string, unknown> {
   right_handles?: number
   show_port_numbers?: boolean
   port_labels?: Record<string, string> | null
+  legend?: Record<string, unknown> | null
 }
 
 export interface ApiEdge {
@@ -172,6 +173,8 @@ export function serializeNode(
     right_handles: clampHandles('right', n.data.right_handles ?? 0),
     show_port_numbers: n.data.show_port_numbers ?? false,
     port_labels: prunePortLabels(n.data) ?? null,
+    // Legend furniture only; the backend drops it on every other type.
+    legend: n.data.type === 'legend' ? (n.data.legend ?? {}) : null,
     pos_x: n.position.x,
     pos_y: n.position.y,
   }

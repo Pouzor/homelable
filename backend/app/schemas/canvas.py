@@ -3,7 +3,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from app.schemas.edges import EdgeResponse
-from app.schemas.nodes import DESCRIPTION_FIELD_DOC, NodeResponse
+from app.schemas.nodes import DESCRIPTION_FIELD_DOC, LEGEND_TYPE, LegendConfig, NodeResponse
 from app.schemas.utils import (
     SIDES,
     clamp_handles,
@@ -58,6 +58,8 @@ class NodeSave(BaseModel):
     show_port_numbers: bool = False
     port_labels: dict[str, str] | None = None
     properties: list[Any] = []
+    # Legend furniture only; dropped on every other type.
+    legend: LegendConfig | None = None
     width: float | None = None
     height: float | None = None
     bottom_handles: int = 1
@@ -87,6 +89,12 @@ class NodeSave(BaseModel):
         """Same pruning as `NodeBase`: no label outlives its connection point."""
         counts = {side: getattr(self, f"{side}_handles") for side in SIDES}
         self.port_labels = prune_port_labels(self.port_labels, counts)
+        return self
+
+    @model_validator(mode="after")
+    def legend_only_on_legend(self) -> "NodeSave":
+        if self.type != LEGEND_TYPE:
+            self.legend = None
         return self
 
     @model_validator(mode="after")

@@ -32,7 +32,7 @@ export const DEVICE_TYPE_GROUPS: { label: string; types: NodeType[] }[] = NODE_T
  * in the row's `notes`. Mirrors `FURNITURE_TYPES` in
  * `backend/app/services/inventory_sync.py`.
  */
-export const FURNITURE_TYPES: ReadonlySet<string> = new Set(['group', 'groupRect', 'text'])
+export const FURNITURE_TYPES: ReadonlySet<string> = new Set(['group', 'groupRect', 'text', 'legend'])
 
 export function isFurnitureType(type: string | null | undefined): boolean {
   return FURNITURE_TYPES.has(type ?? '')

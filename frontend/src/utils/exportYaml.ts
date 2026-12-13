@@ -68,8 +68,8 @@ export function exportCanvasToYaml(nodes: Node<NodeData>[], edges: Edge<EdgeData
   for (const node of nodes) {
     const d = node.data
 
-    // Skip groupRect nodes — they are canvas decoration only
-    if (d.type === 'groupRect') continue
+    // Skip groupRect and legend nodes — they are canvas decoration only
+    if (d.type === 'groupRect' || d.type === 'legend') continue
 
     const entry: YamlNode = {
       nodeType: d.type,

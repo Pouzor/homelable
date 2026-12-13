@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
@@ -7,11 +7,42 @@ from app.schemas.utils import SIDES, clamp_handles, normalize_port_labels, prune
 
 # OpenAPI must say `description` is furniture-only.
 DESCRIPTION_FIELD_DOC = (
-    "Canvas furniture only (group, groupRect, text): what the zone or group is for. "
+    "Canvas furniture only (group, groupRect, text, legend): what the zone or group is for. "
     "Rejected with 422 on a node that draws a device — use `notes`, a visible "
     "property, or the node's documentation page. Dropped on a device node by "
     "`POST /canvas/save`."
 )
+
+
+LEGEND_TYPE = "legend"
+LEGEND_MAX_COLUMNS = 4
+LEGEND_MAX_ENTRIES = 200
+
+_LegendKey = Annotated[str, Field(max_length=100)]
+
+
+class LegendEntry(BaseModel):
+    """A user edit to one legend row, or a row added by hand. Keyed by `kind:type`."""
+
+    kind: Literal["node", "edge"]
+    # Any string, like a node's own `type`: the frontend owns the type list.
+    type: str = Field(min_length=1, max_length=64)
+    label: str | None = Field(default=None, max_length=200)
+    hidden: bool = False
+    pinned: bool = False
+
+
+class LegendConfig(BaseModel):
+    """A legend node's settings. Rows are derived from the canvas; only edits are stored."""
+
+    title: str = Field(default="Legend", max_length=200)
+    auto: bool = True
+    columns: int = Field(default=1, ge=1, le=LEGEND_MAX_COLUMNS)
+    entries: list[LegendEntry] = Field(default_factory=list, max_length=LEGEND_MAX_ENTRIES)
+    # Row keys per column, in order, once the user has arranged them.
+    layout: (
+        list[Annotated[list[_LegendKey], Field(max_length=LEGEND_MAX_ENTRIES)]] | None
+    ) = Field(default=None, max_length=LEGEND_MAX_COLUMNS)
 
 
 class NodeBase(BaseModel):
@@ -44,6 +75,8 @@ class NodeBase(BaseModel):
     # Text shown in place of a connection point's number, keyed by handle ID.
     port_labels: dict[str, str] | None = None
     properties: list[dict[str, Any]] = []
+    # Legend furniture only; dropped on every other type.
+    legend: LegendConfig | None = None
     width: float | None = None
     height: float | None = None
     bottom_handles: int = 1
@@ -70,6 +103,12 @@ class NodeBase(BaseModel):
         """A label for a connection point the counts no longer draw is dead weight."""
         counts = {side: getattr(self, f"{side}_handles") for side in SIDES}
         self.port_labels = prune_port_labels(self.port_labels, counts)
+        return self
+
+    @model_validator(mode="after")
+    def legend_only_on_legend(self) -> "NodeBase":
+        if self.type != LEGEND_TYPE:
+            self.legend = None
         return self
 
 
@@ -112,6 +151,7 @@ class NodeUpdate(BaseModel):
     show_port_numbers: bool | None = None
     port_labels: dict[str, str] | None = None
     properties: list[dict[str, Any]] | None = None
+    legend: LegendConfig | None = None
     width: float | None = None
     height: float | None = None
     bottom_handles: int | None = None

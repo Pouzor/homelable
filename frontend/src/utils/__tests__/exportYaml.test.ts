@@ -154,6 +154,16 @@ describe('exportCanvasToYaml', () => {
     expect((result[0] as Record<string, unknown>).label).toBe('Server')
   })
 
+  it('excludes legend nodes from output', () => {
+    const nodes = [
+      makeNode({ label: 'Key', type: 'legend', legend: { title: 'Key' } }, '1'),
+      makeNode({ label: 'Server', type: 'server' }, '2'),
+    ]
+    const result = yaml.load(exportCanvasToYaml(nodes, [])) as object[]
+    expect(result).toHaveLength(1)
+    expect((result[0] as Record<string, unknown>).label).toBe('Server')
+  })
+
   it('roundtrip: all non-empty fields appear in YAML output', () => {
     const nodes = [makeNode({
       label: 'Full Node',

@@ -10,7 +10,7 @@ from .racks import RACK_TOOL_NAMES, RACK_TOOLS, dispatch_rack
 
 
 # Kept in sync manually with frontend/src/types/index.ts NodeType (device types only —
-# group/groupRect/text are canvas annotations created via dedicated UI actions, not create_node).
+# group/groupRect/text/legend are canvas annotations created via dedicated UI actions, not create_node).
 # Sync is enforced automatically by test_node_types_in_sync_with_frontend (mcp/tests/test_node_types_sync.py).
 NODE_TYPES = [
     "isp", "router", "firewall", "switch", "server", "proxmox", "vm", "lxc", "nas", "kvm", "ai_server",

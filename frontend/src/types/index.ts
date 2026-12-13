@@ -52,6 +52,7 @@ export type NodeType =
   | 'groupRect'
   | 'group'
   | 'text'
+  | 'legend'
   | 'zigbee_coordinator'
   | 'zigbee_router'
   | 'zigbee_enddevice'
@@ -275,6 +276,38 @@ export interface NodeData extends Record<string, unknown> {
   port_labels?: Record<string, string>
   /** Text node content (type === 'text') */
   text_content?: string
+  /** Legend settings (type === 'legend'). Rows are derived — see utils/legend.ts. */
+  legend?: LegendConfig | null
+}
+
+/** Which family a legend row describes. */
+export type LegendEntryKind = 'node' | 'edge'
+
+/**
+ * A user edit to one legend row, or a row added by hand. Rows are keyed by
+ * `kind:type`, so there is at most one entry per type.
+ */
+export interface LegendEntry {
+  kind: LegendEntryKind
+  /** A `NodeType` when kind is 'node', an `EdgeType` when 'edge'. */
+  type: string
+  /** Replaces the type's default label. */
+  label?: string
+  /** The user removed a row the canvas would otherwise show. */
+  hidden?: boolean
+  /** Shown even when the canvas has no node/link of that type. */
+  pinned?: boolean
+}
+
+export interface LegendConfig {
+  title?: string
+  /** Include the types found on the canvas. Default true. */
+  auto?: boolean
+  /** Number of columns, 1..LEGEND_MAX_COLUMNS. Default 1. */
+  columns?: number
+  entries?: LegendEntry[]
+  /** Row keys per column, in order, once the user has arranged them. */
+  layout?: string[][]
 }
 
 export type EdgePathStyle = 'bezier' | 'smooth'
@@ -341,6 +374,7 @@ export const NODE_TYPE_LABELS: Record<NodeType, string> = {
   groupRect: 'Group Rectangle',
   group: 'Node Group',
   text: 'Text',
+  legend: 'Legend',
   zigbee_coordinator: 'Zigbee Coordinator',
   zigbee_router: 'Zigbee Router',
   zigbee_enddevice: 'Zigbee End Device',

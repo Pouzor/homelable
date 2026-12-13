@@ -57,7 +57,8 @@ export function DetailPanel({ onEdit, onOpenInventory, onOpenDocumentation }: De
   }
 
   const node = nodes.find((n) => n.id === selectedNodeId)
-  if (!node || node.data.type === 'groupRect') return null
+  // A zone and a legend are edited in their own modal; neither has device details.
+  if (!node || node.data.type === 'groupRect' || node.data.type === 'legend') return null
   const parentLabel = node.parentId
     ? (nodes.find((n) => n.id === node.parentId)?.data.label || 'parent')
     : undefined

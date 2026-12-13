@@ -60,6 +60,9 @@ class Node(Base):
     show_port_numbers: Mapped[bool] = mapped_column(Boolean, default=False)
     # Text printed instead of a connection point's number, keyed by handle id ('bottom-3').
     port_labels: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    # Legend furniture only: title, columns, and the user's edits over the rows
+    # derived from the canvas (see frontend utils/legend.ts). NULL elsewhere.
+    legend: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     width: Mapped[float | None] = mapped_column(Float, nullable=True)
     height: Mapped[float | None] = mapped_column(Float, nullable=True)
     bottom_handles: Mapped[int] = mapped_column(Integer, default=1)
