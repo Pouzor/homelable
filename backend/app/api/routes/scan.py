@@ -423,12 +423,16 @@ async def clear_pending(
     from sqlalchemy import delete as sa_delete
     from sqlalchemy import update as sa_update
 
+    # A device a rack mounts stays, as `delete_pending` refuses it: foreign keys are
+    # off, so deleting it would leave the mount pointing at a row that is gone.
+    mounted = select(RackDevice.device_id).where(RackDevice.device_id.is_not(None))
+    clearable = (InventoryDevice.status == "pending") & InventoryDevice.id.not_in(mounted)
     # By subquery: the UPDATE takes the write lock, so it unlinks exactly what the DELETE removes.
-    pending = select(InventoryDevice.id).where(InventoryDevice.status == "pending")
+    pending = select(InventoryDevice.id).where(clearable)
     await db.execute(
         sa_update(Document).where(Document.device_id.in_(pending)).values(device_id=None)
     )
-    result = await db.execute(sa_delete(InventoryDevice).where(InventoryDevice.status == "pending"))
+    result = await db.execute(sa_delete(InventoryDevice).where(clearable))
     await db.commit()
     return {"deleted": result.rowcount}
 
