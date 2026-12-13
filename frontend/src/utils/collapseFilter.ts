@@ -30,18 +30,67 @@ const DEFAULT_NODE_H = 80
 const DEFAULT_ZONE_W = 360
 const DEFAULT_ZONE_H = 240
 
-function bboxOf(n: Node<NodeData>, fallbackW: number, fallbackH: number): BBox {
+function dimensionsOf(
+  n: Node<NodeData>,
+  fallbackW: number,
+  fallbackH: number,
+): { w: number; h: number } {
   return {
-    x: n.position.x,
-    y: n.position.y,
-    w: n.width ?? fallbackW,
-    h: n.height ?? fallbackH,
+    w: n.width ?? n.measured?.width ?? fallbackW,
+    h: n.height ?? n.measured?.height ?? fallbackH,
   }
 }
 
+function absolutePositionOf(
+  node: Node<NodeData>,
+  byId: Map<string, Node<NodeData>>,
+): { x: number; y: number } {
+  let x = node.position.x
+  let y = node.position.y
+  const seen = new Set<string>([node.id])
+  let cur: Node<NodeData> | undefined = node
+  while (cur?.parentId && !seen.has(cur.parentId)) {
+    seen.add(cur.parentId)
+    const parent = byId.get(cur.parentId)
+    if (!parent) break
+    x += parent.position.x
+    y += parent.position.y
+    cur = parent
+  }
+  return { x, y }
+}
+
+function ancestorIdsOf(
+  node: Node<NodeData>,
+  byId: Map<string, Node<NodeData>>,
+): Set<string> {
+  const ancestors = new Set<string>()
+  let cur: Node<NodeData> | undefined = node
+  while (cur?.parentId && !ancestors.has(cur.parentId)) {
+    ancestors.add(cur.parentId)
+    cur = byId.get(cur.parentId)
+  }
+  return ancestors
+}
+
+function bboxOf(
+  n: Node<NodeData>,
+  fallbackW: number,
+  fallbackH: number,
+  byId?: Map<string, Node<NodeData>>,
+): BBox {
+  const pos = n.parentId && byId ? absolutePositionOf(n, byId) : n.position
+  const { w, h } = dimensionsOf(n, fallbackW, fallbackH)
+  return { x: pos.x, y: pos.y, w, h }
+}
+
 function centerInside(n: Node<NodeData>, b: BBox): boolean {
-  const w = n.width ?? DEFAULT_NODE_W
-  const h = n.height ?? DEFAULT_NODE_H
+  const isContainer = n.data.type === 'groupRect' || n.data.type === 'group'
+  const { w, h } = dimensionsOf(
+    n,
+    isContainer ? DEFAULT_ZONE_W : DEFAULT_NODE_W,
+    isContainer ? DEFAULT_ZONE_H : DEFAULT_NODE_H,
+  )
   const cx = n.position.x + w / 2
   const cy = n.position.y + h / 2
   return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h
@@ -49,18 +98,27 @@ function centerInside(n: Node<NodeData>, b: BBox): boolean {
 
 /**
  * Node ids whose centre lies inside the given zone, excluding the zone
- * itself and any node that is a React Flow child (parentId set — those are
- * positioned relative to their parent, not in absolute canvas coordinates).
+ * itself, its parentId ancestors, enclosing zones/groups, and any node that
+ * is a React Flow child (parentId set — those are positioned relative to
+ * their parent, not in absolute canvas coordinates).
  */
 export function getZoneSpatialChildren(
   zone: Node<NodeData>,
   nodes: Node<NodeData>[],
 ): string[] {
-  const zb = bboxOf(zone, DEFAULT_ZONE_W, DEFAULT_ZONE_H)
+  const byId = zone.parentId ? new Map(nodes.map((n) => [n.id, n])) : undefined
+  const ancestors = byId ? ancestorIdsOf(zone, byId) : undefined
+  const zb = bboxOf(zone, DEFAULT_ZONE_W, DEFAULT_ZONE_H, byId)
+  const zoneArea = zb.w * zb.h
   const out: string[] = []
   for (const n of nodes) {
     if (n.id === zone.id) continue
     if (n.parentId) continue
+    if (ancestors?.has(n.id)) continue
+    if (n.data.type === 'groupRect' || n.data.type === 'group') {
+      const { w, h } = dimensionsOf(n, DEFAULT_ZONE_W, DEFAULT_ZONE_H)
+      if (w > zb.w || h > zb.h || w * h >= zoneArea) continue
+    }
     if (centerInside(n, zb)) out.push(n.id)
   }
   return out
