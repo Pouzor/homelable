@@ -595,6 +595,35 @@ async def test_clear_pending_deletes_pending_and_unlinks_their_documents(client:
 
 
 @pytest.mark.asyncio
+async def test_clear_pending_keeps_devices_a_rack_mounts(client: AsyncClient, headers, db_session):
+    """Rack-created gear stays pending; clearing must not strip its mount of the device
+    (foreign keys are off, so the mount would point at a deleted row)."""
+    from sqlalchemy import select
+
+    from app.db.models import Design, Rack, RackDevice
+
+    mounted = InventoryDevice(id=str(uuid.uuid4()), label="1", status="pending", discovery_source="rack")
+    loose = InventoryDevice(id=str(uuid.uuid4()), ip="10.0.0.4", status="pending")
+    design = Design(id=str(uuid.uuid4()), name="Rack Room", design_type="rack")
+    db_session.add_all([mounted, loose, design])
+    await db_session.flush()
+    db_session.add(Rack(id="rack-1", design_id=design.id, name="Main", u_height=12))
+    await db_session.flush()
+    db_session.add(RackDevice(id="m1", design_id=design.id, rack_id="rack-1", device_id=mounted.id,
+                              label="1", u_start=1))
+    await db_session.commit()
+    mounted_id = mounted.id
+
+    res = await client.delete("/api/v1/scan/pending", headers=headers)
+    assert res.status_code == 200
+    assert res.json() == {"deleted": 1}
+
+    db_session.expire_all()
+    assert (await db_session.execute(select(InventoryDevice.id))).scalars().all() == [mounted_id]
+    assert (await db_session.get(RackDevice, "m1")).device_id == mounted_id
+
+
+@pytest.mark.asyncio
 async def test_clear_pending_keeps_documents_of_a_device_approved_mid_clear(client: AsyncClient, headers, db_session):
     """#444 — an approval landing between the moment the pending set is read and
     the moment its documents are unlinked must not orphan the approved device's

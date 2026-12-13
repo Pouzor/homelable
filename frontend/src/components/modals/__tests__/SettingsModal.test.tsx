@@ -574,3 +574,29 @@ describe.each(SYNC_CASES)('SettingsModal — $name auto-sync', (c) => {
     expect(screen.queryByLabelText(`Toggle ${c.name} auto-sync`)).toBeNull()
   })
 })
+
+describe('SettingsModal — layout', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(settingsApi.get).mockResolvedValue({ data: { interval_seconds: 60, service_check_enabled: false, service_check_interval: 300 } } as never)
+    // Loaded but not configured: every section renders its heading and its hint.
+    for (const api of [proxmoxApi, unraidApi, zigbeeApi, zwaveApi]) vi.mocked(api.getConfig).mockResolvedValue({ data: {} } as never)
+    vi.mocked(unifiApi.getConfig).mockResolvedValue({ data: { modes: {} } } as never)
+    vi.mocked(omadaApi.getConfig).mockResolvedValue({ data: { modes: {} } } as never)
+    vi.mocked(tailscaleApi.getConfig).mockResolvedValue({ data: { tags: [] } } as never)
+  })
+
+  const column = (heading: string) =>
+    screen.getByText(heading).closest('[data-settings-column]')?.getAttribute('data-settings-column')
+
+  it('groups the sections into three columns by kind', async () => {
+    render(<SettingsModal open onClose={vi.fn()} />)
+    await screen.findByText('Tailscale auto-sync')
+    expect(column('Status check interval (s)')).toBe('app')
+    expect(column('Canvas')).toBe('app')
+    for (const home of ['Zigbee', 'Z-Wave']) expect(column(`${home} auto-sync`)).toBe('home')
+    for (const server of ['Proxmox', 'Unraid', 'UniFi', 'Omada', 'Tailscale']) {
+      expect(column(`${server} auto-sync`)).toBe('servers')
+    }
+  })
+})
