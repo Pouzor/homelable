@@ -12,6 +12,7 @@ import { ProxmoxGroupNode } from './ProxmoxGroupNode'
 import { GroupRectNode } from './GroupRectNode'
 import { GroupNode } from './GroupNode'
 import { TextNode } from './TextNode'
+import { LegendNode } from './LegendNode'
 
 export const nodeTypes = {
   isp: IspNode,
@@ -39,6 +40,7 @@ export const nodeTypes = {
   groupRect: GroupRectNode,
   group: GroupNode,
   text: TextNode,
+  legend: LegendNode,
   zigbee_coordinator: ZigbeeCoordinatorNode,
   zigbee_router: ZigbeeRouterNode,
   zigbee_enddevice: ZigbeeEndDeviceNode,

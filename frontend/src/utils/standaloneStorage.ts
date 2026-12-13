@@ -241,6 +241,8 @@ export function createDesign(name: string, icon?: string | null, design_type: De
 
 const GROUP_TYPE = 'groupRect'
 const TEXT_TYPE = 'text'
+/** Describes the canvas; counted as neither a node, a zone nor a text. */
+const LEGEND_TYPE = 'legend'
 
 /** Node/group/text counts for a design's saved canvas (0s when never saved). */
 export function designCounts(designId: string): Pick<Design, 'node_count' | 'group_count' | 'text_count'> {
@@ -250,6 +252,7 @@ export function designCounts(designId: string): Pick<Design, 'node_count' | 'gro
   let text = 0
   let node = 0
   for (const n of nodes) {
+    if (n.data?.type === LEGEND_TYPE) continue
     if (n.data?.type === GROUP_TYPE) group++
     else if (n.data?.type === TEXT_TYPE) text++
     else node++

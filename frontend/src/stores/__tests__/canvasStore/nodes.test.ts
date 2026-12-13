@@ -151,6 +151,27 @@ describe('canvasStore — nodes', () => {
     expect(useCanvasStore.getState().editingTextId).toBeNull()
   })
 
+  it('setEditingLegendId sets and clears the legend being edited', () => {
+    const { setEditingLegendId } = useCanvasStore.getState()
+    setEditingLegendId('lg')
+    expect(useCanvasStore.getState().editingLegendId).toBe('lg')
+    setEditingLegendId(null)
+    expect(useCanvasStore.getState().editingLegendId).toBeNull()
+  })
+
+  it('updateNode replaces a legend config and marks the canvas unsaved', () => {
+    const { addNode, updateNode } = useCanvasStore.getState()
+    addNode({
+      id: 'lg', type: 'legend', position: { x: 0, y: 0 },
+      data: { label: 'Legend', type: 'legend', status: 'unknown', services: [], legend: { columns: 1 } },
+    })
+    useCanvasStore.setState({ hasUnsavedChanges: false })
+    updateNode('lg', { legend: { columns: 3, layout: [['node:server'], [], []] } })
+    const node = useCanvasStore.getState().nodes.find((n) => n.id === 'lg')!
+    expect(node.data.legend).toEqual({ columns: 3, layout: [['node:server'], [], []] })
+    expect(useCanvasStore.getState().hasUnsavedChanges).toBe(true)
+  })
+
   it('addNode supports text type with text_content and style', () => {
     const { addNode } = useCanvasStore.getState()
     const textNode: Node<NodeData> = {

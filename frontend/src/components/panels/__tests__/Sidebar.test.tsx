@@ -156,6 +156,30 @@ describe('Sidebar', () => {
     expect(screen.getAllByText('0')).toHaveLength(2)
   })
 
+  it('excludes legend nodes from stats', () => {
+    mockStore({
+      nodes: [
+        makeNode('n1', 'unknown'),
+        makeNode('key', 'unknown', 'legend'),
+      ],
+    })
+    render(<Sidebar {...defaultProps} />)
+    const totalRow = screen.getByText('Total').closest('div')!
+    expect(totalRow).toHaveTextContent('1')
+  })
+
+  it('offers Add Legend and calls its handler', () => {
+    const onAddLegend = vi.fn()
+    render(<Sidebar {...defaultProps} onAddLegend={onAddLegend} />)
+    fireEvent.click(screen.getByText('Add Legend'))
+    expect(onAddLegend).toHaveBeenCalledOnce()
+  })
+
+  it('hides Add Legend when no handler is given', () => {
+    render(<Sidebar {...defaultProps} />)
+    expect(screen.queryByText('Add Legend')).not.toBeInTheDocument()
+  })
+
   // ── Collapse ───────────────────────────────────────────────────────────────
 
   it('collapses sidebar on toggle button click', () => {
@@ -452,6 +476,11 @@ describe('Sidebar (rack canvas)', () => {
     expect(screen.queryByText('Add Node')).not.toBeInTheDocument()
     expect(screen.queryByText('Add Zone')).not.toBeInTheDocument()
     expect(screen.queryByText('Add Text')).not.toBeInTheDocument()
+  })
+
+  it('does not offer a legend on a rack', () => {
+    render(<Sidebar {...defaultProps} onAddLegend={vi.fn()} />)
+    expect(screen.queryByText('Add Legend')).not.toBeInTheDocument()
   })
 
   it('hides the logical-canvas discovery actions', () => {

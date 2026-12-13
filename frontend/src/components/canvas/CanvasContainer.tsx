@@ -27,6 +27,7 @@ import { FloorMapLayer } from './FloorMapLayer'
 import { useAlignmentGuides } from '@/hooks/useAlignmentGuides'
 import { setViewportCenterProjector } from '@/utils/viewportCenter'
 import { isTypingTarget } from '@/utils/keyboard'
+import { isFurnitureType } from '@/utils/nodeTypeGroups'
 import { readHoverHighlightSettings, subscribeHoverHighlightSettings } from '@/utils/hoverHighlightSettings'
 import type { NodeData, EdgeData } from '@/types'
 
@@ -214,11 +215,11 @@ export function CanvasContainer({ onConnect: onConnectProp, onEdgeDoubleClick, o
     []
   )
 
-  // Canvas furniture (zones, groups, text) carries no links of its own: hovering
+  // Canvas furniture (zones, groups, text, legends) carries no links of its own: hovering
   // one would dim the whole canvas, and a zone background sits under the cursor
   // most of the time, so it clears the highlight instead.
   const handleNodeMouseEnter = useCallback((_: React.MouseEvent, node: Node<NodeData>) => {
-    const furniture = node.data.type === 'groupRect' || node.data.type === 'group' || node.data.type === 'text'
+    const furniture = isFurnitureType(node.data.type)
     setHoveredNodeId(furniture ? null : node.id)
   }, [])
 

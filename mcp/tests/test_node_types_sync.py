@@ -6,8 +6,8 @@ from app.tools import NODE_TYPES
 FRONTEND_TYPES_FILE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "types" / "index.ts"
 
 # Canvas annotations, not devices — created via dedicated UI actions (grouping a
-# selection, "Add Zone", "Add Text"), never through create_node/approve_device.
-ANNOTATION_TYPES = {"group", "groupRect", "text"}
+# selection, "Add Zone", "Add Text", "Add Legend"), never through create_node/approve_device.
+ANNOTATION_TYPES = {"group", "groupRect", "text", "legend"}
 
 
 def _frontend_node_types() -> set[str]:

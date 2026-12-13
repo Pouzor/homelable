@@ -562,6 +562,7 @@ async def init_db() -> None:
             ("nodes.description", "ALTER TABLE nodes ADD COLUMN description TEXT"),
             # Before `_drop_legacy_node_columns`, whose rebuild copies it.
             ("nodes.port_labels", "ALTER TABLE nodes ADD COLUMN port_labels JSON"),
+            ("nodes.legend", "ALTER TABLE nodes ADD COLUMN legend JSON"),
         ):
             await _try_migrate(conn, sql, label=label)
         # 3.3.x: the inventory row owns the rack modelisation (faceplate, size, ports).
@@ -643,6 +644,7 @@ _NODE_COLUMNS_SQL = (
     "description TEXT,"
     "show_port_numbers BOOLEAN,"
     "port_labels JSON,"
+    "legend JSON,"
     "width FLOAT,"
     "height FLOAT,"
     "bottom_handles INTEGER,"
@@ -655,7 +657,7 @@ _NODE_COLUMNS_SQL = (
 
 _NODE_KEPT = (
     "id, type, label, design_id, device_id, display_view, pos_x, pos_y, parent_id, container_mode, "
-    "custom_colors, custom_icon, description, show_port_numbers, port_labels, width, height, "
+    "custom_colors, custom_icon, description, show_port_numbers, port_labels, legend, width, height, "
     "bottom_handles, top_handles, left_handles, right_handles, created_at, updated_at"
 )
 
@@ -713,7 +715,7 @@ async def _drop_legacy_node_columns() -> None:
         unlinked = (
             await conn.exec_driver_sql(
                 "SELECT COUNT(*) FROM nodes WHERE device_id IS NULL "
-                "AND type NOT IN ('group', 'groupRect', 'text')"
+                "AND type NOT IN ('group', 'groupRect', 'text', 'legend')"
             )
         ).scalar()
         if unlinked:

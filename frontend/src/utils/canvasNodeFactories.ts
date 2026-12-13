@@ -1,7 +1,8 @@
 import type { Node, XYPosition } from '@xyflow/react'
 import type { GroupRectFormData } from '@/components/modals/GroupRectModal'
 import type { TextFormData } from '@/components/modals/TextModal'
-import type { NodeData } from '@/types'
+import type { LegendConfig, NodeData } from '@/types'
+import { LEGEND_SIZE } from '@/utils/legend'
 
 type Colors = NonNullable<NodeData['custom_colors']>
 /** Where to put a box of this size: the viewport centre, in the app. */
@@ -85,6 +86,27 @@ export function buildTextNode(id: string, data: TextFormData, position: XYPositi
     },
     ...TEXT_SIZE,
   }
+}
+
+export function buildLegendNode(id: string, legend: LegendConfig, position: XYPosition): Node<NodeData> {
+  return {
+    id,
+    type: 'legend',
+    position,
+    data: {
+      label: legend.title?.trim() || 'Legend',
+      type: 'legend',
+      status: 'unknown',
+      services: [],
+      legend,
+    },
+    ...LEGEND_SIZE,
+  }
+}
+
+/** The edit applied to an existing legend; the title doubles as the node's label. */
+export function legendUpdate(legend: LegendConfig): Partial<NodeData> {
+  return { label: legend.title?.trim() || 'Legend', legend }
 }
 
 /** The edit applied to an existing text; clears a `text_content` older builds wrote. */

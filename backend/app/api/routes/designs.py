@@ -17,6 +17,8 @@ router = APIRouter()
 # sync with the frontend (Sidebar counts, canvasSerializer types).
 _GROUP_TYPE = "groupRect"
 _TEXT_TYPE = "text"
+# A legend describes the canvas; it is neither a node, a zone nor a caption.
+_LEGEND_TYPE = "legend"
 
 
 @router.get("", response_model=list[DesignResponse])
@@ -34,6 +36,8 @@ async def list_designs(
         if design_id is None:
             continue
         bucket = counts.setdefault(design_id, {"node": 0, "group": 0, "text": 0})
+        if node_type == _LEGEND_TYPE:
+            continue
         if node_type == _GROUP_TYPE:
             bucket["group"] += count
         elif node_type == _TEXT_TYPE:

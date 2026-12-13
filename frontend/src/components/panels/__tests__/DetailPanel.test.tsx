@@ -69,6 +69,12 @@ describe('DetailPanel', () => {
     expect(zone.container.firstChild).toBeNull()
   })
 
+  it('renders nothing for a legend, which has its own editor', () => {
+    setupStore({ type: 'legend', label: 'Legend' })
+    const { container } = render(<DetailPanel onEdit={vi.fn()} />)
+    expect(container.firstChild).toBeNull()
+  })
+
   it('renders node label and status', () => {
     setupStore({ label: 'My Server', status: 'online' })
     render(<DetailPanel onEdit={vi.fn()} />)

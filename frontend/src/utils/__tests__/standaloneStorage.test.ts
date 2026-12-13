@@ -284,6 +284,15 @@ describe('Standalone copy-from-existing', () => {
     expect(standaloneStorage.designCounts(d.id)).toEqual({ node_count: 2, group_count: 1, text_count: 1 })
   })
 
+  it('designCounts leaves legends out of every bucket', () => {
+    const d = standaloneStorage.createDesign('Keyed')
+    standaloneStorage.saveCanvas(d.id, {
+      nodes: [typedNode('a', 'server'), typedNode('l', 'legend')],
+      edges: [],
+    })
+    expect(standaloneStorage.designCounts(d.id)).toEqual({ node_count: 1, group_count: 0, text_count: 0 })
+  })
+
   it('designCounts returns zeros for a never-saved design', () => {
     const d = standaloneStorage.createDesign('Empty')
     expect(standaloneStorage.designCounts(d.id)).toEqual({ node_count: 0, group_count: 0, text_count: 0 })

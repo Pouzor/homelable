@@ -22,7 +22,7 @@ from app.services.discovery_sources import add_source
 logger = logging.getLogger(__name__)
 
 # Canvas furniture: annotations, not hardware. These never get an inventory row.
-FURNITURE_TYPES = frozenset({"group", "groupRect", "text"})
+FURNITURE_TYPES = frozenset({"group", "groupRect", "text", "legend"})
 
 CANVAS_SOURCE = "canvas"
 

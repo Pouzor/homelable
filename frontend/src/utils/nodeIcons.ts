@@ -25,7 +25,7 @@ import {
   // Communications
   Mail, MessageSquare, Phone,
   // Misc devices
-  Printer, Smartphone, Laptop, Search, Filter, BookOpen, PlugZap, Type,
+  Printer, Smartphone, Laptop, Search, Filter, BookOpen, PlugZap, Type, List,
   // Electrical
   ToggleLeft,
 } from 'lucide-react'
@@ -190,6 +190,7 @@ export const NODE_TYPE_DEFAULT_ICONS: Record<NodeType, LucideIcon> = {
   group:             Circle,
   groupRect:         Circle,
   text:              Type,
+  legend:            List,
   grid:              Zap,
   ups:               Power,
   battery:           BatteryCharging,

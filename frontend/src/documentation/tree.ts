@@ -19,7 +19,7 @@ import type { DocState, DocumentSummary, GroupBy, TreeGroup, TreeLeaf } from './
 const UNGROUPED = 'Ungrouped'
 
 /** Canvas furniture. A zone or a group is a container, not a device. */
-const FURNITURE = new Set(['group', 'groupRect', 'text'])
+const FURNITURE = new Set(['group', 'groupRect', 'text', 'legend'])
 
 /** Types that are a guest rather than a box you can touch. */
 const VIRTUAL_TYPES = new Set(['vm', 'lxc', 'docker_container'])

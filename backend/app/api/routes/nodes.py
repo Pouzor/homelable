@@ -246,10 +246,10 @@ async def update_node(
     # A `text` annotation is a caption, not a container: a wrong argument, so rejected.
     if sent.get("parent_id"):
         parent = await db.get(Node, sent["parent_id"])
-        if parent is not None and parent.type == "text":
+        if parent is not None and parent.type in ("text", "legend"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A text annotation cannot be a parent node",
+                detail=f"A {parent.type} annotation cannot be a parent node",
             )
     # Before the new counts land: the old ones are what says which handles go away.
     await _remap_shrunk_handles(db, node, sent)
@@ -260,6 +260,9 @@ async def update_node(
     node.port_labels = prune_port_labels(
         node.port_labels, {side: getattr(node, handle_count_field(side)) for side in SIDES}
     )
+    # A legend's settings mean nothing on any other node (NodeBase drops them too).
+    if node.type != "legend":
+        node.legend = None
     # The user edited the device, not just its drawing: push the facts down.
     # Only what was sent counts — an omitted field must not clear the row, and
     # lists are replaced only when the client actually sent them.
