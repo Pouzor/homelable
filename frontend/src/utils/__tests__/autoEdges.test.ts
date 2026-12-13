@@ -93,4 +93,13 @@ describe('applyAutoEdges', () => {
     ])
     expect(res.edges.map((e) => e.id)).toEqual(['x', 'e1'])
   })
+
+  it('carries the VLAN tag of an imported bridge link (and omits a null one)', () => {
+    const res = applyAutoEdges([node('a'), node('b')], [], [
+      { id: 'e1', source: 'a', target: 'b', type: 'vlan', label: 'net0 · VLAN 150', vlan_id: 150 },
+      { id: 'e2', source: 'a', target: 'b', type: 'virtual', label: 'net0', vlan_id: null },
+    ])
+    expect(res.edges[0].data).toEqual({ type: 'vlan', label: 'net0 · VLAN 150', vlan_id: 150 })
+    expect(res.edges[1].data).toEqual({ type: 'virtual', label: 'net0' })
+  })
 })

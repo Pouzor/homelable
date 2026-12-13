@@ -85,7 +85,7 @@ def _edge_shape(discovery_source: str | None) -> tuple[str, str, str]:
     Handles are the bare slot-0 side names: React Flow cannot resolve a ``-t``
     target id here and would fall back to the top handle.
     """
-    if discovery_source in ("proxmox", "unraid"):
+    if discovery_source in ("proxmox", "proxmox_bridge", "unraid"):
         return "virtual", "bottom", "top"
     if discovery_source == "proxmox_cluster":
         return "cluster", "right", "left"
@@ -167,6 +167,7 @@ async def resolve_pending_links_for_ieee(
             type=edge_type,
             label=link.label,
             speed=link.speed,
+            vlan_id=link.vlan_id,
             source_handle=src_handle,
             target_handle=tgt_handle,
             design_id=design_id or self_node.design_id,
@@ -186,6 +187,7 @@ async def resolve_pending_links_for_ieee(
             "lqi": link.lqi,
             "label": link.label,
             "speed": link.speed,
+            "vlan_id": link.vlan_id,
         })
     return created
 

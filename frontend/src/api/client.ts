@@ -234,7 +234,7 @@ export const scanApi = {
       approved: boolean
       node_id: string
       edges_created: number
-      edges: { id: string; source: string; target: string; type?: string; source_handle?: string | null; target_handle?: string | null; lqi?: number | null; label?: string | null; speed?: string | null }[]
+      edges: import('@/utils/autoEdges').AutoEdge[]
     }>(`/scan/pending/${id}/approve`, nodeData),
   hide: (id: string) => api.post(`/scan/pending/${id}/hide`),
   ignore: (id: string) => api.post(`/scan/pending/${id}/ignore`),
@@ -244,7 +244,7 @@ export const scanApi = {
       node_ids: string[]
       device_ids: string[]
       edges_created: number
-      edges: { id: string; source: string; target: string; type?: string; source_handle?: string | null; target_handle?: string | null; lqi?: number | null; label?: string | null; speed?: string | null }[]
+      edges: import('@/utils/autoEdges').AutoEdge[]
       skipped: number
       skipped_devices: SkippedDevice[]
     }>('/scan/pending/bulk-approve', { device_ids: ids, design_id: designId ?? undefined }),
@@ -427,6 +427,8 @@ export interface ProxmoxConnection {
   token_id?: string
   token_secret?: string
   verify_tls?: boolean
+  /** Inventory import only: bridges, guest NIC/VLAN links and storage. */
+  include_network?: boolean
 }
 
 /** One env-configured Proxmox endpoint, for display. Never carries a token. */
@@ -443,6 +445,8 @@ export interface ProxmoxConfigData {
   verify_tls: boolean
   sync_enabled: boolean
   sync_interval: number
+  /** Auto-sync imports bridges, guest NIC/VLAN links and storage too. */
+  include_network: boolean
   token_configured: boolean
   /** Every endpoint auto-sync covers: PROXMOX_HOST, then PROXMOX_ENDPOINTS. */
   endpoints?: ProxmoxEndpointInfo[]

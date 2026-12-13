@@ -85,4 +85,10 @@ describe('ProxmoxApproveModal - Unraid server', () => {
     fireEvent.click(screen.getByRole('button', { name: /add 3 to canvas/i }))
     expect(props.onConfirm).toHaveBeenCalledWith({ childIds: ['c1', 'v1'], mode: 'linked' })
   })
+
+  it('counts the bridges the network import brought along apart from the guests', () => {
+    const bridge = { id: 'b1', label: 'vmbr1 (pve1)', type: null, suggested_type: 'switch', status: 'pending', services: [] }
+    render(<ProxmoxApproveModal {...props} guests={[...guests, bridge] as unknown as InventoryEntry[]} />)
+    expect(screen.getByRole('checkbox', { name: /also add its 2 guests and 1 bridge/i })).toBeChecked()
+  })
 })

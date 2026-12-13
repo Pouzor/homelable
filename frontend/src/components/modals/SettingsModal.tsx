@@ -390,6 +390,14 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               </p>
             ) : undefined}
           >
+            <SyncOption
+              label="Import bridges, VLANs and storage"
+              hint="Each host's bridges as switches, guests wired to them with their VLAN tag, storage as properties."
+              checked={pm.extra.include_network}
+              onChange={(v) => pm.setExtra((e) => ({ ...e, include_network: v }))}
+              ariaLabel="Import Proxmox bridges, VLANs and storage"
+              accent={IMPORTER.proxmox.accent}
+            />
             {(pm.config?.endpoints ?? []).length > 0 && (
               <div className="space-y-1">
                 <span className="text-xs text-muted-foreground">Servers synced</span>

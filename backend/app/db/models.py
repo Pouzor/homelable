@@ -275,6 +275,8 @@ class InventoryDeviceLink(Base):
     edge_type: Mapped[str | None] = mapped_column(String, nullable=True)
     label: Mapped[str | None] = mapped_column(String, nullable=True)
     speed: Mapped[str | None] = mapped_column(String, nullable=True)
+    # A Proxmox guest NIC's VLAN tag, when every NIC on that bridge carries the same one.
+    vlan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     discovery_source: Mapped[str] = mapped_column(String, nullable=False, default="zigbee")
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

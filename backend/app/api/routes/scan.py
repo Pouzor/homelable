@@ -474,24 +474,35 @@ async def list_proxmox_children(
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
 ) -> list[InventoryDevice]:
-    """Inventory rows for the guests a Proxmox host or Unraid server runs (from its links)."""
+    """Inventory rows for the guests a Proxmox host or Unraid server runs (from its links).
+
+    With the Proxmox network option a guest hangs off a bridge, not the host:
+    the host's bridges come back too, with the guests behind them.
+    """
     device = await db.get(InventoryDevice, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
     if not device.ieee_address:
         return []
-    ieees = list(
-        (
-            await db.execute(
-                select(InventoryDeviceLink.target_ieee).where(
-                    InventoryDeviceLink.source_ieee == device.ieee_address,
-                    InventoryDeviceLink.discovery_source.in_(("proxmox", "unraid")),
+
+    async def _targets(sources: list[str], kinds: tuple[str, ...]) -> list[str]:
+        return list(
+            (
+                await db.execute(
+                    select(InventoryDeviceLink.target_ieee).where(
+                        InventoryDeviceLink.source_ieee.in_(sources),
+                        InventoryDeviceLink.discovery_source.in_(kinds),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
+
+    bridges = await _targets([device.ieee_address], ("proxmox_bridge",))
+    ieees = await _targets([device.ieee_address], ("proxmox", "unraid")) + bridges
+    if bridges:
+        ieees += await _targets(bridges, ("proxmox_bridge",))
     if not ieees:
         return []
     result = await db.execute(

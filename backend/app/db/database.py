@@ -411,6 +411,10 @@ async def init_db() -> None:
                 conn, f"ALTER TABLE device_inventory_links ADD COLUMN {column} TEXT",
                 label=f"device_inventory_links.{column}",
             )
+        await _try_migrate(
+            conn, "ALTER TABLE device_inventory_links ADD COLUMN vlan_id INTEGER",
+            label="device_inventory_links.vlan_id",
+        )
 
         # Migrate canvas_state from id=1 to design_id PK (SQLite rebuild)
         try:

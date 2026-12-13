@@ -23,6 +23,8 @@ export interface AutoEdge {
   /** Port label and link speed an importer knows (UniFi uplinks). */
   label?: string | null
   speed?: string | null
+  /** VLAN tag an importer knows (a Proxmox guest NIC on a bridge). */
+  vlan_id?: number | null
 }
 
 /** Side a handle id sits on ('left-t' → 'left', 'bottom-2' → 'bottom'). */
@@ -61,6 +63,7 @@ export function applyAutoEdges(
     if (e.lqi != null) data.lqi = e.lqi
     if (e.label) data.label = e.label
     if (e.speed) data.speed = e.speed
+    if (e.vlan_id != null) data.vlan_id = e.vlan_id
     return {
       id: e.id,
       source: e.source,

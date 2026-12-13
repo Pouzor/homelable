@@ -219,6 +219,8 @@ class Settings(BaseSettings):
     proxmox_verify_tls: bool = True
     # Extra endpoints (JSON list), synced alongside PROXMOX_HOST.
     proxmox_endpoints: list[ProxmoxEndpoint] = []
+    # Auto-sync imports bridges, guest NIC/VLAN links and storage too (persisted).
+    proxmox_sync_include_network: bool = False
     proxmox_sync_enabled: bool = False
     proxmox_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
 
@@ -399,6 +401,8 @@ class Settings(BaseSettings):
                     setattr(self, f"{kind}_sync_enabled", bool(data[f"{kind}_sync_enabled"]))
                 if f"{kind}_sync_interval" in data:
                     setattr(self, f"{kind}_sync_interval", int(data[f"{kind}_sync_interval"]))
+            if "proxmox_sync_include_network" in data:
+                self.proxmox_sync_include_network = bool(data["proxmox_sync_include_network"])
             if "unraid_sync_include_offline" in data:
                 self.unraid_sync_include_offline = bool(data["unraid_sync_include_offline"])
             if "zigbee_sync_include_mesh_links" in data:
@@ -436,6 +440,7 @@ class Settings(BaseSettings):
             "scanner_http_ranges": self.scanner_http_ranges,
             "scanner_http_probe_enabled": self.scanner_http_probe_enabled,
             "scanner_http_verify_tls": self.scanner_http_verify_tls,
+            "proxmox_sync_include_network": self.proxmox_sync_include_network,
             "unraid_sync_include_offline": self.unraid_sync_include_offline,
             "zigbee_sync_include_mesh_links": self.zigbee_sync_include_mesh_links,
             "unifi_import_infrastructure": self.unifi_import_infrastructure,

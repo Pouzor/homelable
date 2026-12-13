@@ -53,6 +53,8 @@ export function ProxmoxImportModal({ open, onClose, onAddToCanvas, onInventoryIm
   // Opt-in: draw each host as a box holding its guests instead of laying them
   // out side by side and joining them with 'virtual' edges.
   const [canvasMode, setCanvasMode] = useState<ProxmoxCanvasMode>('linked')
+  // Opt-in, inventory import only: bridges as switches, guests wired to them.
+  const [includeNetwork, setIncludeNetwork] = useState(false)
 
   const updateField = (field: keyof ConnectionForm, value: string) =>
     setForm((f) => ({ ...f, [field]: value }))
@@ -75,7 +77,7 @@ export function ProxmoxImportModal({ open, onClose, onAddToCanvas, onInventoryIm
     setLoading(true)
     try {
       if (importMode === 'pending') {
-        await proxmoxApi.importToPending(buildPayload())
+        await proxmoxApi.importToPending({ ...buildPayload(), include_network: includeNetwork })
         toast.success('Proxmox import started — track progress in Scan History')
         onInventoryImported?.()
         handleClose()
@@ -107,6 +109,7 @@ export function ProxmoxImportModal({ open, onClose, onAddToCanvas, onInventoryIm
     connection.reset()
     setImportMode('pending')
     setCanvasMode('linked')
+    setIncludeNetwork(false)
     onClose()
   }
 
@@ -123,6 +126,25 @@ export function ProxmoxImportModal({ open, onClose, onAddToCanvas, onInventoryIm
       options={
         <>
           <ImportDestination name="proxmox-import-mode" value={importMode} onChange={setImportMode} accent={ACCENT} />
+          {importMode === 'pending' && (
+            <label className="flex items-start gap-2 rounded-md border border-border bg-background/60 px-3 py-2.5 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeNetwork}
+                onChange={(e) => setIncludeNetwork(e.target.checked)}
+                aria-label="Import bridges, VLANs and storage"
+                className="w-3 h-3 mt-0.5 cursor-pointer shrink-0"
+                style={{ accentColor: ACCENT }}
+              />
+              <span>
+                <span className="block text-foreground">Import bridges, VLANs and storage</span>
+                <span className="block text-[11px] text-muted-foreground">
+                  Each host&apos;s bridges become switches; guests link to the bridge their NICs sit on,
+                  labelled with the VLAN tag. Storage pools and disks are added as properties.
+                </span>
+              </span>
+            </label>
+          )}
           {importMode === 'canvas' && (
             <label className="flex items-start gap-2 rounded-md border border-border bg-background/60 px-3 py-2.5 text-xs cursor-pointer">
               <input
