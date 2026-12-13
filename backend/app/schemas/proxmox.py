@@ -20,6 +20,13 @@ class ProxmoxConnectionRequest(BaseModel):
         None, description="API token secret (falls back to server env)"
     )
     verify_tls: bool = Field(True, description="Verify the Proxmox TLS certificate")
+    include_network: bool = Field(
+        False,
+        description=(
+            "Also import each host's bridges, wire guests to them (VLAN tag on "
+            "the link) and list storage. Inventory imports only; off by default."
+        ),
+    )
 
 
 class ProxmoxTestConnectionResponse(BaseModel):
@@ -92,6 +99,7 @@ class ProxmoxConfig(BaseModel):
     verify_tls: bool = True
     sync_enabled: bool = False
     sync_interval: int = Field(3600, ge=300)
+    include_network: bool = False
     token_configured: bool = False
     endpoints: list[ProxmoxEndpointOut] = []
 
@@ -100,3 +108,6 @@ class ProxmoxSyncConfig(SyncConfigBase):
     """User-editable auto-sync config (POST body). The ONLY persisted Proxmox
     settings. Connection fields (host/port/token/verify_tls) are env-only and
     are deliberately not accepted here."""
+
+    # Bridges, VLAN-tagged guest links and storage, like the import dialog's checkbox.
+    include_network: bool = False

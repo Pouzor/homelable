@@ -3,6 +3,7 @@ import { Server, Box, Container, Plus } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import type { InventoryEntry } from '@/types'
+import { childrenSummary } from '@/utils/proxmoxChildren'
 import type { ProxmoxCanvasMode } from '@/components/proxmox/types'
 
 /** The import that recorded the host's guests decides the wording and colour. */
@@ -99,7 +100,7 @@ export function ProxmoxApproveModal({
             />
             <span>
               <span className="block text-foreground">
-                Also add its {guests.length} {noun}{guests.length !== 1 ? 's' : ''}
+                Also add its {childrenSummary(guests, noun)}
               </span>
               <span className="block text-[11px] text-muted-foreground">{detail}</span>
             </span>

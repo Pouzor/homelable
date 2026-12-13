@@ -121,3 +121,41 @@ async def test_returns_the_containers_of_an_unraid_server(client: AsyncClient, h
     await db_session.commit()
     res = await client.get(f"/api/v1/scan/pending/{server.id}/proxmox-children", headers=headers)
     assert [d["id"] for d in res.json()] == [plex.id]
+
+
+@pytest.mark.asyncio
+async def test_follows_the_bridges_of_the_network_option(client: AsyncClient, headers, db_session):
+    """A guest wired host→bridge→guest is still offered with its host, bridge included."""
+    ids = await _seed(db_session)
+    bridge = InventoryDevice(
+        ieee_address="pve-bridge-pve1-vmbr1", friendly_name="vmbr1 (pve1)", suggested_type="switch",
+        status="pending",
+    )
+    bridged = InventoryDevice(
+        ieee_address="pve-pve1-103", hostname="app", suggested_type="vm", status="pending"
+    )
+    other_bridge_guest = InventoryDevice(
+        ieee_address="pve-pve2-201", hostname="elsewhere", suggested_type="vm", status="pending"
+    )
+    db_session.add_all([bridge, bridged, other_bridge_guest])
+    await db_session.flush()
+    db_session.add_all([
+        InventoryDeviceLink(
+            source_ieee="pve-node-pve1", target_ieee="pve-bridge-pve1-vmbr1",
+            discovery_source="proxmox_bridge",
+        ),
+        InventoryDeviceLink(
+            source_ieee="pve-bridge-pve1-vmbr1", target_ieee="pve-pve1-103",
+            discovery_source="proxmox_bridge", edge_type="vlan", label="net0 · VLAN 150", vlan_id=150,
+        ),
+        # Another host's bridge: never followed from pve1.
+        InventoryDeviceLink(
+            source_ieee="pve-bridge-pve2-vmbr0", target_ieee="pve-pve2-201",
+            discovery_source="proxmox_bridge",
+        ),
+    ])
+    await db_session.commit()
+
+    res = await client.get(f"/api/v1/scan/pending/{ids['host']}/proxmox-children", headers=headers)
+    assert res.status_code == 200
+    assert {d["id"] for d in res.json()} == {ids["vm"], ids["lxc"], bridge.id, bridged.id}

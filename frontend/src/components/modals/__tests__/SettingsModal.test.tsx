@@ -217,6 +217,36 @@ describe('SettingsModal', () => {
     expect(screen.queryByText(/to enable manual re-sync/)).toBeNull()
   })
 
+  it('hydrates the Proxmox network opt-in and persists a change on Save', async () => {
+    vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
+      data: {
+        host: 'pve', port: 8006, verify_tls: true, sync_enabled: true, sync_interval: 1800,
+        include_network: false, token_configured: true,
+      },
+    } as never)
+    render(<SettingsModal open onClose={vi.fn()} />)
+    await screen.findByDisplayValue('60')
+    await waitFor(() => expect(screen.getByLabelText('Toggle Proxmox auto-sync')).toBeChecked())
+    const network = screen.getByLabelText('Import Proxmox bridges, VLANs and storage')
+    expect(network).not.toBeChecked()
+    fireEvent.click(network)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(proxmoxApi.saveConfig).toHaveBeenCalledWith({ sync_enabled: true, sync_interval: 1800, include_network: true })
+    })
+  })
+
+  it('shows a saved Proxmox network opt-in as checked', async () => {
+    vi.mocked(proxmoxApi.getConfig).mockResolvedValue({
+      data: {
+        host: 'pve', port: 8006, verify_tls: true, sync_enabled: false, sync_interval: 3600,
+        include_network: true, token_configured: true,
+      },
+    } as never)
+    render(<SettingsModal open onClose={vi.fn()} />)
+    await waitFor(() => expect(screen.getByLabelText('Import Proxmox bridges, VLANs and storage')).toBeChecked())
+  })
+
   it('hydrates the Zigbee mesh-links opt-in and persists a change on Save', async () => {
     vi.mocked(zigbeeApi.getConfig).mockResolvedValue(zbConfig({ sync_enabled: true, sync_interval: 1800, include_mesh_links: false }) as never)
     render(<SettingsModal open onClose={vi.fn()} />)

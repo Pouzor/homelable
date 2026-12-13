@@ -54,10 +54,13 @@ IMPORTER = Importer(
     missing="no Proxmox host/token configured",
 )
 
-# Discovery sources for the two proxmox link shapes. Host→guest links render as
-# 'virtual' edges; host↔host cluster links render as 'cluster' edges.
+# Discovery sources for the proxmox link shapes. Host→guest links render as
+# 'virtual' edges; host↔host cluster links render as 'cluster' edges;
+# host→bridge and bridge→guest (the network option) as 'virtual', or 'vlan'
+# when the guest's NICs on that bridge carry one tag.
 _PROXMOX_GUEST_SOURCE = "proxmox"
 _PROXMOX_CLUSTER_SOURCE = "proxmox_cluster"
+_PROXMOX_BRIDGE_SOURCE = "proxmox_bridge"
 # Prefix of the synthetic ieee every imported host/guest carries.
 _PVE_IEEE_PREFIX = "pve-"
 
@@ -171,7 +174,10 @@ async def import_proxmox_to_pending(
     token_id, token_secret, name = _resolve_credentials(payload)
     return await IMPORTER.queue(
         db, background_tasks, f"{payload.host}:{payload.port}",
-        _import_job(payload.host, payload.port, token_id, token_secret, payload.verify_tls, name),
+        _import_job(
+            payload.host, payload.port, token_id, token_secret, payload.verify_tls, name,
+            include_network=payload.include_network,
+        ),
         label=name or payload.host,
     )
 
@@ -187,7 +193,7 @@ async def sync_proxmox_now(
     return [
         await IMPORTER.queue(
             db, background_tasks, f"{endpoint.host}:{endpoint.port}",
-            _import_job(*_endpoint_args(endpoint)),
+            _import_job(*_endpoint_args(endpoint), include_network=settings.proxmox_sync_include_network),
             label=endpoint.name or endpoint.host,
         )
         for endpoint in proxmox_sync_endpoints(settings)
@@ -204,7 +210,7 @@ async def auto_sync() -> None:
     for endpoint in proxmox_sync_endpoints(settings):
         await IMPORTER.sync_from_env(
             f"{endpoint.host}:{endpoint.port}",
-            _import_job(*_endpoint_args(endpoint)),
+            _import_job(*_endpoint_args(endpoint), include_network=settings.proxmox_sync_include_network),
             run_label=endpoint.name or endpoint.host,
         )
 
@@ -221,7 +227,14 @@ def _endpoint_args(endpoint: ProxmoxEndpoint) -> tuple[str, int, str, str, bool,
 
 
 def _import_job(
-    host: str, port: int, token_id: str, token_secret: str, verify_tls: bool, name: str = ""
+    host: str,
+    port: int,
+    token_id: str,
+    token_secret: str,
+    verify_tls: bool,
+    name: str = "",
+    *,
+    include_network: bool = False,
 ) -> Job:
     async def job(db: AsyncSession) -> JobOutcome:
         nodes_raw, edges_raw = await fetch_proxmox_inventory(
@@ -231,6 +244,7 @@ def _import_job(
             token_secret=token_secret,
             verify_tls=verify_tls,
             name=name,
+            include_network=include_network,
         )
         result = await _persist_pending_import(db, nodes_raw, edges_raw)
         return JobOutcome(result.device_count, _guest_visibility_advisory(nodes_raw))
@@ -243,7 +257,7 @@ def _guest_visibility_advisory(nodes_raw: list[dict[str, Any]]) -> str | None:
     A privilege-separated token's rights are intersected with its user's.
     """
     hosts = sum(1 for n in nodes_raw if n.get("type") == "proxmox")
-    guests = len(nodes_raw) - hosts
+    guests = sum(1 for n in nodes_raw if n.get("type") in ("vm", "lxc"))
     if hosts and not guests:
         return (
             f"Imported {hosts} host(s) but no VMs or LXC were visible to the API "
@@ -279,7 +293,8 @@ async def _persist_pending_import(
         mac = normalize_mac(n.get("mac"))
         props = build_proxmox_properties(n)
 
-        # Never stomp a user-set type or status.
+        # Never stomp a user-set type or status. A bridge carries no IP nor
+        # MAC, so only its own synthetic ieee can match it.
         pending = await _find_pending(db, ieee, ip, mac)
         drawn = bool(
             pending
@@ -466,14 +481,17 @@ async def _replace_links(
     edges_raw: list[dict[str, Any]],
     cluster_pairs: list[tuple[str, str]],
 ) -> int:
-    """Replace this import's host→guest and host↔host links.
+    """Replace this import's host→guest, host↔host and bridge links.
 
     Only links touching ``imported`` are wiped: one import is one endpoint, not
-    every Proxmox server.
+    every Proxmox server. Bridge links touch a host or a guest, so an import
+    with the network option off clears them too.
     """
     await db.execute(
         sa_delete(InventoryDeviceLink).where(
-            InventoryDeviceLink.discovery_source.in_([_PROXMOX_GUEST_SOURCE, _PROXMOX_CLUSTER_SOURCE]),
+            InventoryDeviceLink.discovery_source.in_(
+                [_PROXMOX_GUEST_SOURCE, _PROXMOX_CLUSTER_SOURCE, _PROXMOX_BRIDGE_SOURCE]
+            ),
             or_(
                 InventoryDeviceLink.source_ieee.in_(imported),
                 InventoryDeviceLink.target_ieee.in_(imported),
@@ -483,16 +501,25 @@ async def _replace_links(
     recorded = 0
     seen: set[tuple[str, str]] = set()
 
-    def _add(src: str | None, tgt: str | None, source: str) -> None:
+    def _add(src: str | None, tgt: str | None, source: str, edge: dict[str, Any] | None = None) -> None:
         nonlocal recorded
         if not src or not tgt or (src, tgt) in seen:
             return
         seen.add((src, tgt))
-        db.add(InventoryDeviceLink(source_ieee=src, target_ieee=tgt, discovery_source=source))
+        edge = edge or {}
+        db.add(InventoryDeviceLink(
+            source_ieee=src,
+            target_ieee=tgt,
+            discovery_source=source,
+            edge_type=edge.get("edge_type"),
+            label=edge.get("label"),
+            vlan_id=edge.get("vlan_id"),
+        ))
         recorded += 1
 
     for e in edges_raw:
-        _add(e.get("source"), e.get("target"), _PROXMOX_GUEST_SOURCE)
+        source = _PROXMOX_BRIDGE_SOURCE if e.get("kind") == "bridge" else _PROXMOX_GUEST_SOURCE
+        _add(e.get("source"), e.get("target"), source, e)
     for src, tgt in cluster_pairs:
         _add(src, tgt, _PROXMOX_CLUSTER_SOURCE)
 
@@ -509,6 +536,7 @@ async def get_proxmox_config(_: str = Depends(get_current_user)) -> ProxmoxConfi
         verify_tls=settings.proxmox_verify_tls,
         sync_enabled=settings.proxmox_sync_enabled,
         sync_interval=settings.proxmox_sync_interval,
+        include_network=settings.proxmox_sync_include_network,
         token_configured=bool(
             (settings.proxmox_token_id and settings.proxmox_token_secret) or endpoints
         ),
@@ -528,6 +556,7 @@ async def save_proxmox_config(
     IMPORTER.save_sync(
         enabled=payload.sync_enabled,
         interval=payload.sync_interval,
+        proxmox_sync_include_network=payload.include_network,
     )
 
     return await get_proxmox_config()

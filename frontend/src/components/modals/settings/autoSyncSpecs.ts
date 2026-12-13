@@ -21,7 +21,9 @@ function defineAutoSync<C extends { sync_enabled: boolean; sync_interval: number
 
 // The background importers report in Scan History; the controllers answer at once.
 export const PROXMOX_SYNC = defineAutoSync({
-  key: 'proxmox', api: proxmoxApi, initial: {}, extra: () => ({}),
+  key: 'proxmox', api: proxmoxApi,
+  initial: { include_network: false },
+  extra: (c) => ({ include_network: c.include_network }),
   synced: () => 'Proxmox sync started',
 })
 

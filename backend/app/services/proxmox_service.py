@@ -1,6 +1,9 @@
 """Proxmox VE inventory: hosts, VMs and LXC via ``/api2/json`` with an API token.
 
 Returns node dicts and host→guest edge hints; persistence is in the route.
+With ``include_network`` it also returns each host's bridges, wires guests to
+the bridge their NICs sit on (VLAN tag in the link), and lists storage pools
+and guest disks as properties.
 """
 
 from __future__ import annotations
@@ -32,6 +35,11 @@ _VIRTUAL_IFACE_RE = re.compile(
     r"^(?:docker\d*|br-|veth|cni|flannel|cali|vxlan|virbr|lxcbr|lxdbr|podman|tun|tap|wg|tailscale|zt)",
     re.IGNORECASE,
 )
+# Guest config keys: NICs, and the disks of a VM (qemu) or a container (lxc).
+_NET_KEY_RE = re.compile(r"^net(\d+)$")
+_DISK_KEY_RE = re.compile(r"^(?:(?:scsi|sata|ide|virtio)\d+|efidisk\d+|tpmstate\d+|rootfs|mp\d+)$")
+# `/nodes/{n}/network` types drawn as a bridge.
+_BRIDGE_TYPES = {"bridge": "Linux bridge", "OVSBridge": "OVS bridge"}
 
 
 def _sanitize_proxmox_error(exc: BaseException) -> str:
@@ -191,6 +199,172 @@ def _extract_net_mac(config_payload: dict[str, Any] | None) -> str | None:
     return normalize_mac(match.group(1)) if match else None
 
 
+def _config_options(value: str) -> dict[str, str]:
+    """``"virtio=AA:…,bridge=vmbr1,tag=150"`` → ``{"virtio": "AA:…", "bridge": "vmbr1", "tag": "150"}``.
+
+    A bare leading value (a disk's ``"local-lvm:vm-110-disk-0"``) lands under ``""``.
+    """
+    out: dict[str, str] = {}
+    for part in value.split(","):
+        key, sep, val = part.partition("=")
+        if sep:
+            out[key.strip()] = val.strip()
+        elif part.strip() and "" not in out:
+            out[""] = part.strip()
+    return out
+
+
+def _extract_guest_nics(config_payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Every ``netN`` of a guest config as ``{name, bridge, tag, trunks}``, in index order.
+
+    A NIC without a bridge (SDN-less ``user`` networking) is skipped.
+    """
+    if not isinstance(config_payload, dict):
+        return []
+    nics: list[tuple[int, dict[str, Any]]] = []
+    for key, value in config_payload.items():
+        match = _NET_KEY_RE.match(str(key))
+        if not match or not isinstance(value, str):
+            continue
+        opts = _config_options(value)
+        bridge = opts.get("bridge")
+        if not bridge:
+            continue
+        nics.append((int(match.group(1)), {
+            "name": key,
+            "bridge": bridge,
+            "tag": _int_or_none(opts.get("tag")),
+            "trunks": opts.get("trunks") or None,
+        }))
+    return [nic for _, nic in sorted(nics, key=lambda n: n[0])]
+
+
+def _extract_guest_disks(config_payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The disks of a guest config as ``{name, storage, size}``; CD-ROMs and passthrough skipped."""
+    if not isinstance(config_payload, dict):
+        return []
+    disks: list[dict[str, Any]] = []
+    for key in sorted(config_payload, key=str):
+        value = config_payload[key]
+        if not _DISK_KEY_RE.match(str(key)) or not isinstance(value, str):
+            continue
+        opts = _config_options(value)
+        volume = opts.get("", "")
+        storage, sep, _ = volume.partition(":")
+        if not sep or not storage or opts.get("media") == "cdrom":
+            continue
+        disks.append({"name": key, "storage": storage, "size": opts.get("size")})
+    return disks
+
+
+def _nic_label(nic: dict[str, Any]) -> str:
+    """``net0``, ``net0 · VLAN 150`` or ``net0 · trunk 10;20``."""
+    if nic.get("tag") is not None:
+        return f"{nic['name']} · VLAN {nic['tag']}"
+    if nic.get("trunks"):
+        return f"{nic['name']} · trunk {nic['trunks']}"
+    return str(nic["name"])
+
+
+def _guest_storage_property(disks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A hidden ``Storage`` row (``scsi0 local-lvm 32G, mp0 nas``), or nothing."""
+    if not disks:
+        return []
+    value = ", ".join(
+        " ".join(str(p) for p in (d["name"], d["storage"], d.get("size")) if p) for d in disks
+    )
+    return [{"key": "Storage", "value": value, "icon": "HardDrive", "visible": False}]
+
+
+def _host_storage_property(pools: Any) -> list[dict[str, Any]]:
+    """A hidden ``Storage`` row listing a host's active pools (``local-lvm (lvmthin) 40/832 GB``)."""
+    if not isinstance(pools, list):
+        return []
+    parts: list[str] = []
+    for pool in pools:
+        if not isinstance(pool, dict) or not pool.get("storage") or pool.get("active") == 0:
+            continue
+        text = str(pool["storage"])
+        if pool.get("type"):
+            text += f" ({pool['type']})"
+        used, total = _gb(pool.get("used")), _gb(pool.get("total"))
+        if total is not None:
+            text += f" {used or 0}/{total} GB"
+        parts.append(text)
+    if not parts:
+        return []
+    return [{"key": "Storage", "value": ", ".join(parts), "icon": "HardDrive", "visible": False}]
+
+
+def _bridge_ieee(host_name: str, iface: str, scope: str = "") -> str:
+    """Synthetic id of a host bridge: bridges are per host, even in a cluster."""
+    return f"pve-bridge-{scope}-{host_name}-{iface}" if scope else f"pve-bridge-{host_name}-{iface}"
+
+
+def _bridge_nodes(host_name: str, network: Any, scope: str = "") -> list[dict[str, Any]]:
+    """Homelable ``switch`` nodes for the bridges of one ``/nodes/{n}/network`` reply.
+
+    No IP and no MAC on purpose: a bridge often holds the host's own address,
+    and the inventory would match it to the host by that IP.
+    """
+    if not isinstance(network, list):
+        return []
+    vlans: dict[str, list[str]] = {}
+    for iface in network:
+        if not isinstance(iface, dict) or iface.get("type") != "vlan":
+            continue
+        raw_dev = iface.get("vlan-raw-device")
+        vid = iface.get("vlan-id")
+        name = str(iface.get("iface") or "")
+        if not raw_dev and "." in name:
+            raw_dev, _, vid = name.rpartition(".")
+        if raw_dev and vid is not None:
+            vlans.setdefault(str(raw_dev), []).append(str(vid))
+
+    nodes: list[dict[str, Any]] = []
+    for iface in sorted(
+        (i for i in network if isinstance(i, dict)), key=lambda i: str(i.get("iface") or "")
+    ):
+        kind = _BRIDGE_TYPES.get(str(iface.get("type")))
+        name = iface.get("iface")
+        if not kind or not name:
+            continue
+        props: list[dict[str, Any]] = [
+            {"key": "Bridge", "value": name, "icon": None, "visible": False},
+            {
+                "key": "VLAN aware",
+                "value": "yes" if iface.get("bridge_vlan_aware") in (1, "1", True) else "no",
+                "icon": None,
+                "visible": False,
+            },
+        ]
+        ports = iface.get("bridge_ports") or iface.get("ovs_ports")
+        if ports:
+            props.append({"key": "Ports", "value": str(ports), "icon": None, "visible": False})
+        cidr = iface.get("cidr") or iface.get("address")
+        if cidr:
+            props.append({"key": "Address", "value": str(cidr), "icon": None, "visible": False})
+        if vlans.get(name):
+            props.append({"key": "VLANs", "value": ", ".join(vlans[name]), "icon": None, "visible": False})
+        ieee = _bridge_ieee(host_name, name, scope)
+        nodes.append({
+            "id": ieee,
+            "label": f"{name} ({host_name})",
+            "type": "switch",
+            "ieee_address": ieee,
+            "hostname": None,
+            "ip": None,
+            "mac": None,
+            "status": "offline" if iface.get("active") in (0, "0") else "online",
+            "vendor": "Proxmox VE",
+            "model": kind,
+            "parent_ieee": _host_ieee(host_name, scope),
+            "bridge": name,
+            "extra_properties": props,
+        })
+    return nodes
+
+
 def _host_ieee(host_name: str, scope: str = "") -> str:
     """Synthetic id of a Proxmox host. ``scope`` is the endpoint's ``name``."""
     return f"pve-node-{scope}-{host_name}" if scope else f"pve-node-{host_name}"
@@ -273,6 +447,8 @@ def build_proxmox_properties(node: dict[str, Any]) -> list[dict[str, Any]]:
         props.append({"key": "RAM", "value": f"{node['ram_gb']} GB", "icon": "MemoryStick", "visible": False})
     if node.get("disk_gb") is not None:
         props.append({"key": "Disk", "value": f"{node['disk_gb']} GB", "icon": "HardDrive", "visible": False})
+    # Bridge facts and storage, from an import with the network option on.
+    props.extend(node.get("extra_properties") or [])
     props.append({"key": "Source", "value": "Proxmox VE", "icon": None, "visible": False})
     return props
 
@@ -292,27 +468,66 @@ def _parse_inventory(
     hosts_raw: list[dict[str, Any]],
     guests_by_host: dict[str, list[dict[str, Any]]],
     scope: str = "",
+    network_by_host: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Assemble (nodes, edges) from hosts and their normalized guests; one host→guest edge per guest."""
+    """Assemble (nodes, edges) from hosts and their normalized guests.
+
+    One host→guest edge per guest — unless ``network_by_host`` (the network
+    option) puts the guest on one of its host's bridges: then the path is
+    host→bridge→guest, one bridge→guest edge per bridge, labelled with its NICs.
+    Bridge edges (host→bridge, bridge→guest) carry ``kind: "bridge"``.
+    """
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     seen: set[str] = set()
+    network_by_host = network_by_host or {}
 
     for raw in hosts_raw:
         host = _host_node(raw, scope)
         if host is None or host["id"] in seen:
             continue
+        net = network_by_host.get(raw.get("node") or "")
+        if net is not None:
+            host["extra_properties"] = _host_storage_property(net.get("storage"))
         seen.add(host["id"])
         nodes.append(host)
 
     for host_name, guests in guests_by_host.items():
         host_ieee = _host_ieee(host_name, scope)
+        bridges: dict[str, str] = {}
+        net = network_by_host.get(host_name)
+        if net is not None:
+            for bridge in _bridge_nodes(host_name, net.get("network"), scope):
+                if bridge["id"] in seen:
+                    continue
+                seen.add(bridge["id"])
+                nodes.append(bridge)
+                bridges[bridge["bridge"]] = bridge["id"]
+                edges.append({"source": host_ieee, "target": bridge["id"], "kind": "bridge"})
+
         for guest in guests:
             if guest["id"] in seen:
                 continue
             seen.add(guest["id"])
             nodes.append(guest)
-            edges.append({"source": host_ieee, "target": guest["id"]})
+            by_bridge: dict[str, list[dict[str, Any]]] = {}
+            for nic in guest.get("nics") or []:
+                if nic["bridge"] in bridges:
+                    by_bridge.setdefault(nic["bridge"], []).append(nic)
+            if not by_bridge:
+                edges.append({"source": host_ieee, "target": guest["id"]})
+                continue
+            for bridge_name, nics in by_bridge.items():
+                tags = {nic["tag"] for nic in nics}
+                vlan_id = next(iter(tags)) if len(tags) == 1 else None
+                edges.append({
+                    "source": bridges[bridge_name],
+                    "target": guest["id"],
+                    "kind": "bridge",
+                    "label": ", ".join(_nic_label(nic) for nic in nics),
+                    "edge_type": "vlan" if vlan_id is not None else None,
+                    "vlan_id": vlan_id,
+                })
 
     return nodes, edges
 
@@ -342,11 +557,13 @@ async def fetch_proxmox_inventory(
     token_secret: str,
     verify_tls: bool = True,
     name: str = "",
+    include_network: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fetch hosts + VMs + LXC from a Proxmox VE host, return (nodes, edges).
 
     ``name`` is the configured endpoint name; when set it scopes every
-    synthetic id (see ``ProxmoxEndpoint``).
+    synthetic id (see ``ProxmoxEndpoint``). ``include_network`` adds bridges,
+    guest NIC wiring and storage (see ``_parse_inventory``).
 
     Raises:
         ConnectionError: transport/DNS/TLS failures (sanitized message).
@@ -355,6 +572,7 @@ async def fetch_proxmox_inventory(
     base_url = f"https://{host}:{port}/api2/json"
     timeout = httpx.Timeout(_READ_TIMEOUT, connect=_CONNECT_TIMEOUT)
     guests_by_host: dict[str, list[dict[str, Any]]] = {}
+    network_by_host: dict[str, dict[str, Any]] = {}
 
     try:
         async with httpx.AsyncClient(
@@ -372,19 +590,39 @@ async def fetch_proxmox_inventory(
                 if not node_name or host_entry.get("status") != "online":
                     # Offline nodes can't be queried for guests; still shown as host.
                     continue
-                guests_by_host[node_name] = await _fetch_host_guests(client, node_name, name)
+                guests_by_host[node_name] = await _fetch_host_guests(
+                    client, node_name, name, include_network
+                )
+                if include_network:
+                    network_by_host[node_name] = await _fetch_host_network(client, node_name)
     except httpx.HTTPStatusError as exc:
         raise ConnectionError(_sanitize_proxmox_error(exc)) from exc
     except httpx.HTTPError as exc:
         raise ConnectionError(_sanitize_proxmox_error(exc)) from exc
 
-    return _parse_inventory(hosts_raw, guests_by_host, name)
+    return _parse_inventory(hosts_raw, guests_by_host, name, network_by_host if include_network else None)
+
+
+async def _fetch_host_network(client: httpx.AsyncClient, host_name: str) -> dict[str, Any]:
+    """``{"network": [...], "storage": [...]}`` for one host; a failed call leaves its key ``None``."""
+    out: dict[str, Any] = {}
+    for key in ("network", "storage"):
+        try:
+            out[key] = await _get_json(client, f"/nodes/{host_name}/{key}")
+        except httpx.HTTPError as exc:
+            logger.warning("Proxmox %s list failed for %s: %s", key, host_name, exc)
+            out[key] = None
+    return out
 
 
 async def _fetch_host_guests(
-    client: httpx.AsyncClient, host_name: str, scope: str = ""
+    client: httpx.AsyncClient, host_name: str, scope: str = "", include_network: bool = False
 ) -> list[dict[str, Any]]:
-    """Fetch qemu + lxc guests for one host, resolving guest IPs best-effort."""
+    """Fetch qemu + lxc guests for one host, resolving guest IPs best-effort.
+
+    ``include_network`` keeps each guest's NICs and disks (``nics``, and a
+    ``Storage`` row in ``extra_properties``).
+    """
     guests: list[dict[str, Any]] = []
 
     for kind in ("qemu", "lxc"):
@@ -396,9 +634,12 @@ async def _fetch_host_guests(
         if not isinstance(entries, list):
             continue
         for raw in entries:
-            ip, mac = await _resolve_guest_net(client, host_name, kind, raw)
+            ip, mac, config = await _resolve_guest_net(client, host_name, kind, raw)
             node = _guest_node(raw, host_name, kind, ip, mac, scope)
             if node:
+                if include_network:
+                    node["nics"] = _extract_guest_nics(config)
+                    node["extra_properties"] = _guest_storage_property(_extract_guest_disks(config))
                 guests.append(node)
 
     return guests
@@ -406,17 +647,18 @@ async def _fetch_host_guests(
 
 async def _resolve_guest_net(
     client: httpx.AsyncClient, host_name: str, kind: str, raw: dict[str, Any]
-) -> tuple[str | None, str | None]:
-    """Best-effort (ip, mac) for a guest; never raises, keeps partial results.
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    """Best-effort (ip, mac, config) for a guest; never raises, keeps partial results.
 
     MAC from ``/config``; IP from the agent (qemu) or ``/interfaces`` then
     ``net0`` (lxc), for running guests only.
     """
     vmid = raw.get("vmid")
     if vmid is None:
-        return None, None
+        return None, None, None
     ip: str | None = None
     mac: str | None = None
+    config: Any = None
     try:
         if kind == "qemu":
             config = await _get_json(client, f"/nodes/{host_name}/qemu/{vmid}/config")
@@ -438,7 +680,7 @@ async def _resolve_guest_net(
     except httpx.HTTPError:
         # No agent, no permission, or PVE without /interfaces.
         pass
-    return ip, mac
+    return ip, mac, config if isinstance(config, dict) else None
 
 
 async def test_proxmox_connection(
