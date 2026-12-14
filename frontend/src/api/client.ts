@@ -744,6 +744,58 @@ export const unifiApi = importerApi<{
   synced: UnifiImportResult
 }>('unifi')
 
+export interface SnmpCredentials {
+  version: '2c' | '3'
+  community?: string
+  v3_user?: string
+  v3_auth_protocol?: 'MD5' | 'SHA' | 'SHA224' | 'SHA256' | 'SHA384' | 'SHA512'
+  v3_auth_key?: string
+  v3_priv_protocol?: 'none' | 'DES' | '3DES' | 'AES' | 'AES192' | 'AES256'
+  v3_priv_key?: string
+}
+
+export interface SnmpConnection {
+  /** Switches / routers to walk, one host or IP each. */
+  targets: string[]
+  port?: number
+  /** Omitted: the server's credential, which it only sends to its SNMP_HOSTS. */
+  credentials?: SnmpCredentials
+}
+
+/** How one target answered. */
+export interface SnmpTargetResult {
+  host: string
+  ok: boolean
+  error: string | null
+  name: string | null
+  neighbours: number
+}
+
+export interface SnmpConfigData {
+  hosts: string[]
+  port: number
+  version: '2c' | '3'
+  credentials_configured: boolean
+}
+
+export interface SnmpImportResult {
+  device_count: number
+  pending_created: number
+  pending_updated: number
+  link_count: number
+  targets: SnmpTargetResult[]
+}
+
+/** Only test-connection, import-pending and GET config exist (no auto-sync yet). */
+export const snmpApi = importerApi<{
+  connection: SnmpConnection
+  test: ConnectionTestResult & { targets: SnmpTargetResult[] }
+  config: SnmpConfigData
+  save: Record<string, never>
+  imported: SnmpImportResult
+  synced: SnmpImportResult
+}>('snmp')
+
 export interface OmadaImportModes {
   infrastructure: boolean
   clients: boolean

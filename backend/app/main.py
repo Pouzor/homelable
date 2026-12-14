@@ -23,6 +23,7 @@ from app.api.routes import (
     proxmox,
     racks,
     scan,
+    snmp,
     stats,
     status,
     tailscale,
@@ -106,6 +107,7 @@ app.include_router(unifi.router, prefix="/api/v1/unifi", tags=["unifi"])
 app.include_router(unraid.router, prefix="/api/v1/unraid", tags=["unraid"])
 app.include_router(omada.router, prefix="/api/v1/omada", tags=["omada"])
 app.include_router(tailscale.router, prefix="/api/v1/tailscale", tags=["tailscale"])
+app.include_router(snmp.router, prefix="/api/v1/snmp", tags=["snmp"])
 app.include_router(stats.router, prefix="/api/v1/stats", tags=["stats"])
 app.include_router(media.router, prefix="/api/v1/media", tags=["media"])
 app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])

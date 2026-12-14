@@ -114,7 +114,9 @@ function ImportSourceTile({ importer, onPick }: { importer: Importer; onPick: ()
  * standalone-ish setups and blocked on some networks — swap in the lucide icon
  * rather than leaving a broken image in the tile.
  */
-function BrandGlyph({ slug, accent, fallback: Fallback }: { slug: string; accent: string; fallback: LucideIcon }) {
+function BrandGlyph({ slug, accent, fallback: Fallback }: { slug?: string; accent: string; fallback: LucideIcon }) {
+  // No brand to fetch: draw the glyph rather than request a logo that 404s.
+  if (!slug) return <Fallback size={22} style={{ color: accent }} />
   return (
     <>
       <img

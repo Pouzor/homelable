@@ -293,6 +293,24 @@ class Settings(BaseSettings):
     omada_import_infrastructure: bool = True
     omada_import_clients: bool = False
 
+    # SNMP / LLDP import. Read-only (GET/GETBULK). The env credential is only
+    # ever sent to the hosts listed here.
+    snmp_hosts: list[str] = []
+    snmp_port: int = 161
+    snmp_version: Literal["2c", "3"] = "2c"
+    snmp_community: str = ""
+    snmp_v3_user: str = ""
+    snmp_v3_auth_proto: str = "SHA256"
+    snmp_v3_auth_key: str = ""
+    snmp_v3_priv_proto: str = "AES"
+    snmp_v3_priv_key: str = ""
+    snmp_timeout: float = 3.0
+    snmp_retries: int = 1
+
+    @property
+    def snmp_credentials_configured(self) -> bool:
+        return bool(self.snmp_v3_user if self.snmp_version == "3" else self.snmp_community)
+
     # Tailscale: an API token or, preferred, an OAuth client (`devices:core:read`).
     tailscale_api_key: str = ""
     tailscale_oauth_client_id: str = ""
