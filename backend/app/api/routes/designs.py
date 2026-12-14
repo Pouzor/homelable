@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
@@ -75,6 +76,19 @@ async def create_design(
     await db.commit()
     await db.refresh(design)
     return DesignResponse.model_validate(design)
+
+
+def _remap_radial_root(viewport: dict[str, Any], id_map: dict[str, str]) -> dict[str, Any]:
+    """The copy's viewport, its radial centre pointed at the copied node.
+
+    A copy gives every node a fresh id, so a centre left on the source's id would
+    name a node the copy does not have, and the copy would silently fall back to
+    an automatic centre. A centre that matches no copied node is dropped.
+    """
+    radial = viewport.get("radial") if isinstance(viewport, dict) else None
+    if not isinstance(radial, dict) or radial.get("root_id") is None:
+        return viewport
+    return {**viewport, "radial": {**radial, "root_id": id_map.get(radial["root_id"])}}
 
 
 @router.post("/{source_id}/copy", response_model=DesignResponse, status_code=201)
@@ -184,12 +198,13 @@ async def copy_design(
             )
         )
 
-    # Copy canvas state (viewport, custom style, and the floor plan carried in viewport).
+    # Copy canvas state (viewport, custom style, and the floor plan and radial
+    # view carried in viewport).
     src_state = await db.get(CanvasState, source_id)
     db.add(
         CanvasState(
             design_id=new_design.id,
-            viewport=src_state.viewport if src_state else {},
+            viewport=_remap_radial_root(src_state.viewport, id_map) if src_state else {},
             custom_style=src_state.custom_style if src_state else None,
         )
     )

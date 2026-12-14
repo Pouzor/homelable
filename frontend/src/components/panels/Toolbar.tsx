@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Save, LayoutDashboard, ChevronDown, Download, Palette, Undo2, Redo2, HelpCircle, FileDown, Upload, Eye } from 'lucide-react'
+import { Save, LayoutDashboard, ChevronDown, Download, Palette, Undo2, Redo2, HelpCircle, FileDown, Upload, Eye, Snowflake } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Logo } from '@/components/ui/Logo'
 import { useCanvasStore } from '@/stores/canvasStore'
@@ -25,10 +25,12 @@ interface ToolbarProps {
 }
 
 export function Toolbar({ onSave, onAutoLayout, onExport, onChangeStyle, onUndo, onRedo, onShortcuts, onExportYaml, onImportYaml, onViewOnly }: ToolbarProps) {
-  const { hasUnsavedChanges: canvasDirty, past, future } = useCanvasStore()
+  const { hasUnsavedChanges: canvasDirty, past, future, radialView, setRadialView } = useCanvasStore()
   const isRack = useDesignStore((s) => s.activeDesignType) === 'rack'
   const rackDirty = useRackStore((s) => s.hasUnsavedChanges)
   const hasUnsavedChanges = isRack ? rackDirty : canvasDirty
+  // Strictly true: anything else (an unset view) is the free canvas.
+  const isRadial = radialView?.enabled === true
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -74,7 +76,17 @@ export function Toolbar({ onSave, onAutoLayout, onExport, onChangeStyle, onUndo,
       {isRack && <RackToolbarActions />}
       {!isRack && (
       <>
-      <AutoLayoutButton onAutoLayout={onAutoLayout} />
+      <Button
+        size="sm" variant="ghost"
+        className={`gap-1.5 cursor-pointer hover:bg-secondary ${isRadial ? 'text-foreground bg-secondary' : 'text-muted-foreground hover:text-foreground'}`}
+        onClick={() => setRadialView({ enabled: !isRadial })}
+        aria-pressed={isRadial}
+        title={isRadial ? 'Back to the free canvas' : 'Radial view: devices as circles, placed automatically'}
+      >
+        <Snowflake size={14} /> Radial
+      </Button>
+      {/* Radial positions are computed; a hand layout has nothing to act on. */}
+      {!isRadial && <AutoLayoutButton onAutoLayout={onAutoLayout} />}
       <Button data-tour="style" size="sm" variant="ghost" className="gap-1.5 text-muted-foreground hover:text-foreground cursor-pointer hover:bg-secondary" onClick={onChangeStyle}>
         <Palette size={14} /> Style
       </Button>

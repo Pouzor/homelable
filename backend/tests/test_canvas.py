@@ -965,3 +965,43 @@ async def test_save_canvas_cleared_facts_never_touch_a_row_matched_by_identity(
 
     db_session.expire_all()
     assert (await db_session.get(InventoryDevice, "d-scan")).os == "Debian"
+
+
+# ── radial view (viewport.radial) ─────────────────────────────────────────────
+async def test_save_canvas_round_trips_radial_view_without_moving_nodes(client: AsyncClient, headers: dict):
+    """The radial view is a per-design setting: saving it keeps every hand-placed position."""
+    node = {"id": "hub", "type": "router", "label": "Hub", "status": "unknown", "pos_x": 412.5, "pos_y": -80}
+    radial = {"enabled": True, "spacing": "compact", "root_id": "hub"}
+    viewport = {"theme_id": "default", "radial": radial}
+    res = await client.post("/api/v1/canvas/save", json={"nodes": [node], "edges": [], "viewport": viewport}, headers=headers)
+    assert res.status_code == 200
+
+    canvas = (await client.get("/api/v1/canvas", headers=headers)).json()
+    assert canvas["viewport"]["radial"] == radial
+    assert (canvas["nodes"][0]["pos_x"], canvas["nodes"][0]["pos_y"]) == (412.5, -80)
+
+
+async def test_radial_view_is_per_design(client: AsyncClient, headers: dict):
+    a = (await client.post("/api/v1/designs", json={"name": "A"}, headers=headers)).json()
+    b = (await client.post("/api/v1/designs", json={"name": "B"}, headers=headers)).json()
+    radial = {"enabled": True, "spacing": "symmetric", "root_id": None}
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [], "edges": [], "viewport": {"radial": radial}, "design_id": a["id"]},
+        headers=headers,
+    )
+    await client.post("/api/v1/canvas/save", json={"nodes": [], "edges": [], "viewport": {}, "design_id": b["id"]}, headers=headers)
+
+    got_a = (await client.get("/api/v1/canvas", params={"design_id": a["id"]}, headers=headers)).json()
+    got_b = (await client.get("/api/v1/canvas", params={"design_id": b["id"]}, headers=headers)).json()
+    assert got_a["viewport"]["radial"] == radial
+    assert "radial" not in got_b["viewport"]
+
+
+async def test_switching_back_to_free_view_is_saved(client: AsyncClient, headers: dict):
+    """Leaving radial keeps the spacing and centre for next time, with enabled false."""
+    for enabled in (True, False):
+        viewport = {"radial": {"enabled": enabled, "spacing": "compact", "root_id": None}}
+        await client.post("/api/v1/canvas/save", json={"nodes": [], "edges": [], "viewport": viewport}, headers=headers)
+    canvas = (await client.get("/api/v1/canvas", headers=headers)).json()
+    assert canvas["viewport"]["radial"] == {"enabled": False, "spacing": "compact", "root_id": None}

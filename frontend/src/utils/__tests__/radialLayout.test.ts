@@ -1,0 +1,352 @@
+import { describe, it, expect } from 'vitest'
+import type { Edge, Node } from '@xyflow/react'
+import type { EdgeData, NodeData, NodeType } from '@/types'
+import { makeEdge, makeNode } from '@/test/factories'
+import { computeRadialLayout, defaultRadiusAtDepth, DEFAULT_RADIAL_GAP, radialBounds, radialEdgePath, type RadialLayoutResult } from '../radialLayout'
+
+const node = (id: string, type: NodeType = 'server', x = 0, parentId?: string): Node<NodeData> =>
+  makeNode({ id, type, position: { x, y: 0 }, ...(parentId ? { parentId } : {}) }, { type })
+const link = (a: string, b: string): Edge<EdgeData> => makeEdge(`${a}-${b}`, a, b)
+
+/** Direction from `from` to `to`, degrees in [0, 360), screen coordinates (y down). */
+function angle(r: RadialLayoutResult, from: string, to: string): number {
+  const a = r.positions.get(from)!
+  const b = r.positions.get(to)!
+  const deg = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI
+  return Math.round(((deg % 360) + 360) % 360)
+}
+
+function dist(r: RadialLayoutResult, a: string, b: string): number {
+  const p = r.positions.get(a)!
+  const q = r.positions.get(b)!
+  return Math.hypot(p.x - q.x, p.y - q.y)
+}
+
+function expectNoOverlap(r: RadialLayoutResult) {
+  const ids = [...r.positions.keys()]
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const min = r.radii.get(ids[i])! + r.radii.get(ids[j])!
+      expect(dist(r, ids[i], ids[j]), `${ids[i]} / ${ids[j]}`).toBeGreaterThanOrEqual(min)
+    }
+  }
+}
+
+/** No tree link runs through a circle other than its own two ends. */
+function expectLinksClear(r: RadialLayoutResult, edges: Edge<EdgeData>[]) {
+  for (const e of edges.filter((x) => r.treeEdgeIds.has(x.id))) {
+    const p = r.positions.get(e.source)!
+    const q = r.positions.get(e.target)!
+    for (const [id, c] of r.positions) {
+      if (id === e.source || id === e.target) continue
+      const dx = q.x - p.x
+      const dy = q.y - p.y
+      const t = Math.max(0, Math.min(1, ((c.x - p.x) * dx + (c.y - p.y) * dy) / (dx * dx + dy * dy)))
+      const gapToLink = Math.hypot(p.x + t * dx - c.x, p.y + t * dy - c.y)
+      expect(gapToLink, `${e.id} through ${id}`).toBeGreaterThanOrEqual(r.radii.get(id)!)
+    }
+  }
+}
+
+/** Star: `hub` with `n` leaves, leaves ordered left to right. */
+function star(hub: string, n: number, hubType: NodeType = 'router') {
+  const nodes = [node(hub, hubType)]
+  const edges: Edge<EdgeData>[] = []
+  for (let i = 0; i < n; i++) {
+    nodes.push(node(`${hub}${i}`, 'server', i * 100))
+    edges.push(link(hub, `${hub}${i}`))
+  }
+  return { nodes, edges }
+}
+
+describe('computeRadialLayout — angles', () => {
+  it('puts a single child of the root straight down', () => {
+    const r = computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')])
+    expect(r.positions.get('r')).toEqual({ x: 0, y: 0 })
+    expect(angle(r, 'r', 'a')).toBe(90)
+  })
+
+  it.each([
+    [2, [90, 270]],
+    [3, [90, 210, 330]],
+    [4, [90, 180, 270, 0]],
+  ])('spreads %i root children evenly from straight down', (n, expected) => {
+    const { nodes, edges } = star('r', n)
+    const r = computeRadialLayout(nodes, edges)
+    expect(Array.from({ length: n }, (_, i) => angle(r, 'r', `r${i}`))).toEqual(expected)
+  })
+
+  it('counts the parent link as one of the slots of a non-root node', () => {
+    // root → a (straight down) → a0, a1: three links at a, 120° apart.
+    const nodes = [node('r', 'router'), node('a'), node('a0', 'server', 0), node('a1', 'server', 100)]
+    const edges = [link('r', 'a'), link('a', 'a0'), link('a', 'a1')]
+    const r = computeRadialLayout(nodes, edges)
+    expect(angle(r, 'a', 'r')).toBe(270)
+    expect(angle(r, 'a', 'a0')).toBe(30)
+    expect(angle(r, 'a', 'a1')).toBe(150)
+  })
+
+  it('continues a chain of single children in a straight line', () => {
+    const nodes = [node('r', 'router'), node('a'), node('b'), node('c')]
+    const r = computeRadialLayout(nodes, [link('r', 'a'), link('a', 'b'), link('b', 'c')])
+    expect(angle(r, 'r', 'a')).toBe(90)
+    expect(angle(r, 'a', 'b')).toBe(90)
+    expect(angle(r, 'b', 'c')).toBe(90)
+  })
+
+  it('turns the whole snowflake with rotation', () => {
+    const { nodes, edges } = star('r', 2)
+    const r = computeRadialLayout(nodes, edges, { rotation: 0 })
+    expect(angle(r, 'r', 'r0')).toBe(0)
+    expect(angle(r, 'r', 'r1')).toBe(180)
+  })
+
+  it('orders siblings by their x on the free canvas', () => {
+    const nodes = [node('r', 'router'), node('right', 'server', 500), node('left', 'server', -500)]
+    const r = computeRadialLayout(nodes, [link('r', 'right'), link('r', 'left')])
+    expect(angle(r, 'r', 'left')).toBe(90)
+    expect(angle(r, 'r', 'right')).toBe(270)
+  })
+})
+
+describe('computeRadialLayout — spacing', () => {
+  it('sizes circles by depth', () => {
+    const nodes = [node('r', 'router'), node('a'), node('b')]
+    const r = computeRadialLayout(nodes, [link('r', 'a'), link('a', 'b')])
+    expect(r.radii.get('r')).toBe(defaultRadiusAtDepth(0))
+    expect(r.radii.get('a')).toBe(defaultRadiusAtDepth(1))
+    expect(r.radii.get('b')).toBe(defaultRadiusAtDepth(2))
+    expect(r.depths.get('b')).toBe(2)
+  })
+
+  it('keeps a gap between a leaf and its parent', () => {
+    const r = computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')])
+    expect(dist(r, 'r', 'a')).toBeCloseTo(defaultRadiusAtDepth(0) + defaultRadiusAtDepth(1) + DEFAULT_RADIAL_GAP)
+  })
+
+  it('lengthens links when many siblings share the circle', () => {
+    const small = star('r', 3)
+    const big = star('r', 30)
+    const a = computeRadialLayout(small.nodes, small.edges)
+    const b = computeRadialLayout(big.nodes, big.edges)
+    expect(dist(b, 'r', 'r0')).toBeGreaterThan(dist(a, 'r', 'r0'))
+    expectNoOverlap(b)
+  })
+
+  it('never overlaps circles on an unbalanced tree', () => {
+    // A deep, bushy branch next to a lone leaf, with fan-out at every level.
+    const nodes = [node('r', 'router'), node('lone', 'server', -100)]
+    const edges = [link('r', 'lone')]
+    const grow = (id: string, depth: number) => {
+      if (depth === 0) return
+      for (let i = 0; i < 3; i++) {
+        const c = `${id}.${i}`
+        nodes.push(node(c, 'server', i * 10))
+        edges.push(link(id, c))
+        grow(c, depth - 1)
+      }
+    }
+    nodes.push(node('big', 'switch', 100))
+    edges.push(link('r', 'big'))
+    grow('big', 3)
+    for (const spacing of ['symmetric', 'compact'] as const) {
+      const r = computeRadialLayout(nodes, edges, { spacing })
+      expectNoOverlap(r)
+      expectLinksClear(r, edges)
+    }
+  })
+
+  it('uses one link length per depth in symmetric mode only', () => {
+    // r → a (6 leaves) and r → b (1 leaf): a needs longer links than b.
+    const nodes = [node('r', 'router'), node('a', 'switch', 0), node('b', 'switch', 100), node('b0')]
+    const edges = [link('r', 'a'), link('r', 'b'), link('b', 'b0')]
+    for (let i = 0; i < 6; i++) {
+      nodes.push(node(`a${i}`, 'server', i))
+      edges.push(link('a', `a${i}`))
+    }
+    const sym = computeRadialLayout(nodes, edges, { spacing: 'symmetric' })
+    expect(dist(sym, 'a', 'a0')).toBeCloseTo(dist(sym, 'b', 'b0'))
+    const compact = computeRadialLayout(nodes, edges, { spacing: 'compact' })
+    expect(dist(compact, 'b', 'b0')).toBeLessThan(dist(compact, 'a', 'a0'))
+    expectNoOverlap(sym)
+    expectNoOverlap(compact)
+  })
+})
+
+describe('computeRadialLayout — compact', () => {
+  it('lets a big branch reach out without pushing its leaf siblings', () => {
+    const nodes = [node('r', 'router'), node('leaf', 'server', 0), node('big', 'switch', 100)]
+    const edges = [link('r', 'leaf'), link('r', 'big')]
+    for (let i = 0; i < 8; i++) {
+      nodes.push(node(`b${i}`, 'server', i))
+      edges.push(link('big', `b${i}`))
+    }
+    const compact = computeRadialLayout(nodes, edges, { spacing: 'compact' })
+    expect(dist(compact, 'r', 'leaf')).toBeCloseTo(defaultRadiusAtDepth(0) + defaultRadiusAtDepth(1) + DEFAULT_RADIAL_GAP)
+    expect(dist(compact, 'r', 'big')).toBeGreaterThan(dist(compact, 'r', 'leaf'))
+    const sym = computeRadialLayout(nodes, edges, { spacing: 'symmetric' })
+    expect(dist(sym, 'r', 'leaf')).toBeCloseTo(dist(sym, 'r', 'big'))
+    expectNoOverlap(compact)
+    expectNoOverlap(sym)
+  })
+})
+
+describe('computeRadialLayout — real subtree shapes', () => {
+  it('keeps a straight chain close instead of treating it as a disc around its head', () => {
+    // Root with 9 leaves and one chain head → mid → tail, all in a straight line.
+    const { nodes, edges } = star('r', 9)
+    nodes.push(node('head', 'switch', 1000), node('mid'), node('tail'))
+    edges.push(link('r', 'head'), link('head', 'mid'), link('mid', 'tail'))
+    const r = computeRadialLayout(nodes, edges, { spacing: 'compact' })
+    // A 36° wedge only needs the head circle clear of its edges: ≈ (36 + 20) / sin 18° ≈ 181.
+    expect(dist(r, 'r', 'head')).toBeLessThan(200)
+    expectNoOverlap(r)
+    expectLinksClear(r, edges)
+  })
+
+  it('never overlaps nor crosses a link on random trees', () => {
+    let seed = 42
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+    for (let run = 0; run < 25; run++) {
+      const nodes = [node('n0', 'router')]
+      const edges: Edge<EdgeData>[] = []
+      const count = 5 + Math.floor(rand() * 40)
+      for (let i = 1; i < count; i++) {
+        // Skewed parent pick: a few hubs and some long chains.
+        const parent = `n${Math.floor(rand() ** 2 * i)}`
+        nodes.push(node(`n${i}`, 'server', rand() * 1000))
+        edges.push(link(parent, `n${i}`))
+      }
+      for (const spacing of ['symmetric', 'compact'] as const) {
+        const r = computeRadialLayout(nodes, edges, { spacing })
+        expectNoOverlap(r)
+        expectLinksClear(r, edges)
+      }
+    }
+  })
+})
+
+describe('computeRadialLayout — graph shape', () => {
+  it('lays a cycle out as a tree and reports the closing link as extra', () => {
+    const nodes = [node('r', 'router'), node('a', 'switch', 0), node('b', 'switch', 100)]
+    const edges = [link('r', 'a'), link('r', 'b'), link('a', 'b')]
+    const r = computeRadialLayout(nodes, edges)
+    expect([...r.treeEdgeIds].sort()).toEqual(['r-a', 'r-b'])
+    expect([...r.extraEdgeIds]).toEqual(['a-b'])
+  })
+
+  it('treats a nested VM as a child of its host, link or not', () => {
+    const nodes = [node('r', 'router'), node('pve', 'proxmox'), node('vm', 'vm', 0, 'pve')]
+    const r = computeRadialLayout(nodes, [link('r', 'pve')])
+    expect(r.depths.get('vm')).toBe(2)
+    expect(r.containmentLinks).toEqual([{ source: 'pve', target: 'vm' }])
+  })
+
+  it('draws no containment link where a real edge already joins host and child', () => {
+    const nodes = [node('r', 'router'), node('pve', 'proxmox'), node('vm', 'vm', 0, 'pve')]
+    const r = computeRadialLayout(nodes, [link('r', 'pve'), link('pve', 'vm')])
+    expect(r.containmentLinks).toEqual([])
+    expect(r.treeEdgeIds.has('pve-vm')).toBe(true)
+  })
+
+  it('leaves canvas furniture and its links out', () => {
+    const nodes = [node('r', 'router'), node('zone', 'groupRect'), node('t', 'text'), node('a', 'server', 0, 'zone')]
+    const r = computeRadialLayout(nodes, [link('r', 'a'), link('r', 'zone')])
+    expect([...r.positions.keys()].sort()).toEqual(['a', 'r'])
+    expect(r.extraEdgeIds.size + r.treeEdgeIds.size).toBe(1)
+  })
+
+  it('gives each island its own root, side by side without overlap', () => {
+    const nodes = [node('r', 'router'), node('a'), node('lonely', 'nas'), node('x'), node('y')]
+    const edges = [link('r', 'a'), link('x', 'y')]
+    const r = computeRadialLayout(nodes, edges)
+    expect(r.rootIds).toHaveLength(3)
+    expect(r.rootIds).toContain('r')
+    expectNoOverlap(r)
+  })
+
+  it('picks the ISP, then the router, then the busiest node as root', () => {
+    const isp = computeRadialLayout([node('s', 'switch'), node('i', 'isp'), node('ro', 'router')], [link('s', 'i'), link('s', 'ro')])
+    expect(isp.rootIds).toEqual(['i'])
+    const busy = star('hub', 3, 'switch')
+    const tail = node('tail')
+    const r = computeRadialLayout([tail, ...busy.nodes], [link('tail', 'hub0'), ...busy.edges])
+    expect(r.rootIds).toEqual(['hub'])
+  })
+
+  it('honours a chosen root', () => {
+    const nodes = [node('r', 'router'), node('a'), node('b')]
+    const r = computeRadialLayout(nodes, [link('r', 'a'), link('a', 'b')], { rootId: 'b' })
+    expect(r.rootIds).toEqual(['b'])
+    expect(r.positions.get('b')).toEqual({ x: 0, y: 0 })
+    expect(r.depths.get('r')).toBe(2)
+  })
+
+  it('ignores a chosen root that is not on the canvas', () => {
+    const r = computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')], { rootId: 'gone' })
+    expect(r.rootIds).toEqual(['r'])
+  })
+
+  it('handles an empty canvas', () => {
+    const r = computeRadialLayout([], [])
+    expect(r.positions.size).toBe(0)
+    expect(r.rootIds).toEqual([])
+  })
+})
+
+describe('computeRadialLayout — label angles', () => {
+  const deg = (r: RadialLayoutResult, id: string) => Math.round((((r.labelAngles.get(id)! * 180) / Math.PI) % 360 + 360) % 360)
+
+  it('puts a lone root label below', () => {
+    expect(deg(computeRadialLayout([node('r')], []), 'r')).toBe(90)
+  })
+
+  it('puts the label of a root with one child above, away from the link', () => {
+    expect(deg(computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')]), 'r')).toBe(270)
+  })
+
+  it('puts a leaf label straight away from its parent', () => {
+    const r = computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')])
+    expect(deg(r, 'a')).toBe(90)
+  })
+
+  it('puts a branching node label halfway between two of its links', () => {
+    // a: parent link at 270°, children at 30° and 150° → label at 330°.
+    const nodes = [node('r', 'router'), node('a'), node('a0', 'server', 0), node('a1', 'server', 100)]
+    const r = computeRadialLayout(nodes, [link('r', 'a'), link('a', 'a0'), link('a', 'a1')])
+    expect(deg(r, 'a')).toBe(330)
+    // Root with two children (90°, 270°) → 180°.
+    const s = star('h', 2)
+    expect(deg(computeRadialLayout(s.nodes, s.edges), 'h')).toBe(180)
+  })
+})
+
+describe('radialEdgePath', () => {
+  it('runs a tree link straight from rim to rim', () => {
+    expect(radialEdgePath({ sx: 0, sy: 0, sr: 10, tx: 100, ty: 0, tr: 20, extra: false })).toBe('M 10 0 L 80 0')
+  })
+
+  it('bows an extra link out to one side', () => {
+    const d = radialEdgePath({ sx: 0, sy: 0, sr: 10, tx: 100, ty: 0, tr: 10, extra: true })
+    expect(d).toBe('M 10 0 Q 50 15 90 0')
+  })
+
+  it('survives two circles on the same spot', () => {
+    expect(radialEdgePath({ sx: 5, sy: 5, sr: 10, tx: 5, ty: 5, tr: 10, extra: false })).not.toContain('NaN')
+  })
+})
+
+describe('radialBounds', () => {
+  it('is null on an empty canvas', () => {
+    expect(radialBounds(computeRadialLayout([], []))).toBeNull()
+  })
+
+  it('holds every circle with room for its label', () => {
+    const r = computeRadialLayout([node('r', 'router'), node('a')], [link('r', 'a')])
+    const b = radialBounds(r)!
+    const a = r.positions.get('a')!
+    expect(b.x).toBeLessThan(-defaultRadiusAtDepth(0))
+    expect(b.y).toBeLessThan(-defaultRadiusAtDepth(0))
+    expect(b.y + b.height).toBeGreaterThan(a.y + defaultRadiusAtDepth(1))
+  })
+})
