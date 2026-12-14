@@ -1044,3 +1044,22 @@ class TestExtrasRoutes:
         assert "pw-canary-6" not in pushed
         assert "http://admin:***@10.0.0.7/" in pushed
         assert json.loads(_show(configured, ".homelable/manifest.json"))["redactions"] == ["url-passwords"]
+
+
+class TestRadialView:
+    """A design's radial view travels with its canvas, never with the style."""
+
+    RADIAL = {"enabled": True, "spacing": "compact", "root_id": "n1"}
+
+    def test_canvas_json_keeps_the_radial_view(self):
+        state = {"nodes": [{"id": "n1"}], "edges": [], "viewport": {"theme_id": "default", "radial": self.RADIAL}}
+        files = build_tree([], [_diagram("lan", "Home LAN", state=state)], {})
+        canvas = json.loads(files["Diagrams/home-lan/canvas.json"])
+        assert canvas["viewport"]["radial"] == self.RADIAL
+
+    def test_restore_brings_it_back_with_the_canvas_not_the_style(self):
+        from app.services.git_restore import canvas_content, canvas_style
+
+        state = {"nodes": [], "edges": [], "viewport": {"theme_id": "default", "radial": self.RADIAL}}
+        assert canvas_content(state)["viewport"] == {"radial": self.RADIAL}
+        assert "radial" not in canvas_style(state)

@@ -64,6 +64,7 @@ import { useDocsStore } from '@/documentation/store'
 import { useGitSyncStore } from '@/stores/gitSyncStore'
 import { useUiStore } from '@/stores/uiStore'
 import { RackCanvas } from '@/rack/components/RackCanvas'
+import { RadialCanvas } from '@/components/canvas/radial/RadialCanvas'
 import { RackCablePanel } from '@/rack/components/RackCablePanel'
 import type { NodeData, EdgeData, NodeType } from '@/types'
 import type { ZigbeeNode, ZigbeeEdge } from '@/components/zigbee/types'
@@ -93,6 +94,7 @@ export default function App() {
   const { activeDesignId, activeDesignType } = useDesignStore()
   const appView = useUiStore((s) => s.view)
   const setAppView = useUiStore((s) => s.setView)
+  const isRadialView = useCanvasStore((s) => s.radialView.enabled)
   const openDocId = useDocsStore((s) => s.openDoc?.id ?? null)
   const isRackDesign = activeDesignType === 'rack'
 
@@ -576,6 +578,11 @@ export default function App() {
               <div ref={canvasRef} className="flex-1 min-w-0 h-full">
                 {isRackDesign ? (
                   <RackCanvas />
+                ) : isRadialView ? (
+                  <RadialCanvas
+                    onNodeDoubleClick={handleNodeDoubleClick}
+                    onEdgeDoubleClick={handleEdgeDoubleClick}
+                  />
                 ) : (
                   <CanvasContainer
                     onConnect={handleEdgeConnect}

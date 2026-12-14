@@ -320,3 +320,74 @@ async def test_delete_design_removes_its_nodes_edges_and_canvas(client: AsyncCli
     kept_canvas = (await client.get("/api/v1/canvas", params={"design_id": keep["id"]}, headers=headers)).json()
     assert len(kept_canvas["nodes"]) == 1
     assert kept_canvas["nodes"][0]["label"] == "K"
+
+
+# ── radial view ───────────────────────────────────────────────────────────────
+async def test_copy_points_the_radial_centre_at_the_copied_node(client: AsyncClient, headers: dict):
+    source = await _create(client, headers, name="Radial")
+    hub = node_payload(label="Hub", type="router")
+    leaf = node_payload(label="Leaf")
+    radial = {"enabled": True, "spacing": "compact", "root_id": hub["id"]}
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [hub, leaf], "edges": [], "viewport": {"radial": radial}, "design_id": source["id"]},
+        headers=headers,
+    )
+
+    copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
+    canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
+    copied_hub = next(n for n in canvas["nodes"] if n["label"] == "Hub")
+    assert canvas["viewport"]["radial"] == {**radial, "root_id": copied_hub["id"]}
+
+    # The source keeps its own centre.
+    original = (await client.get("/api/v1/canvas", params={"design_id": source["id"]}, headers=headers)).json()
+    assert original["viewport"]["radial"]["root_id"] == hub["id"]
+
+
+async def test_copy_drops_a_radial_centre_that_names_no_node(client: AsyncClient, headers: dict):
+    source = await _create(client, headers, name="Stale")
+    radial = {"enabled": True, "spacing": "symmetric", "root_id": "deleted-node"}
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [node_payload()], "edges": [], "viewport": {"radial": radial}, "design_id": source["id"]},
+        headers=headers,
+    )
+    copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
+    canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
+    assert canvas["viewport"]["radial"] == {**radial, "root_id": None}
+
+
+async def test_copy_keeps_an_automatic_radial_centre(client: AsyncClient, headers: dict):
+    source = await _create(client, headers, name="Auto")
+    radial = {"enabled": True, "spacing": "symmetric", "root_id": None}
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [], "edges": [], "viewport": {"radial": radial, "x": 1}, "design_id": source["id"]},
+        headers=headers,
+    )
+    copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
+    canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
+    assert canvas["viewport"] == {"radial": radial, "x": 1}
+
+
+async def test_copy_points_hand_placements_at_the_copied_nodes(client: AsyncClient, headers: dict):
+    source = await _create(client, headers, name="Placed")
+    hub = node_payload(label="Hub", type="router")
+    leaf = node_payload(label="Leaf")
+    radial = {
+        "enabled": True, "spacing": "compact", "root_id": None,
+        "lengths": {leaf["id"]: 420, "gone": 300},
+        "offsets": {hub["id"]: {"x": -120, "y": 40}},
+    }
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [hub, leaf], "edges": [], "viewport": {"radial": radial}, "design_id": source["id"]},
+        headers=headers,
+    )
+
+    copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
+    canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
+    ids = {n["label"]: n["id"] for n in canvas["nodes"]}
+    copied = canvas["viewport"]["radial"]
+    assert copied["lengths"] == {ids["Leaf"]: 420}
+    assert copied["offsets"] == {ids["Hub"]: {"x": -120, "y": 40}}

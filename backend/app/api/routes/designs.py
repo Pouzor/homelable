@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
@@ -75,6 +76,28 @@ async def create_design(
     await db.commit()
     await db.refresh(design)
     return DesignResponse.model_validate(design)
+
+
+def _remap_radial(viewport: dict[str, Any], id_map: dict[str, str]) -> dict[str, Any]:
+    """The copy's viewport, its radial view pointed at the copied nodes.
+
+    A copy gives every node a fresh id, and the radial view names nodes: its
+    centre (`root_id`), the branches dragged by hand (`lengths`) and the islands
+    moved by hand (`offsets`, by centre). Left on the source's ids they would
+    name nodes the copy does not have, and the copy would silently lose them.
+    Anything that matches no copied node is dropped.
+    """
+    radial = viewport.get("radial") if isinstance(viewport, dict) else None
+    if not isinstance(radial, dict):
+        return viewport
+    out = dict(radial)
+    if out.get("root_id") is not None:
+        out["root_id"] = id_map.get(out["root_id"])
+    for key in ("lengths", "offsets"):
+        placed = out.get(key)
+        if isinstance(placed, dict):
+            out[key] = {id_map[k]: v for k, v in placed.items() if k in id_map}
+    return {**viewport, "radial": out}
 
 
 @router.post("/{source_id}/copy", response_model=DesignResponse, status_code=201)
@@ -184,12 +207,13 @@ async def copy_design(
             )
         )
 
-    # Copy canvas state (viewport, custom style, and the floor plan carried in viewport).
+    # Copy canvas state (viewport, custom style, and the floor plan and radial
+    # view carried in viewport).
     src_state = await db.get(CanvasState, source_id)
     db.add(
         CanvasState(
             design_id=new_design.id,
-            viewport=src_state.viewport if src_state else {},
+            viewport=_remap_radial(src_state.viewport, id_map) if src_state else {},
             custom_style=src_state.custom_style if src_state else None,
         )
     )

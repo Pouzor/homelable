@@ -15,6 +15,7 @@ import { generateUUID } from '@/utils/uuid'
 import { normalizeHandle, removedHandleIds, handleCountField, sideDefault, handleId, prunePortLabels, SIDES } from '@/utils/handleUtils'
 import { applyOpacity } from '@/utils/colorUtils'
 import { readHideIp, writeHideIp } from '@/utils/ipDisplay'
+import { DEFAULT_RADIAL_VIEW, sameRadialView, type RadialViewSettings } from '@/utils/radialView'
 import { isValidCidr, isZoneSubnetCandidate } from '@/utils/subnet'
 import {
   changedFactFields,
@@ -282,6 +283,17 @@ interface CanvasState {
   floorMapEditNonce: number
   requestFloorMapEdit: () => void
 
+  /**
+   * This design's radial view (`utils/radialView`). Saved with the canvas like
+   * the floor plan, so a design keeps its view across a switch and a reload.
+   * The radial view never moves a node: leaving it finds the hand layout intact.
+   */
+  radialView: RadialViewSettings
+  /** A user change: marks the canvas unsaved, unless nothing actually changed. */
+  setRadialView: (patch: Partial<RadialViewSettings>) => void
+  /** Replace with a design's stored settings on load; not an edit. */
+  loadRadialView: (view: RadialViewSettings) => void
+
   // History
   past: HistoryEntry[]
   future: HistoryEntry[]
@@ -414,6 +426,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
   serviceStatuses: {},
   floorMap: null,
   floorMapEditNonce: 0,
+  radialView: { ...DEFAULT_RADIAL_VIEW },
   fitViewPending: false,
   savedViewport: null,
 
@@ -1281,6 +1294,14 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
     })),
 
   requestFloorMapEdit: () => set((s) => ({ floorMapEditNonce: s.floorMapEditNonce + 1 })),
+
+  setRadialView: (patch) =>
+    set((state) => {
+      const next = { ...state.radialView, ...patch }
+      return sameRadialView(next, state.radialView) ? {} : { radialView: next, hasUnsavedChanges: true }
+    }),
+
+  loadRadialView: (view) => set({ radialView: { ...view } }),
 
   loadCanvas: (nodes, edges) => {
     // NOTE: clipboard is intentionally preserved here so nodes copied in one

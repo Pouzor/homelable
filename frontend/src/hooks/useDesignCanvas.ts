@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { DEFAULT_RADIAL_VIEW, parseRadialView, serializeRadialView } from '@/utils/radialView'
 import { toast } from 'sonner'
 import { canvasApi, designsApi } from '@/api/client'
 import { useAutosave } from '@/hooks/useAutosave'
@@ -37,7 +38,7 @@ function designTypeOf(id: string | null | undefined): DesignType {
 function applyCanvas(
   mode: CanvasLoadMode,
   canvas: { nodes: Node<NodeData>[]; edges: Edge<EdgeData>[] },
-  look: { theme?: ThemeId; customStyle?: CustomStyleDef; floorMap?: FloorMapConfig | null },
+  look: { theme?: ThemeId; customStyle?: CustomStyleDef; floorMap?: FloorMapConfig | null; radial?: unknown },
 ) {
   const canvasStore = useCanvasStore.getState()
   const theme = useThemeStore.getState()
@@ -47,6 +48,8 @@ function applyCanvas(
   }
   // Cleared otherwise, so one design's floor plan never bleeds into the next.
   canvasStore.setFloorMap(mode === 'real' ? (look.floorMap ?? null) : null)
+  // Same for the radial view: each design opens the way it was last saved.
+  canvasStore.loadRadialView(mode === 'real' ? parseRadialView(look.radial) : DEFAULT_RADIAL_VIEW)
   if (mode === 'real') canvasStore.loadCanvas(canvas.nodes, canvas.edges)
   else if (mode === 'empty') canvasStore.loadCanvas([], [])
   else canvasStore.loadCanvas(demoNodes, demoEdges)
@@ -93,15 +96,19 @@ export function useDesignCanvas({ standalone, isAuthenticated }: Options) {
         else toast.error('Save failed')
         return ok
       }
-      const { nodes, edges, floorMap, factsBaseline, markSaved } = useCanvasStore.getState()
+      const { nodes, edges, floorMap, radialView, factsBaseline, markSaved } = useCanvasStore.getState()
       const { activeTheme, customStyle } = useThemeStore.getState()
+      const radial = serializeRadialView(radialView)
       if (standalone) {
         if (!saveDesignId) return false
         // Floor plans need the backend's uploads: standalone never stores one.
-        standaloneStorage.saveCanvas(saveDesignId, { nodes, edges, theme_id: activeTheme, custom_style: customStyle })
+        standaloneStorage.saveCanvas(saveDesignId, {
+          nodes, edges, theme_id: activeTheme, custom_style: customStyle, ...(radial ? { radial } : {}),
+        })
       } else {
         const viewport: Record<string, unknown> = { theme_id: activeTheme }
         if (floorMap) viewport.floor_map = floorMap
+        if (radial) viewport.radial = radial
         await canvasApi.save({
           nodes: nodes.map((n) => serializeNode(n, factsBaseline[n.id])),
           edges: edges.map(serializeEdge),
@@ -136,6 +143,7 @@ export function useDesignCanvas({ standalone, isAuthenticated }: Options) {
       theme: viewport?.theme_id as ThemeId | undefined,
       customStyle: custom_style as CustomStyleDef | undefined,
       floorMap: viewport?.floor_map as FloorMapConfig | undefined,
+      radial: viewport?.radial,
     })
     loaded(designId, isNewUserCanvas(mode))
   }, [loaded])
@@ -147,6 +155,7 @@ export function useDesignCanvas({ standalone, isAuthenticated }: Options) {
     applyCanvas(mode, saved ? migrateClusterHandles(saved.nodes, saved.edges) : { nodes: [], edges: [] }, {
       theme: saved?.theme_id,
       customStyle: saved?.custom_style ?? undefined,
+      radial: saved?.radial,
     })
     loaded(designId, isNewUserCanvas(mode))
   }, [loaded])

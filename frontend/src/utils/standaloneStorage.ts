@@ -12,6 +12,7 @@
  * default design on first run so existing users keep their canvas.
  */
 import type { Node, Edge } from '@xyflow/react'
+import type { RadialViewWire } from '@/utils/radialView'
 import type {
   Cable,
   CustomStyleDef,
@@ -51,6 +52,8 @@ export interface StandaloneCanvas {
   edges: Edge<EdgeData>[]
   theme_id?: ThemeId
   custom_style?: CustomStyleDef | null
+  /** Radial view settings (`utils/radialView`); absent while the design never used it. */
+  radial?: RadialViewWire
   /**
    * The Device Inventory for this canvas. Standalone has no backend, so the
    * rows live with the canvas the way `StandaloneRackCanvas.inventory` does —

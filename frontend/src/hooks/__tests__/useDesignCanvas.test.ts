@@ -18,6 +18,7 @@ import { useDesignStore } from '@/stores/designStore'
 import { useRackStore } from '@/rack/store'
 import { makeDesign, makeNode } from '@/test/factories'
 import { demoNodes } from '@/utils/demoData'
+import { DEFAULT_RADIAL_VIEW } from '@/utils/radialView'
 import * as standaloneStorage from '@/utils/standaloneStorage'
 import { useDesignCanvas } from '../useDesignCanvas'
 
@@ -39,7 +40,7 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/')
   localStorage.clear()
   useDesignStore.setState({ designs: [], activeDesignId: null, activeDesignType: null, loaded: false })
-  useCanvasStore.setState({ nodes: [], edges: [], hasUnsavedChanges: false, floorMap: null })
+  useCanvasStore.setState({ nodes: [], edges: [], hasUnsavedChanges: false, floorMap: null, radialView: { ...DEFAULT_RADIAL_VIEW } })
   useRackStore.setState({ save: rackSave, loadDesign: rackLoad, hasUnsavedChanges: false })
   api.list.mockResolvedValue({ data: [NET_A, NET_B, RACK] })
   api.load.mockResolvedValue(canvas())
@@ -112,6 +113,25 @@ describe('useDesignCanvas — first load', () => {
     act(() => useDesignStore.getState().setActiveDesign('b'))
     await waitFor(() => expect(useCanvasStore.getState().floorMap).toBeNull())
   })
+
+  it('opens each design in the view it was saved in', async () => {
+    api.load.mockResolvedValueOnce(canvas({ viewport: { radial: { enabled: true, spacing: 'compact', root_id: 'n1' } } }))
+    mount()
+    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'n1', lengths: {}, offsets: {} }))
+    expect(useCanvasStore.getState().hasUnsavedChanges).toBe(false)
+    api.load.mockResolvedValueOnce(canvas())
+    act(() => useDesignStore.getState().setActiveDesign('b'))
+    await waitFor(() => expect(api.load).toHaveBeenCalledWith('b'))
+    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual(DEFAULT_RADIAL_VIEW))
+  })
+
+  it('never opens the demo in radial', async () => {
+    useCanvasStore.setState({ radialView: { enabled: true, spacing: 'compact', rootId: null, lengths: {}, offsets: {} } })
+    api.load.mockResolvedValueOnce(canvas({ nodes: [], initialized: false, viewport: { radial: { enabled: true } } }))
+    const { result } = mount()
+    await waitFor(() => expect(result.current.isNewUser).toBe(true))
+    expect(useCanvasStore.getState().radialView).toEqual(DEFAULT_RADIAL_VIEW)
+  })
 })
 
 describe('useDesignCanvas — saving', () => {
@@ -145,6 +165,44 @@ describe('useDesignCanvas — saving', () => {
     await act(async () => { await result.current.save('r') })
     expect(rackSave).toHaveBeenCalledWith('r')
     expect(api.save).not.toHaveBeenCalled()
+  })
+})
+
+describe('useDesignCanvas — radial view', () => {
+  it('saves the radial view with the canvas, positions untouched', async () => {
+    const { result } = mount()
+    await waitFor(() => expect(nodeIds()).toEqual(['n1']))
+    act(() => useCanvasStore.getState().setRadialView({ enabled: true, rootId: 'n1' }))
+    await act(async () => { await result.current.save() })
+    expect(api.save).toHaveBeenCalledWith(expect.objectContaining({
+      viewport: expect.objectContaining({ radial: { enabled: true, spacing: 'symmetric', root_id: 'n1' } }),
+      nodes: [expect.objectContaining({ id: 'n1', pos_x: 1, pos_y: 2 })],
+    }))
+  })
+
+  it('sends no radial key for a design never put in radial', async () => {
+    const { result } = mount()
+    await waitFor(() => expect(nodeIds()).toEqual(['n1']))
+    await act(async () => { await result.current.save() })
+    expect(api.save.mock.calls[0][0].viewport).not.toHaveProperty('radial')
+  })
+
+  it('keeps a design in radial across a switch and back', async () => {
+    mount()
+    await waitFor(() => expect(nodeIds()).toEqual(['n1']))
+    // Switching the view is an edit: leaving the design saves it...
+    act(() => useCanvasStore.getState().setRadialView({ enabled: true }))
+    expect(useCanvasStore.getState().hasUnsavedChanges).toBe(true)
+    act(() => useDesignStore.getState().setActiveDesign('b'))
+    await waitFor(() => expect(api.load).toHaveBeenCalledWith('b'))
+    const saved = api.save.mock.calls[0][0]
+    expect(saved).toMatchObject({ design_id: 'a', viewport: { radial: { enabled: true } } })
+    await waitFor(() => expect(useCanvasStore.getState().radialView.enabled).toBe(false))
+    // ...and coming back opens it as it was left.
+    api.load.mockResolvedValueOnce(canvas({ viewport: saved.viewport }))
+    act(() => useDesignStore.getState().setActiveDesign('a'))
+    await waitFor(() => expect(useCanvasStore.getState().radialView.enabled).toBe(true))
+    expect(useCanvasStore.getState().nodes[0].position).toEqual({ x: 1, y: 2 })
   })
 })
 
@@ -199,5 +257,17 @@ describe('useDesignCanvas — standalone', () => {
     expect(standaloneStorage.loadCanvas(seeded[0].id)?.nodes.map((n) => n.id)).toEqual(['local'])
     expect(api.list).not.toHaveBeenCalled()
     expect(api.save).not.toHaveBeenCalled()
+  })
+
+  it('stores and restores the radial view in localStorage', async () => {
+    const seeded = standaloneStorage.ensureSeed()
+    standaloneStorage.saveCanvas(seeded[0].id, {
+      nodes: [makeNode('local')], edges: [], radial: { enabled: true, spacing: 'compact', root_id: 'local' },
+    })
+    const { result } = mount({ standalone: true, isAuthenticated: false })
+    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'local', lengths: {}, offsets: {} }))
+    act(() => useCanvasStore.getState().setRadialView({ enabled: false }))
+    await act(async () => { await result.current.save() })
+    expect(standaloneStorage.loadCanvas(seeded[0].id)?.radial).toEqual({ enabled: false, spacing: 'compact', root_id: 'local' })
   })
 })
