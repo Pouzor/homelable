@@ -14,11 +14,11 @@ import { isFurnitureType } from '@/utils/nodeTypeGroups'
  *   - any other node has k children plus the link to its parent, so k+1 links
  *     sit 360°/(k+1) apart, starting from the direction of the parent.
  *
- * Link lengths come from a bottom-up pass: each link is just long enough for
- * the child's whole subtree (its real shape, circle by circle) to sit inside
- * the link's own wedge (360°/links wide) and clear of the parent. Disjoint
- * wedges at every level mean no two circles ever overlap and no link crosses
- * a circle, balanced tree or not.
+ * Link lengths come from a bottom-up pass over each subtree's real shape
+ * (circle by circle, link by link): every child sits on a base ring around
+ * its node, and a branch moves out along its link only as far as it needs to
+ * clear what is really around it. No two circles overlap, no link crosses a
+ * circle or another link, balanced tree or not.
  *
  * `symmetric` spacing uses one link length per depth (the longest that depth
  * needs) — the snowflake look. `compact` gives every link its own length, so a
@@ -79,6 +79,132 @@ export function isRadialNode(node: Node<NodeData>): boolean {
 }
 
 interface Link { edgeId: string | null; other: string }
+
+// ── Geometry of subtree shapes ──────────────────────────────────────────────
+
+interface Disc { x: number; y: number; rho: number; /** The node the shape hangs from. */ parent?: boolean }
+interface Seg {
+  ax: number; ay: number; bx: number; by: number
+  /** Starts at the origin: the link from the node to this child, or a ray standing for one. */
+  fromOrigin?: boolean
+}
+interface Shape { discs: Disc[]; segs: Seg[] }
+
+/** Far enough to stand for "this link, however long it ends up". */
+const RAY_LENGTH = 1e7
+/** Resolution of the search for a clear link length. */
+const LENGTH_STEP = 6
+const COARSE_STEP = LENGTH_STEP * 8
+const MAX_LENGTH_STEPS = 1000
+/** Rounding slack: a length computed to touch a limit exactly must count as clear. */
+const EPS = 1e-6
+
+function ray(angle: number): Seg {
+  return { ax: 0, ay: 0, bx: RAY_LENGTH * Math.cos(angle), by: RAY_LENGTH * Math.sin(angle), fromOrigin: true }
+}
+
+/** A child's shape (child at its own origin) hung from the node at `angle`, `length` away, with the link to it. */
+function placeShape(shape: Shape, angle: number, length: number): Shape {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const ox = length * cos
+  const oy = length * sin
+  const tx = (x: number, y: number) => [ox + x * cos - y * sin, oy + x * sin + y * cos] as const
+  return {
+    discs: shape.discs.map((d) => { const [x, y] = tx(d.x, d.y); return { x, y, rho: d.rho } }),
+    segs: [
+      { ax: 0, ay: 0, bx: ox, by: oy, fromOrigin: true },
+      ...shape.segs.map((g) => {
+        const [ax, ay] = tx(g.ax, g.ay)
+        const [bx, by] = tx(g.bx, g.by)
+        return { ax, ay, bx, by }
+      }),
+    ],
+  }
+}
+
+/** Farthest reach of a shape from its own node: how big the subtree is. */
+function shapeReach(shape: Shape): number {
+  return Math.max(...shape.discs.map((d) => Math.hypot(d.x, d.y) + d.rho))
+}
+
+/** Box around a shape's circles, rims included. */
+function discBox(shape: Shape): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const d of shape.discs) {
+    minX = Math.min(minX, d.x - d.rho)
+    minY = Math.min(minY, d.y - d.rho)
+    maxX = Math.max(maxX, d.x + d.rho)
+    maxY = Math.max(maxY, d.y + d.rho)
+  }
+  return { minX, minY, maxX, maxY }
+}
+
+function pointSegDistance(px: number, py: number, g: Seg): number {
+  const dx = g.bx - g.ax
+  const dy = g.by - g.ay
+  const len2 = dx * dx + dy * dy
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - g.ax) * dx + (py - g.ay) * dy) / len2))
+  return Math.hypot(g.ax + t * dx - px, g.ay + t * dy - py)
+}
+
+/** Proper crossing; two links meeting at the node they share do not cross. */
+function segsCross(a: Seg, b: Seg): boolean {
+  const orient = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+    Math.sign((qx - px) * (ry - py) - (qy - py) * (rx - px))
+  const o1 = orient(a.ax, a.ay, a.bx, a.by, b.ax, b.ay)
+  const o2 = orient(a.ax, a.ay, a.bx, a.by, b.bx, b.by)
+  const o3 = orient(b.ax, b.ay, b.bx, b.by, a.ax, a.ay)
+  const o4 = orient(b.ax, b.ay, b.bx, b.by, a.bx, a.by)
+  return o1 * o2 < 0 && o3 * o4 < 0
+}
+
+/**
+ * Does a placed child's shape touch an obstacle shape? Circles keep `gap`
+ * between them and `gap/2` from any link; links do not cross.
+ */
+function shapesClash(a: Shape, b: Shape, gap: number): boolean {
+  // Far apart circles cannot touch; links (and rays) are checked one by one.
+  const ba = discBox(a)
+  const bb = discBox(b)
+  const discsApart = ba.minX - bb.maxX > gap || bb.minX - ba.maxX > gap || ba.minY - bb.maxY > gap || bb.minY - ba.maxY > gap
+  for (const p of a.discs) {
+    if (!discsApart) {
+      for (const q of b.discs) {
+        if (Math.hypot(p.x - q.x, p.y - q.y) < p.rho + q.rho + gap - EPS) return true
+      }
+    }
+    for (const g of b.segs) if (pointSegDistance(p.x, p.y, g) < p.rho + gap / 2 - EPS) return true
+  }
+  for (const g of a.segs) {
+    for (const q of b.discs) {
+      // The link to a child starts inside the node it hangs from.
+      if (q.parent && g.fromOrigin) continue
+      if (pointSegDistance(q.x, q.y, g) < q.rho + gap / 2 - EPS) return true
+    }
+    for (const h of b.segs) if (segsCross(g, h)) return true
+  }
+  return false
+}
+
+/**
+ * Shortest length from `from` up at which `clear` holds: coarse steps to find
+ * a clear length, then fine steps back over the last coarse one. A clear
+ * window narrower than a coarse step can be missed; the length found is clear
+ * all the same, only a little longer.
+ */
+function firstClear(from: number, clear: (length: number) => boolean): number {
+  if (clear(from)) return from
+  let len = from
+  for (let i = 0; i < MAX_LENGTH_STEPS; i++) {
+    len += COARSE_STEP
+    if (clear(len)) break
+  }
+  for (let fine = Math.max(from, len - COARSE_STEP) + LENGTH_STEP; fine < len; fine += LENGTH_STEP) {
+    if (clear(fine)) return fine
+  }
+  return len
+}
 
 export function computeRadialLayout(
   nodes: Node<NodeData>[],
@@ -190,69 +316,112 @@ export function computeRadialLayout(
       return 2 * Math.PI / (id === root ? k : k + 1)
     }
 
-    // Wedge rule: around a node, each link owns a wedge of angle θ centred on
-    // it. A child's whole subtree kept inside its own wedge cannot touch a
-    // sibling's subtree, nor cross another link — at any depth, balanced tree
-    // or not.
-    //
-    // A subtree is checked by its real shape, not a bounding disc: the list of
-    // its circles in a local frame with the node at the origin and the link to
-    // its parent pointing along −x. Children angles are relative to that link,
+    // Link lengths, bottom-up. Each subtree is known by its real shape — its
+    // circles and links in a local frame with the node at the origin and the
+    // link to its parent along −x. Children angles are relative to that link,
     // so the shape is rigid whatever the parent does with it.
     //
-    // Placed at distance L along its link, a circle (u, v, ρ) of the child's
-    // shape sits at (L + u, v) in the link's frame. It is inside the wedge,
-    // `gap/2` clear of both edges, once
-    //   (L + u)·sin(θ/2) − |v|·cos(θ/2) ≥ ρ + gap/2      (θ ≤ 180°)
-    // and clear of the parent's own circle once L + u ≥ ρ + r + gap.
-    interface Disc { u: number; v: number; rho: number }
-    const shapes = new Map<string, Disc[]>()
-    const requiredLength = (parent: string, child: string): number => {
-      const theta = stepOf(parent)
-      const r = radii.get(parent)!
-      const half = theta / 2
+    // Around a node, every child first sits on a base ring: the shortest
+    // length at which the children's own circles clear each other and the
+    // node. Leaves stay there. A child with a subtree then moves out along its
+    // link — smallest first — only until its shape clears what is really
+    // around it: the siblings already placed, the node, the link to the node's
+    // parent, and the links of the siblings still to place (kept as rays,
+    // since their length is not known yet). A big branch next to plain leaves
+    // so lands just past the ring, instead of being kept inside its own
+    // narrow wedge.
+    //
+    // Symmetric spacing instead takes, per depth, the shortest single length
+    // at which every node's children clear each other all at once.
+    const shapes = new Map<string, Shape>()
+    const childLength = new Map<string, number>()
+
+    /** Child angles in the node's local frame: slot 0 is the parent link, along −x; the root has none. */
+    const localAngles = (id: string): number[] => {
+      const theta = stepOf(id)
+      return children.get(id)!.map((_, i) => (id === root ? i * theta : Math.PI + (i + 1) * theta))
+    }
+
+    /** What a child must clear around its parent, besides its siblings. */
+    const parentObstacles = (id: string): Shape => ({
+      discs: [{ x: 0, y: 0, rho: radii.get(id)!, parent: true }],
+      segs: id === root ? [] : [ray(Math.PI)],
+    })
+
+    /** Shortest length putting every child's own circle clear of its neighbours and of the node. */
+    const baseRing = (id: string): number => {
+      const kids = children.get(id)!
+      const r = radii.get(id)!
       let len = 0
-      for (const { u, v, rho } of shapes.get(child)!) {
-        len = Math.max(len, rho + r + gap - u)
-        if (theta <= Math.PI + 1e-9) {
-          len = Math.max(len, (rho + gap / 2 + Math.abs(v) * Math.cos(half)) / Math.sin(half) - u)
+      for (const c of kids) len = Math.max(len, radii.get(c)! + r + gap)
+      if (kids.length >= 2) {
+        const half = Math.sin(stepOf(id) / 2)
+        const pairs = id === root ? kids.length : kids.length - 1
+        for (let i = 0; i < pairs; i++) {
+          const a = radii.get(kids[i])!
+          const b = radii.get(kids[(i + 1) % kids.length])!
+          len = Math.max(len, (a + b + gap) / (2 * half))
         }
       }
       return len
     }
 
-    // Bottom-up, deepest first. Compact: every link its own length. Symmetric:
-    // one length for every link leaving a given depth, the longest it needs.
-    const childLength = new Map<string, number>()
+    const compactLengths = (id: string) => {
+      const kids = children.get(id)!
+      const angles = localAngles(id)
+      const base = baseRing(id)
+      const own = parentObstacles(id)
+      // Smallest subtree first: leaves keep the ring, branches move round them.
+      const order = kids.map((_, i) => i).sort((i, j) =>
+        shapeReach(shapes.get(kids[i])!) - shapeReach(shapes.get(kids[j])!) || i - j)
+      const placed: Shape[] = []
+      const pending = new Set(order)
+      for (const i of order) {
+        pending.delete(i)
+        const obstacles: Shape[] = [own, ...placed, { discs: [], segs: [...pending].map((j) => ray(angles[j])) }]
+        const shape = shapes.get(kids[i])!
+        const len = firstClear(base, (L) => {
+          const at = placeShape(shape, angles[i], L)
+          return obstacles.every((o) => !shapesClash(at, o, gap))
+        })
+        childLength.set(kids[i], len)
+        placed.push(placeShape(shape, angles[i], len))
+      }
+    }
+
+    /** Do this node's children, all at length L, clear each other and the node? */
+    const clearAt = (id: string, L: number): boolean => {
+      const kids = children.get(id)!
+      const angles = localAngles(id)
+      const own = parentObstacles(id)
+      const at = kids.map((c, i) => placeShape(shapes.get(c)!, angles[i], L))
+      for (let i = 0; i < at.length; i++) {
+        if (shapesClash(at[i], own, gap)) return false
+        for (let j = i + 1; j < at.length; j++) if (shapesClash(at[i], at[j], gap)) return false
+      }
+      return true
+    }
+
     const maxDepth = Math.max(...island.map((id) => depths.get(id)!))
     for (let d = maxDepth; d >= 0; d--) {
-      const atDepth = bfs.filter((id) => depths.get(id) === d)
-      for (const id of atDepth) {
-        for (const c of children.get(id)!) childLength.set(c, requiredLength(id, c))
-      }
+      const parents = bfs.filter((id) => depths.get(id) === d && children.get(id)!.length > 0)
       if (spacing === 'symmetric') {
-        const kids = atDepth.flatMap((id) => children.get(id)!)
-        const uniform = Math.max(0, ...kids.map((c) => childLength.get(c)!))
-        for (const c of kids) childLength.set(c, uniform)
+        const start = Math.max(0, ...parents.map(baseRing))
+        const len = firstClear(start, (L) => parents.every((id) => clearAt(id, L)))
+        for (const id of parents) for (const c of children.get(id)!) childLength.set(c, len)
+      } else {
+        for (const id of parents) compactLengths(id)
       }
       // The root needs no shape: nothing places it.
       if (d === 0) break
-      for (const id of atDepth) {
-        const shape: Disc[] = [{ u: 0, v: 0, rho: radii.get(id)! }]
-        const theta = stepOf(id)
+      for (const id of bfs.filter((x) => depths.get(x) === d)) {
+        const shape: Shape = { discs: [{ x: 0, y: 0, rho: radii.get(id)! }], segs: [] }
+        const angles = localAngles(id)
         children.get(id)!.forEach((c, i) => {
-          // Slot 0 is the parent link, along −x.
-          const a = Math.PI + (i + 1) * theta
-          const cos = Math.cos(a)
-          const sin = Math.sin(a)
-          const len = childLength.get(c)!
-          for (const q of shapes.get(c)!) {
-            shape.push({
-              u: len * cos + q.u * cos - q.v * sin,
-              v: len * sin + q.u * sin + q.v * cos,
-              rho: q.rho,
-            })
-          }
+          const at = placeShape(shapes.get(c)!, angles[i], childLength.get(c)!)
+          shape.discs.push(...at.discs)
+          // Its links no longer touch a parent: they are this node's inner links now.
+          shape.segs.push(...at.segs.map((g) => ({ ...g, fromOrigin: false })))
         })
         shapes.set(id, shape)
       }
@@ -358,4 +527,15 @@ export function radialBounds(
     maxY = Math.max(maxY, p.y + reach)
   }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
+/**
+ * Everything the layout reads from the canvas, as one string: ids, types (the
+ * root pick), nesting, the x order of siblings, and the links. Status polling
+ * and label edits leave it unchanged, so the view need not lay out again.
+ */
+export function radialTopologyKey(nodes: Node<NodeData>[], edges: Edge<EdgeData>[]): string {
+  const n = nodes.map((x) => `${x.id}:${x.data?.type ?? x.type}:${x.parentId ?? ''}:${x.position.x}`).join('|')
+  const e = edges.map((x) => `${x.id}:${x.source}>${x.target}`).join('|')
+  return `${n}#${e}`
 }

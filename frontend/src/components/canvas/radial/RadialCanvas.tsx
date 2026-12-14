@@ -8,7 +8,7 @@ import { Crosshair, RotateCcw } from 'lucide-react'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useThemeStore } from '@/stores/themeStore'
 import { THEMES } from '@/utils/themes'
-import { computeRadialLayout, radialBounds } from '@/utils/radialLayout'
+import { computeRadialLayout, radialBounds, radialTopologyKey } from '@/utils/radialLayout'
 import type { EdgeData, NodeData } from '@/types'
 import { RadialNode, type RadialNodeData } from './RadialNode'
 import { RadialEdge, type RadialEdgeData } from './RadialEdge'
@@ -35,9 +35,13 @@ export function RadialCanvas({ onNodeDoubleClick, onEdgeDoubleClick }: RadialCan
   const theme = THEMES[useThemeStore((s) => s.activeTheme)]
   const { fitBounds } = useReactFlow()
 
+  // Laid out again only when the topology changes: status polling replaces the
+  // node array every few seconds and must not cost a layout each time.
+  const topology = useMemo(() => radialTopologyKey(nodes, edges), [nodes, edges])
   const layout = useMemo(
     () => computeRadialLayout(nodes, edges, { rootId, spacing }),
-    [nodes, edges, rootId, spacing],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `topology` stands for nodes and edges
+    [topology, rootId, spacing],
   )
 
   const displayNodes = useMemo<Node<RadialNodeData>[]>(() => {

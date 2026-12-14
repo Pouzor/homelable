@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { Edge, Node } from '@xyflow/react'
 import type { EdgeData, NodeData, NodeType } from '@/types'
 import { makeEdge, makeNode } from '@/test/factories'
-import { computeRadialLayout, defaultRadiusAtDepth, DEFAULT_RADIAL_GAP, radialBounds, radialEdgePath, type RadialLayoutResult } from '../radialLayout'
+import { computeRadialLayout, defaultRadiusAtDepth, DEFAULT_RADIAL_GAP, radialBounds, radialEdgePath, radialTopologyKey, type RadialLayoutResult } from '../radialLayout'
 
 const node = (id: string, type: NodeType = 'server', x = 0, parentId?: string): Node<NodeData> =>
   makeNode({ id, type, position: { x, y: 0 }, ...(parentId ? { parentId } : {}) }, { type })
@@ -44,6 +44,21 @@ function expectLinksClear(r: RadialLayoutResult, edges: Edge<EdgeData>[]) {
       const t = Math.max(0, Math.min(1, ((c.x - p.x) * dx + (c.y - p.y) * dy) / (dx * dx + dy * dy)))
       const gapToLink = Math.hypot(p.x + t * dx - c.x, p.y + t * dy - c.y)
       expect(gapToLink, `${e.id} through ${id}`).toBeGreaterThanOrEqual(r.radii.get(id)!)
+    }
+  }
+}
+
+/** No two tree links cross (links sharing a node may meet there). */
+function expectNoCrossingLinks(r: RadialLayoutResult, edges: Edge<EdgeData>[]) {
+  const segs = edges.filter((e) => r.treeEdgeIds.has(e.id)).map((e) => ({ e, p: r.positions.get(e.source)!, q: r.positions.get(e.target)! }))
+  const orient = (a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }) =>
+    Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+  for (let i = 0; i < segs.length; i++) {
+    for (let j = i + 1; j < segs.length; j++) {
+      const s = segs[i]
+      const t = segs[j]
+      const crosses = orient(s.p, s.q, t.p) * orient(s.p, s.q, t.q) < 0 && orient(t.p, t.q, s.p) * orient(t.p, t.q, s.q) < 0
+      expect(crosses, `${s.e.id} crosses ${t.e.id}`).toBe(false)
     }
   }
 }
@@ -221,8 +236,29 @@ describe('computeRadialLayout — real subtree shapes', () => {
         const r = computeRadialLayout(nodes, edges, { spacing })
         expectNoOverlap(r)
         expectLinksClear(r, edges)
+        expectNoCrossingLinks(r, edges)
       }
     }
+  })
+
+  it('keeps a big branch just past a ring of leaves, not out of a narrow wedge (#687 review)', () => {
+    // A Zigbee coordinator: 26 plain devices and one router carrying 11 more.
+    const { nodes, edges } = star('coord', 26)
+    nodes.push(node('lidl', 'switch', 1300))
+    edges.push(link('coord', 'lidl'))
+    for (let i = 0; i < 11; i++) {
+      nodes.push(node(`l${i}`, 'server', i))
+      edges.push(link('lidl', `l${i}`))
+    }
+    const r = computeRadialLayout(nodes, edges, { spacing: 'compact' })
+    const ring = dist(r, 'coord', 'coord0')
+    // The leaves keep one ring...
+    for (let i = 1; i < 26; i++) expect(dist(r, 'coord', `coord${i}`)).toBeCloseTo(ring)
+    // ...and the branch sits just past it — a narrow-wedge rule put it ~3.5 rings out.
+    expect(dist(r, 'coord', 'lidl')).toBeLessThan(ring * 2)
+    expectNoOverlap(r)
+    expectLinksClear(r, edges)
+    expectNoCrossingLinks(r, edges)
   })
 })
 
@@ -348,5 +384,26 @@ describe('radialBounds', () => {
     expect(b.x).toBeLessThan(-defaultRadiusAtDepth(0))
     expect(b.y).toBeLessThan(-defaultRadiusAtDepth(0))
     expect(b.y + b.height).toBeGreaterThan(a.y + defaultRadiusAtDepth(1))
+  })
+})
+
+describe('radialTopologyKey', () => {
+  const base = () => ({ nodes: [node('r', 'router'), node('a', 'server', 10)], edges: [link('r', 'a')] })
+  const key = (x: ReturnType<typeof base>) => radialTopologyKey(x.nodes, x.edges)
+
+  it('ignores what the layout does not read: status, label, y', () => {
+    const before = key(base())
+    const after = base()
+    after.nodes[1] = { ...after.nodes[1], position: { x: 10, y: 999 }, data: { ...after.nodes[1].data, status: 'online', label: 'NAS' } }
+    expect(key(after)).toBe(before)
+  })
+
+  it('changes with a link, a type, a nesting or the sibling order', () => {
+    const before = key(base())
+    const linked = base(); linked.edges.push(link('a', 'r'))
+    const typed = base(); typed.nodes[1] = node('a', 'isp', 10)
+    const nested = base(); nested.nodes[1] = node('a', 'server', 10, 'r')
+    const moved = base(); moved.nodes[1] = node('a', 'server', -10)
+    for (const x of [linked, typed, nested, moved]) expect(key(x)).not.toBe(before)
   })
 })

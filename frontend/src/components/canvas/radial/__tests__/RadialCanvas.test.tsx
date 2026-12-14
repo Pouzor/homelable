@@ -107,6 +107,18 @@ describe('RadialCanvas', () => {
     })
   })
 
+  it('shows a status change at once, at the same spot', () => {
+    const { rerender } = render(<RadialCanvas />)
+    const before = displayNodes().find((n) => n.id === 'a')!
+    act(() => useCanvasStore.setState((st) => ({
+      nodes: st.nodes.map((n) => (n.id === 'a' ? { ...n, data: { ...n.data, status: 'offline' as const } } : n)),
+    })))
+    rerender(<RadialCanvas />)
+    const after = displayNodes().find((n) => n.id === 'a')!
+    expect(after.data.status).toBe('offline')
+    expect(after.position).toEqual(before.position)
+  })
+
   it('fits the whole snowflake in view', () => {
     vi.useFakeTimers()
     render(<RadialCanvas />)
