@@ -117,7 +117,7 @@ describe('useDesignCanvas — first load', () => {
   it('opens each design in the view it was saved in', async () => {
     api.load.mockResolvedValueOnce(canvas({ viewport: { radial: { enabled: true, spacing: 'compact', root_id: 'n1' } } }))
     mount()
-    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'n1' }))
+    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'n1', lengths: {}, offsets: {} }))
     expect(useCanvasStore.getState().hasUnsavedChanges).toBe(false)
     api.load.mockResolvedValueOnce(canvas())
     act(() => useDesignStore.getState().setActiveDesign('b'))
@@ -126,7 +126,7 @@ describe('useDesignCanvas — first load', () => {
   })
 
   it('never opens the demo in radial', async () => {
-    useCanvasStore.setState({ radialView: { enabled: true, spacing: 'compact', rootId: null } })
+    useCanvasStore.setState({ radialView: { enabled: true, spacing: 'compact', rootId: null, lengths: {}, offsets: {} } })
     api.load.mockResolvedValueOnce(canvas({ nodes: [], initialized: false, viewport: { radial: { enabled: true } } }))
     const { result } = mount()
     await waitFor(() => expect(result.current.isNewUser).toBe(true))
@@ -265,7 +265,7 @@ describe('useDesignCanvas — standalone', () => {
       nodes: [makeNode('local')], edges: [], radial: { enabled: true, spacing: 'compact', root_id: 'local' },
     })
     const { result } = mount({ standalone: true, isAuthenticated: false })
-    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'local' }))
+    await waitFor(() => expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'local', lengths: {}, offsets: {} }))
     act(() => useCanvasStore.getState().setRadialView({ enabled: false }))
     await act(async () => { await result.current.save() })
     expect(standaloneStorage.loadCanvas(seeded[0].id)?.radial).toEqual({ enabled: false, spacing: 'compact', root_id: 'local' })

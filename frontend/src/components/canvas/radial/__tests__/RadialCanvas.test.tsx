@@ -59,7 +59,7 @@ describe('RadialCanvas', () => {
     render(<RadialCanvas />)
     const nodes = displayNodes()
     expect(nodes.map((n) => n.id).sort()).toEqual(['a', 'b', 'pve', 'r', 'vm'])
-    expect(nodes.every((n) => n.type === 'radial' && n.draggable === false)).toBe(true)
+    expect(nodes.every((n) => n.type === 'radial')).toBe(true)
     const root = nodes.find((n) => n.id === 'r')!
     expect(root.data.radialRoot).toBe(true)
     // Centred on the origin: position is the top-left of the circle.
@@ -136,17 +136,85 @@ describe('RadialCanvas', () => {
     fireEvent.click(screen.getByRole('button', { name: 'compact' }))
     expect(useCanvasStore.getState().radialView.spacing).toBe('compact')
     expect(useCanvasStore.getState().hasUnsavedChanges).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: /centre here/i }))
+    fireEvent.click(screen.getByRole('button', { name: /centre on a/i }))
     expect(useCanvasStore.getState().radialView.rootId).toBe('a')
     expect(displayNodes().find((n) => n.id === 'a')!.data.radialRoot).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: /auto/i }))
+    expect(screen.getByText(/centre:/i)).toHaveTextContent('Centre: a')
+    fireEvent.click(screen.getByRole('button', { name: /auto centre/i }))
     expect(useCanvasStore.getState().radialView.rootId).toBeNull()
   })
 
-  it('disables Centre here without a selection, and Auto without a chosen centre', () => {
+  it('names the centre, and offers centring only on a selected device', () => {
     render(<RadialCanvas />)
-    expect(screen.getByRole('button', { name: /centre here/i })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /auto/i })).toBeDisabled()
+    expect(screen.getByText(/centre:/i)).toHaveTextContent('Centre: r')
+    expect(screen.queryByRole('button', { name: /centre on/i })).toBeNull()
+    // The centre is automatic: nothing to go back to.
+    expect(screen.queryByRole('button', { name: /auto centre/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /reset positions/i })).toBeNull()
+  })
+
+  describe('dragging', () => {
+    const circle = (id: string) => displayNodes().find((n) => n.id === id)!
+    const dragTo = (id: string, dx: number, dy: number) => {
+      const n = circle(id)
+      act(() => (rfProps.onNodeDrag as (e: unknown, n: unknown) => void)({}, { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }))
+    }
+    const drop = () => act(() => (rfProps.onNodeDragStop as () => void)())
+
+    it('slides a branch along its link and stores the new length on drop', () => {
+      useCanvasStore.setState({ radialView: { ...DEFAULT_RADIAL_VIEW, enabled: true, spacing: 'compact' } })
+      render(<RadialCanvas />)
+      const root = circle('r')
+      const before = circle('pve')
+      const vmBefore = circle('vm')
+      const centre = (n: DisplayNode) => ({ x: n.position.x + n.data.radialRadius, y: n.position.y + n.data.radialRadius })
+      const axis = { x: centre(before).x - centre(root).x, y: centre(before).y - centre(root).y }
+      const len = Math.hypot(axis.x, axis.y)
+      // Pointer moved straight out by 100, plus some sideways drift.
+      dragTo('pve', (axis.x / len) * 100 - (axis.y / len) * 40, (axis.y / len) * 100 + (axis.x / len) * 40)
+      const during = circle('pve')
+      expect(during.position.x - before.position.x).toBeCloseTo((axis.x / len) * 100)
+      expect(during.position.y - before.position.y).toBeCloseTo((axis.y / len) * 100)
+      // The nested VM rides along.
+      expect(circle('vm').position.x - vmBefore.position.x).toBeCloseTo((axis.x / len) * 100)
+      drop()
+      const stored = useCanvasStore.getState().radialView.lengths.pve
+      expect(stored).toBe(Math.round(len + 100))
+      expect(useCanvasStore.getState().hasUnsavedChanges).toBe(true)
+      // The hand layout is untouched.
+      expect(useCanvasStore.getState().nodes.find((n) => n.id === 'pve')!.position).toEqual({ x: 600, y: 500 })
+    })
+
+    it('moves a whole island from its centre and stores the offset', () => {
+      render(<RadialCanvas />)
+      const a = circle('a').position
+      dragTo('r', 120, -30)
+      expect(circle('a').position.x).toBeCloseTo(a.x + 120)
+      expect(circle('a').position.y).toBeCloseTo(a.y - 30)
+      drop()
+      expect(useCanvasStore.getState().radialView.offsets).toEqual({ r: { x: 120, y: -30 } })
+    })
+
+    it('adds to an island already moved', () => {
+      useCanvasStore.setState({ radialView: { ...DEFAULT_RADIAL_VIEW, enabled: true, offsets: { r: { x: 10, y: 10 } } } })
+      render(<RadialCanvas />)
+      dragTo('r', 5, -5)
+      drop()
+      expect(useCanvasStore.getState().radialView.offsets).toEqual({ r: { x: 15, y: 5 } })
+    })
+
+    it('forgets hand placements on Reset positions', () => {
+      useCanvasStore.setState({ radialView: { ...DEFAULT_RADIAL_VIEW, enabled: true, lengths: { pve: 400 }, offsets: { r: { x: 9, y: 9 } } } })
+      render(<RadialCanvas />)
+      fireEvent.click(screen.getByRole('button', { name: /reset positions/i }))
+      expect(useCanvasStore.getState().radialView).toMatchObject({ lengths: {}, offsets: {} })
+    })
+
+    it('does nothing on a drop without a drag', () => {
+      render(<RadialCanvas />)
+      drop()
+      expect(useCanvasStore.getState().hasUnsavedChanges).toBe(false)
+    })
   })
 
   it('hands double-clicks the original node and edge, not the circle', () => {

@@ -41,6 +41,13 @@ export interface RadialLayoutOptions {
   gap?: number
   /** Circle radius at a given depth (root = 0). */
   radiusAtDepth?: (depth: number) => number
+  /**
+   * Link lengths set by hand (a dragged branch), by the id of the node the
+   * link leads to. Its siblings then clear it as they would any branch.
+   */
+  lengths?: Record<string, number>
+  /** Hand moves of whole islands, by the id of the island's centre. */
+  offsets?: Record<string, { x: number; y: number }>
 }
 
 export interface RadialLayoutResult {
@@ -60,9 +67,24 @@ export interface RadialLayoutResult {
    * never sits on a link.
    */
   labelAngles: Map<string, number>
+  /** The tree: each node's parent (none for a root) and children, in placement order. */
+  parents: Map<string, string>
+  children: Map<string, string[]>
 }
 
-export const DEFAULT_RADIAL_GAP = 40
+export const DEFAULT_RADIAL_GAP = 58
+
+/** Shortest hand-set link: the two circles just clear each other. */
+export function minRadialLength(parentRadius: number, childRadius: number): number {
+  return parentRadius + childRadius + 8
+}
+
+/** A node and everything under it in the layout's tree. */
+export function radialSubtree(r: Pick<RadialLayoutResult, 'children'>, id: string): string[] {
+  const out = [id]
+  for (let i = 0; i < out.length; i++) out.push(...(r.children.get(out[i]) ?? []))
+  return out
+}
 
 export function defaultRadiusAtDepth(depth: number): number {
   if (depth === 0) return 44
@@ -215,6 +237,8 @@ export function computeRadialLayout(
   const rotation = options.rotation ?? Math.PI / 2
   const gap = options.gap ?? DEFAULT_RADIAL_GAP
   const radiusAtDepth = options.radiusAtDepth ?? defaultRadiusAtDepth
+  const handLengths = options.lengths ?? {}
+  const handOffsets = options.offsets ?? {}
 
   const laidOut = nodes.filter(isRadialNode)
   const ids = new Set(laidOut.map((n) => n.id))
@@ -280,6 +304,8 @@ export function computeRadialLayout(
   const rootIds: string[] = []
   const treeEdgeIds = new Set<string>()
   const containmentLinks: { source: string; target: string }[] = []
+  const parents = new Map<string, string>()
+  const treeChildren = new Map<string, string[]>()
   const labelAngles = new Map<string, number>()
 
   interface Placed { root: string; members: string[]; R: number }
@@ -291,7 +317,7 @@ export function computeRadialLayout(
 
     // Spanning tree (BFS).
     const children = new Map<string, string[]>(island.map((id) => [id, []]))
-    const parentOf = new Map<string, string>()
+    const parentOf = parents
     const bfs: string[] = [root]
     depths.set(root, 0)
     const inTree = new Set([root])
@@ -309,6 +335,7 @@ export function computeRadialLayout(
       }
     }
     for (const id of island) radii.set(id, radiusAtDepth(depths.get(id)!))
+    for (const [id, kids] of children) treeChildren.set(id, kids)
 
     // Angular step between a node's links.
     const stepOf = (id: string) => {
@@ -366,15 +393,29 @@ export function computeRadialLayout(
       return len
     }
 
+    /** A link length the user set by hand, never shorter than the two circles allow. */
+    const handLength = (parent: string, child: string): number | undefined => {
+      const set = handLengths[child]
+      return set === undefined ? undefined : Math.max(set, minRadialLength(radii.get(parent)!, radii.get(child)!))
+    }
+
     const compactLengths = (id: string) => {
       const kids = children.get(id)!
       const angles = localAngles(id)
       const base = baseRing(id)
       const own = parentObstacles(id)
-      // Smallest subtree first: leaves keep the ring, branches move round them.
-      const order = kids.map((_, i) => i).sort((i, j) =>
-        shapeReach(shapes.get(kids[i])!) - shapeReach(shapes.get(kids[j])!) || i - j)
       const placed: Shape[] = []
+      // Hand-set branches first, where the user put them; the rest clear them.
+      const free: number[] = []
+      kids.forEach((c, i) => {
+        const len = handLength(id, c)
+        if (len === undefined) { free.push(i); return }
+        childLength.set(c, len)
+        placed.push(placeShape(shapes.get(c)!, angles[i], len))
+      })
+      // Smallest subtree first: leaves keep the ring, branches move round them.
+      const order = free.sort((i, j) =>
+        shapeReach(shapes.get(kids[i])!) - shapeReach(shapes.get(kids[j])!) || i - j)
       const pending = new Set(order)
       for (const i of order) {
         pending.delete(i)
@@ -389,12 +430,12 @@ export function computeRadialLayout(
       }
     }
 
-    /** Do this node's children, all at length L, clear each other and the node? */
+    /** Do this node's children, all at length L (hand-set ones at theirs), clear each other and the node? */
     const clearAt = (id: string, L: number): boolean => {
       const kids = children.get(id)!
       const angles = localAngles(id)
       const own = parentObstacles(id)
-      const at = kids.map((c, i) => placeShape(shapes.get(c)!, angles[i], L))
+      const at = kids.map((c, i) => placeShape(shapes.get(c)!, angles[i], handLength(id, c) ?? L))
       for (let i = 0; i < at.length; i++) {
         if (shapesClash(at[i], own, gap)) return false
         for (let j = i + 1; j < at.length; j++) if (shapesClash(at[i], at[j], gap)) return false
@@ -408,7 +449,7 @@ export function computeRadialLayout(
       if (spacing === 'symmetric') {
         const start = Math.max(0, ...parents.map(baseRing))
         const len = firstClear(start, (L) => parents.every((id) => clearAt(id, L)))
-        for (const id of parents) for (const c of children.get(id)!) childLength.set(c, len)
+        for (const id of parents) for (const c of children.get(id)!) childLength.set(c, handLength(id, c) ?? len)
       } else {
         for (const id of parents) compactLengths(id)
       }
@@ -479,8 +520,18 @@ export function computeRadialLayout(
     cursor = cx + isl.R + gap * 2
   })
 
+  // Islands the user dragged, moved by hand.
+  for (const isl of placedIslands) {
+    const off = handOffsets[isl.root]
+    if (!off) continue
+    for (const id of isl.members) {
+      const p = positions.get(id)!
+      positions.set(id, { x: p.x + off.x, y: p.y + off.y })
+    }
+  }
+
   const extraEdgeIds = new Set(usableEdges.filter((e) => !treeEdgeIds.has(e.id)).map((e) => e.id))
-  return { positions, radii, depths, rootIds, treeEdgeIds, extraEdgeIds, containmentLinks, labelAngles }
+  return { positions, radii, depths, rootIds, treeEdgeIds, extraEdgeIds, containmentLinks, labelAngles, parents, children: treeChildren }
 }
 
 export interface RadialSegment {
@@ -538,4 +589,40 @@ export function radialTopologyKey(nodes: Node<NodeData>[], edges: Edge<EdgeData>
   const n = nodes.map((x) => `${x.id}:${x.data?.type ?? x.type}:${x.parentId ?? ''}:${x.position.x}`).join('|')
   const e = edges.map((x) => `${x.id}:${x.source}>${x.target}`).join('|')
   return `${n}#${e}`
+}
+
+/**
+ * Where a drag takes things. Dragging a node slides its whole branch along the
+ * link to its parent — the angles stay fixed, only the link length changes,
+ * never short of the two circles. Dragging an island's centre moves the whole
+ * island freely. `commit` is what to store when the drag ends.
+ */
+export type RadialDrag = {
+  ids: string[]
+  dx: number
+  dy: number
+  commit: { kind: 'length'; id: string; length: number } | { kind: 'offset'; rootId: string; dx: number; dy: number }
+}
+
+export function radialDrag(
+  r: Pick<RadialLayoutResult, 'positions' | 'radii' | 'parents' | 'children'>,
+  id: string,
+  centre: { x: number; y: number },
+): RadialDrag | null {
+  const at = r.positions.get(id)
+  if (!at) return null
+  const ids = radialSubtree(r, id)
+  const parent = r.parents.get(id)
+  if (parent === undefined) {
+    const dx = centre.x - at.x
+    const dy = centre.y - at.y
+    return { ids, dx, dy, commit: { kind: 'offset', rootId: id, dx, dy } }
+  }
+  const p = r.positions.get(parent)!
+  const now = Math.hypot(at.x - p.x, at.y - p.y) || 1
+  const ux = (at.x - p.x) / now
+  const uy = (at.y - p.y) / now
+  const along = (centre.x - p.x) * ux + (centre.y - p.y) * uy
+  const length = Math.max(along, minRadialLength(r.radii.get(parent)!, r.radii.get(id)!))
+  return { ids, dx: ux * (length - now), dy: uy * (length - now), commit: { kind: 'length', id, length } }
 }

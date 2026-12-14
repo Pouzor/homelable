@@ -19,7 +19,7 @@ describe('radialView', () => {
     expect(useCanvasStore.getState().radialView).toEqual({ ...DEFAULT_RADIAL_VIEW, enabled: true })
     expect(useCanvasStore.getState().hasUnsavedChanges).toBe(true)
     useCanvasStore.getState().setRadialView({ spacing: 'compact', rootId: 'n1' })
-    expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'n1' })
+    expect(useCanvasStore.getState().radialView).toEqual({ enabled: true, spacing: 'compact', rootId: 'n1', lengths: {}, offsets: {} })
   })
 
   it('setRadialView with no actual change leaves the canvas clean', () => {
@@ -36,7 +36,7 @@ describe('radialView', () => {
   })
 
   it('loadRadialView replaces the settings without marking an edit', () => {
-    useCanvasStore.setState({ radialView: { enabled: true, spacing: 'compact', rootId: 'old' } })
+    useCanvasStore.setState({ radialView: { enabled: true, spacing: 'compact', rootId: 'old', lengths: {}, offsets: {} } })
     useCanvasStore.getState().loadRadialView(DEFAULT_RADIAL_VIEW)
     expect(useCanvasStore.getState().radialView).toEqual(DEFAULT_RADIAL_VIEW)
     expect(useCanvasStore.getState().radialView).not.toBe(DEFAULT_RADIAL_VIEW)

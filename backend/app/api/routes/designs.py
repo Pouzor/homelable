@@ -78,17 +78,26 @@ async def create_design(
     return DesignResponse.model_validate(design)
 
 
-def _remap_radial_root(viewport: dict[str, Any], id_map: dict[str, str]) -> dict[str, Any]:
-    """The copy's viewport, its radial centre pointed at the copied node.
+def _remap_radial(viewport: dict[str, Any], id_map: dict[str, str]) -> dict[str, Any]:
+    """The copy's viewport, its radial view pointed at the copied nodes.
 
-    A copy gives every node a fresh id, so a centre left on the source's id would
-    name a node the copy does not have, and the copy would silently fall back to
-    an automatic centre. A centre that matches no copied node is dropped.
+    A copy gives every node a fresh id, and the radial view names nodes: its
+    centre (`root_id`), the branches dragged by hand (`lengths`) and the islands
+    moved by hand (`offsets`, by centre). Left on the source's ids they would
+    name nodes the copy does not have, and the copy would silently lose them.
+    Anything that matches no copied node is dropped.
     """
     radial = viewport.get("radial") if isinstance(viewport, dict) else None
-    if not isinstance(radial, dict) or radial.get("root_id") is None:
+    if not isinstance(radial, dict):
         return viewport
-    return {**viewport, "radial": {**radial, "root_id": id_map.get(radial["root_id"])}}
+    out = dict(radial)
+    if out.get("root_id") is not None:
+        out["root_id"] = id_map.get(out["root_id"])
+    for key in ("lengths", "offsets"):
+        placed = out.get(key)
+        if isinstance(placed, dict):
+            out[key] = {id_map[k]: v for k, v in placed.items() if k in id_map}
+    return {**viewport, "radial": out}
 
 
 @router.post("/{source_id}/copy", response_model=DesignResponse, status_code=201)
@@ -204,7 +213,7 @@ async def copy_design(
     db.add(
         CanvasState(
             design_id=new_design.id,
-            viewport=_remap_radial_root(src_state.viewport, id_map) if src_state else {},
+            viewport=_remap_radial(src_state.viewport, id_map) if src_state else {},
             custom_style=src_state.custom_style if src_state else None,
         )
     )

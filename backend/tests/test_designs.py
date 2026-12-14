@@ -368,3 +368,26 @@ async def test_copy_keeps_an_automatic_radial_centre(client: AsyncClient, header
     copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
     canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
     assert canvas["viewport"] == {"radial": radial, "x": 1}
+
+
+async def test_copy_points_hand_placements_at_the_copied_nodes(client: AsyncClient, headers: dict):
+    source = await _create(client, headers, name="Placed")
+    hub = node_payload(label="Hub", type="router")
+    leaf = node_payload(label="Leaf")
+    radial = {
+        "enabled": True, "spacing": "compact", "root_id": None,
+        "lengths": {leaf["id"]: 420, "gone": 300},
+        "offsets": {hub["id"]: {"x": -120, "y": 40}},
+    }
+    await client.post(
+        "/api/v1/canvas/save",
+        json={"nodes": [hub, leaf], "edges": [], "viewport": {"radial": radial}, "design_id": source["id"]},
+        headers=headers,
+    )
+
+    copy = (await client.post(f"/api/v1/designs/{source['id']}/copy", json={"name": "C"}, headers=headers)).json()
+    canvas = (await client.get("/api/v1/canvas", params={"design_id": copy["id"]}, headers=headers)).json()
+    ids = {n["label"]: n["id"] for n in canvas["nodes"]}
+    copied = canvas["viewport"]["radial"]
+    assert copied["lengths"] == {ids["Leaf"]: 420}
+    assert copied["offsets"] == {ids["Hub"]: {"x": -120, "y": 40}}

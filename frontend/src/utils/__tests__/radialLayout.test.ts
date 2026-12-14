@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { Edge, Node } from '@xyflow/react'
 import type { EdgeData, NodeData, NodeType } from '@/types'
 import { makeEdge, makeNode } from '@/test/factories'
-import { computeRadialLayout, defaultRadiusAtDepth, DEFAULT_RADIAL_GAP, radialBounds, radialEdgePath, radialTopologyKey, type RadialLayoutResult } from '../radialLayout'
+import { computeRadialLayout, defaultRadiusAtDepth, DEFAULT_RADIAL_GAP, minRadialLength, radialBounds, radialDrag, radialEdgePath, radialSubtree, radialTopologyKey, type RadialLayoutResult } from '../radialLayout'
 
 const node = (id: string, type: NodeType = 'server', x = 0, parentId?: string): Node<NodeData> =>
   makeNode({ id, type, position: { x, y: 0 }, ...(parentId ? { parentId } : {}) }, { type })
@@ -213,8 +213,8 @@ describe('computeRadialLayout — real subtree shapes', () => {
     nodes.push(node('head', 'switch', 1000), node('mid'), node('tail'))
     edges.push(link('r', 'head'), link('head', 'mid'), link('mid', 'tail'))
     const r = computeRadialLayout(nodes, edges, { spacing: 'compact' })
-    // A 36° wedge only needs the head circle clear of its edges: ≈ (36 + 20) / sin 18° ≈ 181.
-    expect(dist(r, 'r', 'head')).toBeLessThan(200)
+    // Just past the ring of leaves; a disc around the head put it ~1100 out.
+    expect(dist(r, 'r', 'head')).toBeLessThan(dist(r, 'r', 'r0') * 1.3)
     expectNoOverlap(r)
     expectLinksClear(r, edges)
   })
@@ -405,5 +405,102 @@ describe('radialTopologyKey', () => {
     const nested = base(); nested.nodes[1] = node('a', 'server', 10, 'r')
     const moved = base(); moved.nodes[1] = node('a', 'server', -10)
     for (const x of [linked, typed, nested, moved]) expect(key(x)).not.toBe(before)
+  })
+})
+
+describe('computeRadialLayout — hand placement', () => {
+  const tree = () => {
+    const { nodes, edges } = star('r', 6)
+    nodes.push(node('b0', 'server', 10), node('b1', 'server', 11))
+    edges.push(link('r0', 'b0'), link('r0', 'b1'))
+    return { nodes, edges }
+  }
+
+  it('puts a dragged branch at the length it was dropped, angle unchanged', () => {
+    const { nodes, edges } = tree()
+    const auto = computeRadialLayout(nodes, edges, { spacing: 'compact' })
+    const r = computeRadialLayout(nodes, edges, { spacing: 'compact', lengths: { r0: 600 } })
+    expect(dist(r, 'r', 'r0')).toBeCloseTo(600)
+    expect(angle(r, 'r', 'r0')).toBe(angle(auto, 'r', 'r0'))
+    // The branch moves whole.
+    expect(dist(r, 'r0', 'b0')).toBeCloseTo(dist(auto, 'r0', 'b0'))
+  })
+
+  it('lets its siblings clear a branch dropped among them', () => {
+    const { nodes, edges } = tree()
+    for (const spacing of ['compact', 'symmetric'] as const) {
+      const r = computeRadialLayout(nodes, edges, { spacing, lengths: { r0: 130 } })
+      expectNoOverlap(r)
+      expectLinksClear(r, edges)
+    }
+  })
+
+  it('never puts a hand-set link inside the circles it joins', () => {
+    const r = computeRadialLayout(...Object.values(tree()) as [Node<NodeData>[], Edge<EdgeData>[]], { lengths: { r0: 1 } })
+    expect(dist(r, 'r', 'r0')).toBeCloseTo(minRadialLength(defaultRadiusAtDepth(0), defaultRadiusAtDepth(1)))
+  })
+
+  it('moves a dragged island whole, and only it', () => {
+    const nodes = [node('r', 'router'), node('a'), node('x'), node('y')]
+    const edges = [link('r', 'a'), link('x', 'y')]
+    const auto = computeRadialLayout(nodes, edges)
+    const moved = computeRadialLayout(nodes, edges, { offsets: { x: { x: -50, y: 300 } } })
+    for (const id of ['x', 'y']) {
+      expect(moved.positions.get(id)).toEqual({ x: auto.positions.get(id)!.x - 50, y: auto.positions.get(id)!.y + 300 })
+    }
+    for (const id of ['r', 'a']) expect(moved.positions.get(id)).toEqual(auto.positions.get(id))
+  })
+
+  it('ignores placements naming nodes it does not lay out', () => {
+    const { nodes, edges } = tree()
+    const auto = computeRadialLayout(nodes, edges)
+    const r = computeRadialLayout(nodes, edges, { lengths: { gone: 900 }, offsets: { gone: { x: 9, y: 9 } } })
+    expect(r.positions).toEqual(auto.positions)
+  })
+
+  it('exposes the tree, and a node\'s subtree', () => {
+    const { nodes, edges } = tree()
+    const r = computeRadialLayout(nodes, edges)
+    expect(r.parents.get('b0')).toBe('r0')
+    expect(r.parents.has('r')).toBe(false)
+    expect(radialSubtree(r, 'r0').sort()).toEqual(['b0', 'b1', 'r0'])
+    expect(radialSubtree(r, 'r')).toHaveLength(nodes.length)
+  })
+})
+
+describe('radialDrag', () => {
+  const laid = () => {
+    const { nodes, edges } = star('r', 3)
+    nodes.push(node('b0', 'server', 10))
+    edges.push(link('r0', 'b0'))
+    return computeRadialLayout(nodes, edges)
+  }
+
+  it('slides a branch along its link, wherever the pointer goes sideways', () => {
+    const r = laid()
+    const p = r.positions.get('r')!
+    const c = r.positions.get('r0')! // straight below the root
+    const drag = radialDrag(r, 'r0', { x: c.x + 80, y: c.y + 50 })!
+    expect(drag.ids.sort()).toEqual(['b0', 'r0'])
+    expect(drag.dx).toBeCloseTo(0)
+    expect(drag.dy).toBeCloseTo(50)
+    expect(drag.commit).toEqual({ kind: 'length', id: 'r0', length: expect.closeTo(c.y - p.y + 50) })
+  })
+
+  it('stops a branch short of its parent circle', () => {
+    const r = laid()
+    const drag = radialDrag(r, 'r0', r.positions.get('r')!)!
+    expect(drag.commit).toMatchObject({ kind: 'length', length: minRadialLength(r.radii.get('r')!, r.radii.get('r0')!) })
+  })
+
+  it('moves an island freely from its centre', () => {
+    const r = laid()
+    const drag = radialDrag(r, 'r', { x: 30, y: -40 })!
+    expect(drag.ids).toHaveLength(5)
+    expect(drag.commit).toEqual({ kind: 'offset', rootId: 'r', dx: 30, dy: -40 })
+  })
+
+  it('ignores a node it did not lay out', () => {
+    expect(radialDrag(laid(), 'gone', { x: 0, y: 0 })).toBeNull()
   })
 })
