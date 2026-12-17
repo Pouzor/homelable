@@ -1,5 +1,5 @@
 /** The SNMP import form: what is typed, and how it becomes a request. */
-import type { SnmpCredentials } from '@/api/client'
+import type { SnmpCredentials, SnmpImportModes } from '@/api/client'
 
 export type AuthProtocol = NonNullable<SnmpCredentials['v3_auth_protocol']>
 export type PrivProtocol = NonNullable<SnmpCredentials['v3_priv_protocol']>
@@ -18,6 +18,10 @@ export interface SnmpForm {
   v3_auth_key: string
   v3_priv_protocol: PrivProtocol
   v3_priv_key: string
+  endpoint_links: boolean
+  unknown_endpoints: boolean
+  /** As typed; clamped by buildModes. */
+  max_macs: string
 }
 
 export const DEFAULT_FORM: SnmpForm = {
@@ -30,6 +34,9 @@ export const DEFAULT_FORM: SnmpForm = {
   v3_auth_key: '',
   v3_priv_protocol: 'AES',
   v3_priv_key: '',
+  endpoint_links: true,
+  unknown_endpoints: false,
+  max_macs: '1',
 }
 
 /** One host per line, or separated by commas / spaces. */
@@ -50,5 +57,17 @@ export function buildCredentials(form: SnmpForm): SnmpCredentials | undefined {
     v3_auth_key: form.v3_auth_key || undefined,
     v3_priv_protocol: form.v3_priv_protocol,
     v3_priv_key: form.v3_priv_protocol === 'none' ? undefined : form.v3_priv_key || undefined,
+  }
+}
+
+export const MAX_MACS_LIMIT = 64
+
+/** The import modes; the MAC limit is clamped to what the server accepts. */
+export function buildModes(form: SnmpForm): SnmpImportModes {
+  const typed = Math.trunc(Number(form.max_macs))
+  return {
+    endpoint_links: form.endpoint_links,
+    unknown_endpoints: form.endpoint_links && form.unknown_endpoints,
+    edge_port_max_macs: Number.isFinite(typed) ? Math.min(MAX_MACS_LIMIT, Math.max(1, typed)) : 1,
   }
 }

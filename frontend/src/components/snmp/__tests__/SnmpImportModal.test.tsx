@@ -17,6 +17,7 @@ import { toast } from 'sonner'
 const NO_ENV = { hosts: [], port: 161, version: '2c', credentials_configured: false }
 const IMPORTED = {
   device_count: 5, pending_created: 4, pending_updated: 1, link_count: 4,
+  endpoint_count: 0, endpoints_created: 0, shared_ports: [],
   targets: [{ host: '10.0.0.2', ok: true, error: null, name: 'core-sw', neighbours: 3 }],
 }
 
@@ -57,6 +58,7 @@ describe('SnmpImportModal', () => {
       targets: ['10.0.0.2', '10.0.0.3'],
       port: 1161,
       credentials: { version: '2c', community: 'lab' },
+      modes: { endpoint_links: true, unknown_endpoints: false, edge_port_max_macs: 1 },
     })
   })
 
@@ -162,5 +164,81 @@ describe('SnmpImportModal', () => {
   it('does not ask the server for its config while closed', () => {
     setup({ open: false })
     expect(snmpApi.getConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('SnmpImportModal — hosts from the MAC tables', () => {
+  const FULL = {
+    ...IMPORTED, endpoint_count: 0, endpoints_created: 0, shared_ports: [],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(snmpApi.getConfig).mockResolvedValue({ data: NO_ENV } as never)
+    vi.mocked(snmpApi.importToPending).mockResolvedValue({ data: FULL } as never)
+  })
+
+  const sentModes = () => vi.mocked(snmpApi.importToPending).mock.calls[0][0].modes
+
+  it('sends the default modes: known hosts only, one MAC per port', async () => {
+    setup()
+    typeTargets('10.0.0.2')
+    fireEvent.click(importButton())
+    await waitFor(() => expect(snmpApi.importToPending).toHaveBeenCalled())
+    expect(sentModes()).toEqual({ endpoint_links: true, unknown_endpoints: false, edge_port_max_macs: 1 })
+  })
+
+  it('sends what the user set', async () => {
+    setup()
+    typeTargets('10.0.0.2')
+    fireEvent.click(screen.getByLabelText('Add hosts the inventory does not know'))
+    fireEvent.change(screen.getByLabelText('Max MACs per port'), { target: { value: '4' } })
+    fireEvent.click(importButton())
+    await waitFor(() => expect(snmpApi.importToPending).toHaveBeenCalled())
+    expect(sentModes()).toEqual({ endpoint_links: true, unknown_endpoints: true, edge_port_max_macs: 4 })
+  })
+
+  it('greys out the sub-options when the MAC tables are off', async () => {
+    setup()
+    fireEvent.click(screen.getByLabelText('Hosts from the MAC tables'))
+    expect(screen.getByLabelText('Add hosts the inventory does not know')).toBeDisabled()
+    expect(screen.getByLabelText('Max MACs per port')).toBeDisabled()
+    typeTargets('10.0.0.2')
+    fireEvent.click(importButton())
+    await waitFor(() => expect(snmpApi.importToPending).toHaveBeenCalled())
+    expect(sentModes()?.endpoint_links).toBe(false)
+  })
+
+  it('shows hosts per switch and the shared ports after a test', async () => {
+    vi.mocked(snmpApi.testConnection).mockResolvedValue({
+      data: {
+        connected: true,
+        message: 'Connected — 1/1 target(s) answered, 3 LLDP neighbour(s)',
+        targets: [{ host: '10.0.0.2', ok: true, error: null, name: 'core-sw', neighbours: 3, endpoints: 1 }],
+        shared_ports: [{ switch: 'core-sw', port: 'port 5', macs: 3 }],
+      },
+    } as never)
+    setup()
+    typeTargets('10.0.0.2')
+    fireEvent.click(screen.getByRole('button', { name: /test connection/i }))
+    const list = await screen.findByRole('list', { name: 'Targets' })
+    expect(list).toHaveTextContent('core-sw · 3 LLDP neighbour(s) · 1 host(s) by MAC')
+    expect(screen.getByRole('list', { name: 'Shared ports' })).toHaveTextContent('core-sw port 5 · 3 MACs')
+  })
+
+  it('reports the hosts tied and the ports skipped', async () => {
+    vi.mocked(snmpApi.importToPending).mockResolvedValue({
+      data: {
+        ...FULL, link_count: 6, endpoint_count: 2, endpoints_created: 1,
+        shared_ports: [{ switch: 'core-sw', port: 'port 5', macs: 3 }],
+      },
+    } as never)
+    setup()
+    typeTargets('10.0.0.2')
+    fireEvent.click(importButton())
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
+      'Imported 5 device(s) and 6 link(s) — 4 new, 1 updated, 2 host(s) tied to their port (1 new), ' +
+      '1 shared port(s) skipped',
+    ))
   })
 })

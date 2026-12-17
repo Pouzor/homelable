@@ -4,12 +4,20 @@ import { ImportModalShell } from '@/components/import/ImportModalShell'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { snmpApi, type SnmpConfigData, type SnmpConnection, type SnmpTargetResult } from '@/api/client'
+import {
+  snmpApi,
+  type SnmpConfigData,
+  type SnmpConnection,
+  type SnmpSharedPort,
+  type SnmpTargetResult,
+} from '@/api/client'
 import {
   AUTH_PROTOCOLS,
   DEFAULT_FORM,
+  MAX_MACS_LIMIT,
   PRIV_PROTOCOLS,
   buildCredentials,
+  buildModes,
   parseTargets,
   type AuthProtocol,
   type PrivProtocol,
@@ -35,6 +43,7 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
   const [form, setForm] = useState<Form>(DEFAULT_FORM)
   const [config, setConfig] = useState<SnmpConfigData | null>(null)
   const [results, setResults] = useState<SnmpTargetResult[]>([])
+  const [shared, setShared] = useState<SnmpSharedPort[]>([])
   const [importing, setImporting] = useState(false)
   const connection = useConnectionTest()
 
@@ -64,11 +73,13 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
     targets,
     port: Number(form.port) || 161,
     credentials,
+    modes: buildModes(form),
   })
 
   const handleClose = () => {
     setForm(DEFAULT_FORM)
     setResults([])
+    setShared([])
     connection.reset()
     onClose()
   }
@@ -82,6 +93,7 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
     if (!ready()) return
     const res = await connection.run(async () => (await snmpApi.testConnection(buildPayload())).data)
     setResults(res?.targets ?? [])
+    setShared(res?.shared_ports ?? [])
   }
 
   const handleImport = async () => {
@@ -90,9 +102,16 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
     try {
       const { data } = await snmpApi.importToPending(buildPayload())
       const down = data.targets.filter((t) => !t.ok)
+      const hosts = data.endpoint_count
+        ? `, ${data.endpoint_count} host(s) tied to their port` +
+          (data.endpoints_created ? ` (${data.endpoints_created} new)` : '')
+        : ''
+      const skipped = data.shared_ports.length
+        ? `, ${data.shared_ports.length} shared port(s) skipped`
+        : ''
       const summary =
         `Imported ${data.device_count} device(s) and ${data.link_count} link(s) — ` +
-        `${data.pending_created} new, ${data.pending_updated} updated`
+        `${data.pending_created} new, ${data.pending_updated} updated${hosts}${skipped}`
       if (down.length) {
         toast.warning(`${summary}. No answer from ${down.map((t) => t.host).join(', ')}`)
       } else {
@@ -117,26 +136,96 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
       action={{ label: 'Import to Inventory', onClick: handleImport, disabled: !targets.length }}
       busy={importing}
       wide
-      options={results.length > 0 && (
-        <ul aria-label="Targets" className="space-y-1 rounded-md border border-border bg-background/60 px-3 py-2">
-          {results.map((t) => (
-            <li key={t.host} className="flex items-center gap-2 text-xs">
-              {t.ok
-                ? <CheckCircle2 size={12} className="shrink-0 text-success" />
-                : <XCircle size={12} className="shrink-0 text-destructive" />}
-              <span className="font-mono text-foreground">{t.host}</span>
-              {t.ok
-                ? <span className="text-muted-foreground">{t.name ?? '—'} · {t.neighbours} LLDP neighbour(s)</span>
-                : <span className="text-muted-foreground">{t.error}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
+      options={
+        <>
+          <div className="space-y-2 rounded-md border border-border bg-background/60 px-3 py-2.5">
+            <label className="flex items-start gap-2 text-xs cursor-pointer text-foreground">
+              <input
+                type="checkbox"
+                checked={form.endpoint_links}
+                onChange={(e) => update('endpoint_links', e.target.checked)}
+                aria-label="Hosts from the MAC tables"
+                className="w-3 h-3 mt-0.5 cursor-pointer"
+                style={{ accentColor: ACCENT }}
+              />
+              <span className="min-w-0">
+                Hosts from the MAC tables
+                <span className="block text-muted-foreground/60">
+                  Ties devices that send no LLDP (Pis, NAS, IoT) to the switch port they sit on,
+                  from each switch&apos;s forwarding table and ARP cache.
+                </span>
+              </span>
+            </label>
+            <div className={`flex flex-wrap items-center gap-x-6 gap-y-2 pl-5 ${form.endpoint_links ? '' : 'opacity-50'}`}>
+              <label className="flex items-center gap-1.5 text-xs cursor-pointer text-foreground">
+                <input
+                  type="checkbox"
+                  checked={form.unknown_endpoints}
+                  disabled={!form.endpoint_links}
+                  onChange={(e) => update('unknown_endpoints', e.target.checked)}
+                  aria-label="Add hosts the inventory does not know"
+                  className="w-3 h-3 cursor-pointer"
+                  style={{ accentColor: ACCENT }}
+                />
+                Add hosts the inventory does not know
+                <span className="text-muted-foreground/60">(off: link known ones only)</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-xs text-foreground">
+                Max MACs per port
+                <Input
+                  value={form.max_macs}
+                  onChange={(e) => update('max_macs', e.target.value)}
+                  disabled={!form.endpoint_links}
+                  aria-label="Max MACs per port"
+                  type="number"
+                  min={1}
+                  max={MAX_MACS_LIMIT}
+                  className="h-7 w-16 font-mono text-xs bg-background border-border"
+                />
+              </label>
+            </div>
+          </div>
+          {results.length > 0 && (
+            <ul aria-label="Targets" className="space-y-1 rounded-md border border-border bg-background/60 px-3 py-2">
+              {results.map((t) => (
+                <li key={t.host} className="flex items-center gap-2 text-xs">
+                  {t.ok
+                    ? <CheckCircle2 size={12} className="shrink-0 text-success" />
+                    : <XCircle size={12} className="shrink-0 text-destructive" />}
+                  <span className="font-mono text-foreground">{t.host}</span>
+                  {t.ok
+                    ? (
+                      <span className="text-muted-foreground">
+                        {t.name ?? '—'} · {t.neighbours} LLDP neighbour(s)
+                        {form.endpoint_links && ` · ${t.endpoints} host(s) by MAC`}
+                      </span>
+                    )
+                    : <span className="text-muted-foreground">{t.error}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {shared.length > 0 && (
+            <div className="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+              <span className="block text-warning">Shared ports skipped — an unmanaged switch, an AP or a hypervisor sits behind them:</span>
+              <ul aria-label="Shared ports" className="space-y-0.5">
+                {shared.map((p) => (
+                  <li key={`${p.switch}/${p.port}`} className="text-muted-foreground">
+                    <span className="text-foreground">{p.switch} {p.port}</span> · {p.macs} MACs
+                  </li>
+                ))}
+              </ul>
+              <span className="block text-muted-foreground/60">Raise “Max MACs per port” to link them anyway.</span>
+            </div>
+          )}
+        </>
+      }
       hint={
         <>
           Read-only: LLDP must be on, and SNMP must let this server in. Each switch and the
           devices it sees land in the inventory as pending; approving both ends of a cable draws
-          it, with the ports on the edge.
+          it, with the ports on the edge. Add the router to the list: its ARP cache gives the
+          hosts their address.
         </>
       }
     >

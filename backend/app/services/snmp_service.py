@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 # discovery_source of the inventory rows, and of the links.
 SOURCE = "snmp"
 SOURCE_LINK = "snmp_lldp"
+# A host placed from a switch's MAC table (it sends no LLDP), and its link.
+SOURCE_ENDPOINT = "snmp-endpoint"
+SOURCE_FDB_LINK = "snmp_fdb"
 
 Value = bytes | int | str
 Walk = Mapping[str, Value]
@@ -66,6 +69,16 @@ LLDP_REMOTE = f"{LLDP}.4"
 REM_ENTRY = f"{LLDP}.4.1.1"  # index: timeMark.localPortNum.remIndex
 REM_MAN_ADDR_ENTRY = f"{LLDP}.4.2.1"  # index: timeMark.localPortNum.remIndex.subtype.len.addr…
 
+# Forwarding tables (MAC → bridge port) and the bridge port → ifIndex map.
+DOT1Q_FDB_ENTRY = "1.3.6.1.2.1.17.7.1.2.2.1"  # index: fdbId.mac; 2 port, 3 status
+DOT1D_FDB_ENTRY = "1.3.6.1.2.1.17.4.3.1"  # index: mac; 2 port, 3 status
+DOT1D_BASE_PORT_IFINDEX = "1.3.6.1.2.1.17.1.4.1.2"
+_FDB_PORT, _FDB_STATUS = 2, 3
+_FDB_LEARNED = 3  # other(1) invalid(2) learned(3) self(4) mgmt(5)
+# ARP: the IP-MIB table, then the RFC 1213 one older agents keep.
+ARP_PHYSICAL = "1.3.6.1.2.1.4.35.1.4"  # index: ifIndex.addrType.len.addr…
+ARP_MEDIA = "1.3.6.1.2.1.4.22.1.2"  # index: ifIndex.a.b.c.d
+
 # lldpLocPortTable columns
 _LOC_PORT_ID_SUBTYPE, _LOC_PORT_ID, _LOC_PORT_DESC = 2, 3, 4
 # lldpRemTable columns
@@ -82,6 +95,8 @@ CAP_BRIDGE, CAP_WLAN_AP, CAP_ROUTER, CAP_STATION = 2, 3, 4, 7
 
 # What each walk is capped at: a misbehaving agent must not loop forever.
 _MAX_ROWS = 4096
+# A forwarding table holds a row per MAC per VLAN: allow a busy home network.
+_MAX_FDB_ROWS = 16384
 
 # Linux hosts running lldpd advertise "bridge" (a Proxmox vmbr0) or "router"
 # (ip_forward on): reading those as gear would type a server as a switch.
@@ -166,7 +181,9 @@ def _py(value: Any) -> Value | None:
     return None
 
 
-async def _walk(engine: Any, auth_data: Any, transport: Any, base: str) -> dict[str, Value]:
+async def _walk(
+    engine: Any, auth_data: Any, transport: Any, base: str, max_rows: int = _MAX_ROWS
+) -> dict[str, Value]:
     from pysnmp.hlapi.v3arch import asyncio as hlapi
 
     out: dict[str, Value] = {}
@@ -180,7 +197,7 @@ async def _walk(engine: Any, auth_data: Any, transport: Any, base: str) -> dict[
         hlapi.ObjectType(hlapi.ObjectIdentity(base)),
         lexicographicMode=False,
         lookupMib=False,
-        maxRows=_MAX_ROWS,
+        maxRows=max_rows,
     ):
         if error_indication:
             raise SnmpError(str(error_indication))
@@ -210,8 +227,14 @@ async def walk_target(host: str, port: int, auth: SnmpAuth, *, timeout: float, r
         walk = await _walk(engine, auth_data, transport, SYSTEM)
         if not walk:
             raise SnmpError(f"{host} answered nothing for the system group")
-        for base in (LLDP_LOCAL, LLDP_REMOTE, IF_NAME, IF_DESCR, IF_HIGH_SPEED):
+        for base in (LLDP_LOCAL, LLDP_REMOTE, IF_NAME, IF_DESCR, IF_HIGH_SPEED, DOT1D_BASE_PORT_IFINDEX,
+                     ARP_PHYSICAL, ARP_MEDIA):
             walk.update(await _walk(engine, auth_data, transport, base))
+        # Q-BRIDGE first (per VLAN); plain BRIDGE-MIB only on an agent without it.
+        fdb = await _walk(engine, auth_data, transport, DOT1Q_FDB_ENTRY, _MAX_FDB_ROWS)
+        if not fdb:
+            fdb = await _walk(engine, auth_data, transport, DOT1D_FDB_ENTRY, _MAX_FDB_ROWS)
+        walk.update(fdb)
         return walk
     finally:
         engine.close_dispatcher()
@@ -326,6 +349,8 @@ class Neighbour:
     sys_desc: str | None
     caps: int
     mgmt_ip: str | None
+    # The local port's ifIndex, when it could be resolved.
+    if_index: int | None = None
 
 
 @dataclass
@@ -336,6 +361,18 @@ class TargetView:
     mac: str | None
     caps: int
     neighbours: list[Neighbour]
+    # Learned MAC → ifIndex of the port it sits behind.
+    fdb: dict[str, int] = field(default_factory=dict)
+    # ifIndex → printed name / speed, for the ports in ``fdb``.
+    port_names: dict[int, str] = field(default_factory=dict)
+    port_speeds: dict[int, str | None] = field(default_factory=dict)
+    # MAC → IPv4 from the agent's ARP table.
+    arp: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def uplink_ports(self) -> set[int]:
+        """Ports with an LLDP neighbour: what sits behind them is someone else's."""
+        return {n.if_index for n in self.neighbours if n.if_index is not None}
 
 
 def _port_text(subtype: int | None, value: Value | None) -> str | None:
@@ -458,8 +495,19 @@ def parse_target(host: str, walk: Walk) -> TargetView:
                 sys_desc=_text(row.get(_REM_SYS_DESC)),
                 caps=_caps(row.get(_REM_SYS_CAP_ENABLED)),
                 mgmt_ip=mgmt_ip,
+                if_index=if_index,
             )
         )
+
+    fdb = _fdb(walk)
+    # A neighbour whose port could not be tied to an ifIndex still marks its
+    # port as an uplink, by name.
+    uplink_names = {n.local_port for n in neighbours if n.if_index is None}
+    port_names: dict[int, str] = {}
+    for if_index in set(fdb.values()):
+        name = _text(if_names.get(if_index)) or _text(if_descrs.get(if_index)) or str(if_index)
+        port_names[if_index] = port_label(name) or name
+    fdb = {mac: idx for mac, idx in fdb.items() if port_names[idx] not in uplink_names}
 
     local_subtype = _int(walk.get(LOC_CHASSIS_SUBTYPE))
     return TargetView(
@@ -469,7 +517,64 @@ def parse_target(host: str, walk: Walk) -> TargetView:
         mac=_mac(walk.get(LOC_CHASSIS_ID)) if local_subtype in (_CHASSIS_MAC, None) else None,
         caps=_caps(walk.get(LOC_SYS_CAP_ENABLED)),
         neighbours=neighbours,
+        fdb=fdb,
+        port_names={idx: port_names[idx] for idx in set(fdb.values())},
+        port_speeds={idx: format_speed(_int(speeds.get(idx))) for idx in set(fdb.values())},
+        arp=_arp(walk),
     )
+
+
+def _mac_from_index(parts: list[int]) -> str | None:
+    if len(parts) != 6 or not all(0 <= p <= 255 for p in parts):
+        return None
+    return normalize_mac(":".join(f"{p:02x}" for p in parts))
+
+
+def _fdb(walk: Walk) -> dict[str, int]:
+    """Learned MACs and the ifIndex of the port each one sits behind.
+
+    The forwarding table names a bridge port; ``dot1dBasePortIfIndex`` turns it
+    into an ifIndex (an agent without that map numbers both the same). Entries
+    the switch did not learn — its own MACs (self), static or management ones —
+    and port 0 (the CPU) are left out.
+    """
+    base_ports = {port: if_index for port, value in _column(walk, DOT1D_BASE_PORT_IFINDEX).items()
+                  if (if_index := _int(value))}
+    out: dict[str, int] = {}
+    for entry, mac_at in ((DOT1Q_FDB_ENTRY, 1), (DOT1D_FDB_ENTRY, 0)):
+        for index, row in _rows(walk, entry).items():
+            port, status = _int(row.get(_FDB_PORT)), _int(row.get(_FDB_STATUS))
+            mac = _mac_from_index(list(index[mac_at:]))
+            if not mac or not port or (status is not None and status != _FDB_LEARNED):
+                continue
+            if_index = base_ports.get(port, port if not base_ports else None)
+            if if_index is not None:
+                out.setdefault(mac, if_index)
+    return out
+
+
+def _arp(walk: Walk) -> dict[str, str]:
+    """MAC → IPv4 from the agent's ARP cache (IP-MIB, then RFC 1213)."""
+    out: dict[str, str] = {}
+    tables = ((ARP_PHYSICAL, 3), (ARP_MEDIA, 1))  # where the address starts in the index
+    for column, start in tables:
+        prefix = f"{column}."
+        for oid, value in walk.items():
+            if not oid.startswith(prefix):
+                continue
+            mac = _mac(value)
+            if not mac or mac in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+                continue
+            try:
+                parts = [int(p) for p in oid[len(prefix):].split(".")]
+            except ValueError:
+                continue
+            if column == ARP_PHYSICAL and (len(parts) < 3 or parts[1] != 1 or parts[2] != 4):
+                continue  # IPv4 only
+            octets = parts[start:]
+            if len(octets) == 4:
+                out.setdefault(mac, ".".join(str(o) for o in octets))
+    return out
 
 
 # --- Inventory --------------------------------------------------------------------
@@ -521,9 +626,24 @@ class SnmpInventory:
     links: list[dict[str, Any]]
     # The ieee of each target that answered, in the order given.
     target_ieees: list[str]
+    # Hosts placed from the MAC tables: matched to the inventory, not imported
+    # as-is (see the route). Each carries ``switch`` / ``port`` for its link.
+    endpoints: list[dict[str, Any]] = field(default_factory=list)
+    endpoint_links: list[dict[str, Any]] = field(default_factory=list)
+    # Ports with more MACs than ``max_macs``: an unmanaged switch, an AP or a
+    # hypervisor behind them, so nothing is linked there.
+    shared_ports: list[dict[str, Any]] = field(default_factory=list)
+    # Target ieee → endpoints placed on it.
+    endpoint_counts: dict[str, int] = field(default_factory=dict)
 
 
-def build_inventory(views: list[TargetView], known_router_macs: Iterable[str] = ()) -> SnmpInventory:
+def build_inventory(
+    views: list[TargetView],
+    known_router_macs: Iterable[str] = (),
+    *,
+    endpoint_links: bool = True,
+    max_macs: int = 1,
+) -> SnmpInventory:
     """Devices and oriented links from the targets that answered.
 
     A neighbour that is itself a target resolves to the target (by MAC, then by
@@ -622,7 +742,76 @@ def build_inventory(views: list[TargetView], known_router_macs: Iterable[str] = 
             "speed": next((o.speed for o in mine if o.speed), None),
         })
 
-    return SnmpInventory(devices=list(devices.values()), links=links, target_ieees=target_keys)
+    inventory = SnmpInventory(devices=list(devices.values()), links=links, target_ieees=target_keys)
+    if endpoint_links:
+        _place_endpoints(inventory, views, max_macs)
+    return inventory
+
+
+def _place_endpoints(inventory: SnmpInventory, views: list[TargetView], max_macs: int) -> None:
+    """Hosts that send no LLDP, placed from the switches' MAC tables.
+
+    A MAC shows on every switch along its path, so each one is kept on the port
+    that holds the fewest MACs (ties: the target listed first): the access port.
+    Uplinks (a port with an LLDP neighbour) never place anything. A port holding
+    more than ``max_macs`` is reported and skipped: whatever sits behind it (an
+    unmanaged switch, an AP, a hypervisor's guests) cannot be told apart.
+    """
+    known = {d["mac"] for d in inventory.devices if d.get("mac")}
+    labels = {d["ieee_address"]: d["label"] for d in inventory.devices}
+    arp: dict[str, str] = {}
+    for view in views:
+        for mac, ip in view.arp.items():
+            arp.setdefault(mac, ip)
+
+    port_macs: dict[tuple[int, int], set[str]] = {}
+    for t, view in enumerate(views):
+        uplinks = view.uplink_ports
+        for mac, if_index in view.fdb.items():
+            if if_index not in uplinks:
+                port_macs.setdefault((t, if_index), set()).add(mac)
+
+    best: dict[str, tuple[int, int, int]] = {}  # mac → (count, target, ifIndex)
+    for (t, if_index), macs in port_macs.items():
+        for mac in macs:
+            candidate = (len(macs), t, if_index)
+            if mac not in best or candidate < best[mac]:
+                best[mac] = candidate
+
+    shared: set[tuple[int, int]] = set()
+    for mac, (count, t, if_index) in sorted(best.items()):
+        if mac in known:
+            continue
+        view, key = views[t], inventory.target_ieees[t]
+        port = view.port_names.get(if_index, f"port {if_index}")
+        if count > max_macs:
+            shared.add((t, if_index))
+            continue
+        address = arp.get(mac)
+        endpoint_key = f"snmp-{mac}"
+        inventory.endpoints.append({
+            "ieee_address": endpoint_key,
+            "mac": mac,
+            "ip": address,
+            "label": address or mac,
+            "source": SOURCE_ENDPOINT,
+            "properties": [_prop("Switch port", f"{labels[key]} {port}", "Cable")],
+        })
+        inventory.endpoint_links.append({
+            "source": key,
+            "target": endpoint_key,
+            "edge_type": "ethernet",
+            "label": port,
+            "speed": view.port_speeds.get(if_index),
+        })
+        inventory.endpoint_counts[key] = inventory.endpoint_counts.get(key, 0) + 1
+
+    for t, if_index in sorted(shared):
+        inventory.shared_ports.append({
+            "switch": labels[inventory.target_ieees[t]],
+            "port": views[t].port_names.get(if_index, f"port {if_index}"),
+            "macs": len(port_macs[(t, if_index)]),
+        })
 
 
 def orient(
@@ -711,6 +900,7 @@ class TargetStatus:
     error: str | None = None
     name: str | None = None
     neighbours: int = 0
+    endpoints: int = 0
 
 
 @dataclass
@@ -727,6 +917,8 @@ async def fetch_snmp_inventory(
     timeout: float,
     retries: int,
     known_router_macs: Iterable[str] = (),
+    endpoint_links: bool = True,
+    max_macs: int = 1,
     concurrency: int = 4,
 ) -> SnmpFetch:
     """Walk every host and build the inventory from those that answered.
@@ -748,12 +940,22 @@ async def fetch_snmp_inventory(
 
     results = await asyncio.gather(*(one(h) for h in hosts))
     views = [r for r in results if isinstance(r, TargetView)]
+    if not views:
+        raise SnmpError(
+            "No SNMP target answered: "
+            + "; ".join(f"{r.host}: {r.error}" for r in results if isinstance(r, TargetStatus))
+        )
+    inventory = build_inventory(views, known_router_macs, endpoint_links=endpoint_links, max_macs=max_macs)
+    placed = {
+        view.host: inventory.endpoint_counts.get(key, 0)
+        for view, key in zip(views, inventory.target_ieees, strict=True)
+    }
     statuses = [
         r
         if isinstance(r, TargetStatus)
-        else TargetStatus(host=r.host, ok=True, name=r.sys_name, neighbours=len(r.neighbours))
+        else TargetStatus(
+            host=r.host, ok=True, name=r.sys_name, neighbours=len(r.neighbours), endpoints=placed[r.host]
+        )
         for r in results
     ]
-    if not views:
-        raise SnmpError("No SNMP target answered: " + "; ".join(f"{s.host}: {s.error}" for s in statuses))
-    return SnmpFetch(inventory=build_inventory(views, known_router_macs), targets=statuses)
+    return SnmpFetch(inventory=inventory, targets=statuses)

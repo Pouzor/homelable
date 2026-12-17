@@ -1,8 +1,8 @@
 # SNMP / LLDP Import
 
-Reads the **LLDP neighbour table** of your switches over **SNMP** and answers
-"what is plugged into which port". Each switch and every device it sees land in
-the Device Inventory, together with the cables between them. Approve both ends
+Reads the **LLDP neighbour table** and the **MAC table** of your switches over
+**SNMP** and answers "what is plugged into which port". Each switch and every
+device it sees land in the Device Inventory, together with the cables between them. Approve both ends
 of a cable onto a canvas and the edge is drawn, labelled with the port at each
 end and the link speed.
 
@@ -42,13 +42,18 @@ SNMP. A timeout means the community, the version or the access list is wrong.
 **Import → SNMP / LLDP**, then:
 
 - **Switches** - one host or IP per line (up to 32). The order does not matter.
+  Add your router if it answers SNMP: its ARP cache gives the hosts their address.
 - **Port** - 161 unless you moved it.
 - **Version** - v2c with a community, or v3 with a user, an auth protocol and
   password (SHA-256 by default) and a privacy protocol and password (AES by
   default; pick `none` for authNoPriv).
 
+- **Hosts from the MAC tables** (on by default) - see below. **Add hosts the
+  inventory does not know** (off by default) and **Max MACs per port** (1) tune it.
+
 **Test Connection** walks every switch and lists how each one answered: its
-name and its number of LLDP neighbours, or why it did not answer. **Import to
+name, its number of LLDP neighbours and of hosts placed by MAC, or why it did
+not answer. It also lists the shared ports it skipped. **Import to
 Inventory** does the same, then writes the result. A switch that does not
 answer does not stop the others. It is reported, and the cables it reported
 last time are kept.
@@ -64,6 +69,8 @@ Each run appears in **Scan History** as an SNMP run.
 - **Each LLDP neighbour**: other switches, APs, routers, and servers running
   lldpd. Each one gets the name, MAC and management address it advertises,
   plus a hidden **Switch port** property such as `desk-sw ether2`.
+- **Hosts that send no LLDP** (Raspberry Pis, NAS boxes, printers, IoT): see
+  [Hosts from the MAC tables](#hosts-from-the-mac-tables).
 - **One link per cable**, from the end nearer your router to the other end.
   It is labelled with both ports (`port 3 → sfp1`) and carries the speed the
   switch reports for its port (`10 Gbps`). Two cables between the same pair of
@@ -81,6 +88,30 @@ address, so a machine an IP scan, Proxmox or UniFi found first stays one row.
 It keeps its name and type, and only gains the SNMP link and properties.
 
 Everything lands as *pending*; nothing reaches a canvas until you approve it.
+
+### Hosts from the MAC tables
+
+Most machines never send LLDP. Each switch still knows which MAC address sits
+behind which port: its forwarding table (Q-BRIDGE-MIB, or BRIDGE-MIB on older
+agents). The ARP caches of the listed devices then give each MAC its address.
+
+- A MAC shows on every switch on its way, so it is placed on the port that
+  holds the **fewest MACs**: its access port.
+- A port with an LLDP neighbour is an uplink: nothing behind it is placed there.
+  Wi-Fi clients stay off the AP's switch port, and VMs stay off their
+  hypervisor's port. The Proxmox and Unraid imports already link guests to
+  their host.
+- A port with more MACs than **Max MACs per port** (default 1) is **shared**:
+  an unmanaged switch, an AP without LLDP, or a hypervisor. It is skipped and
+  listed. Raise the limit to link every host behind it to that port anyway.
+- By default a host is only linked when the inventory **already knows it**:
+  matched by MAC, or by the address the ARP cache gives it when that row holds
+  no other MAC. The row keeps its name and type, and gains a **Switch port**
+  property and the link. Tick **Add hosts the inventory does not know** to also
+  create pending rows, named by address, for the rest. A busy network has many
+  phones and guests, which is why this is off by default.
+
+A host that moved to another port is relinked on the next import.
 
 ### Which way the links point
 
@@ -119,9 +150,9 @@ The app never writes the credential anywhere, and no API returns it.
 
 ## Not covered (yet)
 
-- **Devices that do not speak LLDP** (most Raspberry Pis, NAS boxes, IoT, phones):
-  they need the switch's MAC table and the router's ARP table, which come in a
-  later release.
+- Hosts behind an **unmanaged switch** get no port of their own: that switch is
+  invisible to SNMP. Its port is reported as shared.
+- Cisco's per-VLAN MAC tables (`community@vlan`) are not read.
 - **Scheduled re-import** and updating the edges already on a canvas when a
   cable moves.
 - CDP and other vendor-only neighbour protocols, LLDP-V2-MIB, and SNMPv1.
@@ -138,6 +169,8 @@ The app never writes the credential anywhere, and no API returns it.
 | Connected, 0 LLDP neighbours | LLDP is off, or nothing LLDP-capable is plugged in. |
 | A port shows as `port 12` | The switch names its ports with bare numbers (HP, Netgear). |
 | A neighbour appears twice | It advertises a different chassis id to different switches. Merge the two rows in the inventory. |
+| A host is not linked | It is not in the inventory yet (run an IP scan, or tick **Add hosts the inventory does not know**), or its port is shared. |
+| Hosts have no address | No listed device has them in its ARP cache: add the router to the list. |
 
 A switch that gives odd results helps everyone when its walk is shared. Run the
 commands below and attach the output to an issue, with addresses and names
@@ -147,4 +180,6 @@ replaced:
 snmpwalk -On -v2c -c <community> <switch-ip> 1.0.8802.1.1.2 > lldp.walk
 snmpwalk -On -v2c -c <community> <switch-ip> 1.3.6.1.2.1.31.1.1.1 > ifx.walk
 snmpwalk -On -v2c -c <community> <switch-ip> 1.3.6.1.2.1.1 > system.walk
+snmpwalk -On -v2c -c <community> <switch-ip> 1.3.6.1.2.1.17 > bridge.walk     # MAC table
+snmpwalk -On -v2c -c <community> <router-ip> 1.3.6.1.2.1.4.35 > arp.walk
 ```

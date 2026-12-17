@@ -89,7 +89,7 @@ def _edge_shape(discovery_source: str | None) -> tuple[str, str, str]:
         return "virtual", "bottom", "top"
     if discovery_source == "proxmox_cluster":
         return "cluster", "right", "left"
-    if discovery_source in ("unifi_uplink", "snmp_lldp"):
+    if discovery_source in ("unifi_uplink", "snmp_lldp", "snmp_fdb"):
         # A switch-port cable; the link's own edge_type (ethernet / fibre /
         # wifi) overrides this.
         return "ethernet", "bottom", "top"

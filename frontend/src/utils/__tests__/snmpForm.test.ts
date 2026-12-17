@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { DEFAULT_FORM, buildCredentials, parseTargets } from '../snmpForm'
+import { DEFAULT_FORM, buildCredentials, buildModes, parseTargets } from '../snmpForm'
 
 describe('parseTargets', () => {
   it('splits on lines, commas, semicolons and spaces, and drops repeats', () => {
@@ -44,5 +44,25 @@ describe('buildCredentials', () => {
   it('ignores a community typed before switching to v3', () => {
     expect(buildCredentials({ ...DEFAULT_FORM, version: '3', community: 'x', v3_user: 'u' })?.community)
       .toBeUndefined()
+  })
+})
+
+describe('buildModes', () => {
+  it('links known hosts on single-MAC ports by default', () => {
+    expect(buildModes(DEFAULT_FORM)).toEqual({
+      endpoint_links: true, unknown_endpoints: false, edge_port_max_macs: 1,
+    })
+  })
+
+  it('clamps the MAC limit to 1–64 and falls back to 1 on garbage', () => {
+    expect(buildModes({ ...DEFAULT_FORM, max_macs: '0' }).edge_port_max_macs).toBe(1)
+    expect(buildModes({ ...DEFAULT_FORM, max_macs: '500' }).edge_port_max_macs).toBe(64)
+    expect(buildModes({ ...DEFAULT_FORM, max_macs: '3.7' }).edge_port_max_macs).toBe(3)
+    expect(buildModes({ ...DEFAULT_FORM, max_macs: 'abc' }).edge_port_max_macs).toBe(1)
+  })
+
+  it('never asks to create hosts when the MAC tables are off', () => {
+    expect(buildModes({ ...DEFAULT_FORM, endpoint_links: false, unknown_endpoints: true }).unknown_endpoints)
+      .toBe(false)
   })
 })

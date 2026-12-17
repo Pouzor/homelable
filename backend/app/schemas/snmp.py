@@ -23,6 +23,25 @@ class SnmpCredentials(BaseModel):
     v3_priv_key: str | None = None
 
 
+class SnmpImportModes(BaseModel):
+    """What to do beyond the LLDP neighbours, which are always read."""
+
+    endpoint_links: bool = Field(
+        True, description="Place hosts that send no LLDP from the switches' MAC tables"
+    )
+    unknown_endpoints: bool = Field(
+        False, description="Also add MAC-table hosts the inventory does not know yet (off: link known ones only)"
+    )
+    edge_port_max_macs: int = Field(
+        1, ge=1, le=64, description="A port with more MACs than this is shared (unmanaged switch, AP) and skipped"
+    )
+
+
+def _default_modes() -> SnmpImportModes:
+    """Link the hosts the inventory knows, on ports holding a single MAC."""
+    return SnmpImportModes(endpoint_links=True, unknown_endpoints=False, edge_port_max_macs=1)
+
+
 class SnmpConnectionRequest(BaseModel):
     targets: list[str] = Field(
         ..., min_length=1, description="Switches / routers to walk, one host or IP each"
@@ -31,6 +50,7 @@ class SnmpConnectionRequest(BaseModel):
     credentials: SnmpCredentials | None = Field(
         None, description="Omit to use the server's SNMP credential (only for its SNMP_HOSTS)"
     )
+    modes: SnmpImportModes = Field(default_factory=_default_modes)
 
     @field_validator("targets")
     @classmethod
@@ -52,12 +72,23 @@ class SnmpTargetResult(BaseModel):
     error: str | None = None
     name: str | None = None
     neighbours: int = 0
+    # Hosts placed on this switch from its MAC table.
+    endpoints: int = 0
+
+
+class SnmpSharedPort(BaseModel):
+    """A port skipped for holding more MACs than the limit."""
+
+    switch: str
+    port: str
+    macs: int
 
 
 class SnmpTestConnectionResponse(BaseModel):
     connected: bool
     message: str
     targets: list[SnmpTargetResult] = Field(default_factory=list)
+    shared_ports: list[SnmpSharedPort] = Field(default_factory=list)
 
 
 class SnmpImportResponse(BaseModel):
@@ -65,7 +96,11 @@ class SnmpImportResponse(BaseModel):
     pending_created: int
     pending_updated: int
     link_count: int
+    # MAC-table hosts linked to a switch port (existing rows, or new ones when asked).
+    endpoint_count: int = 0
+    endpoints_created: int = 0
     targets: list[SnmpTargetResult] = Field(default_factory=list)
+    shared_ports: list[SnmpSharedPort] = Field(default_factory=list)
 
 
 class SnmpConfig(BaseModel):

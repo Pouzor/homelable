@@ -17,15 +17,19 @@ from app.schemas.snmp import (
     SnmpConnectionRequest,
     SnmpCredentials,
     SnmpImportResponse,
+    SnmpSharedPort,
     SnmpTargetResult,
     SnmpTestConnectionResponse,
 )
 from app.services.credentials import CredentialErrors, resolve_credential
+from app.services.discovery_sources import add_source
 from app.services.import_runs import Devices, Importer
 from app.services.inventory_sync import find_device_for
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
 from app.services.snmp_service import (
     SOURCE,
+    SOURCE_ENDPOINT,
+    SOURCE_FDB_LINK,
     SOURCE_LINK,
     SnmpAuth,
     SnmpError,
@@ -33,6 +37,7 @@ from app.services.snmp_service import (
     TargetStatus,
     fetch_snmp_inventory,
 )
+from app.services.zigbee_service import merge_zigbee_properties
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -46,8 +51,10 @@ IMPORTER = Importer(
 
 # A device with a MAC is matched on it; one an agent only knows by address
 # (no MAC chassis id) on the address, so an IP-scanned row is not doubled.
-_UPSERT_MAC = UpsertSpec(source=SOURCE, sources=frozenset({SOURCE}))
-_UPSERT_IP = UpsertSpec(source=SOURCE, sources=frozenset({SOURCE}), match="ip")
+_SOURCES = frozenset({SOURCE, SOURCE_ENDPOINT})
+_UPSERT_MAC = UpsertSpec(source=SOURCE, sources=_SOURCES)
+_UPSERT_IP = UpsertSpec(source=SOURCE, sources=_SOURCES, match="ip")
+_UPSERT_ENDPOINT = UpsertSpec(source=SOURCE_ENDPOINT, sources=_SOURCES)
 
 _CREDENTIAL_ERRORS = CredentialErrors(
     other_target=(
@@ -148,6 +155,8 @@ async def _fetch(db: AsyncSession, payload: SnmpConnectionRequest, auth: SnmpAut
         timeout=settings.snmp_timeout,
         retries=settings.snmp_retries,
         known_router_macs=await _known_router_macs(db),
+        endpoint_links=payload.modes.endpoint_links,
+        max_macs=payload.modes.edge_port_max_macs,
     )
 
 
@@ -155,12 +164,61 @@ def _target_results(statuses: list[TargetStatus]) -> list[SnmpTargetResult]:
     return [SnmpTargetResult(**vars(s)) for s in statuses]
 
 
-async def _replace_links(db: AsyncSession, fetched: SnmpFetch) -> int:
-    """Rewrite the links the answering targets report.
+def _shared_ports(fetched: SnmpFetch) -> list[SnmpSharedPort]:
+    return [SnmpSharedPort(**p) for p in fetched.inventory.shared_ports]
+
+
+async def _attach_endpoints(
+    db: AsyncSession, fetched: SnmpFetch, *, create_unknown: bool
+) -> tuple[dict[str, str], int]:
+    """Tie each MAC-table host to its inventory row; return key → the row's ieee, and rows created.
+
+    A host is matched by MAC, then by the address the ARP table gives it — only
+    when that row holds no other MAC, as a DHCP lease moves. A matched row keeps
+    its own description: it gains the SNMP id (so a link can name it), the
+    address or MAC it lacked, and a **Switch port** property. A host nothing
+    knows is skipped unless ``create_unknown``: a full MAC table is mostly
+    phones and guests.
+    """
+    real: dict[str, str] = {}
+    created = 0
+    for dev in fetched.inventory.endpoints:
+        key, mac, address = dev["ieee_address"], dev["mac"], dev.get("ip")
+        row = await find_device_for(db, ip=None, mac=mac, ieee=key)
+        if row is None and address:
+            by_ip = await find_device_for(db, ip=address, mac=None, ieee=None)
+            if by_ip is not None and by_ip.mac in (None, mac):
+                row = by_ip
+        if row is None:
+            if not create_unknown:
+                continue
+            created += (await upsert_inventory(db, _UPSERT_ENDPOINT, [dev])).created
+            row = await find_device_for(db, ip=None, mac=mac, ieee=key)
+        else:
+            row.ieee_address = row.ieee_address or key
+            row.mac = row.mac or mac
+            row.ip = row.ip or address
+            row.discovery_sources = add_source(
+                add_source(row.discovery_sources, row.discovery_source), SOURCE_ENDPOINT
+            )
+            row.properties = merge_zigbee_properties(list(row.properties or []), dev["properties"])
+            await db.flush()
+        if row is not None and row.ieee_address:
+            real[key] = row.ieee_address
+    await db.commit()
+    return real, created
+
+
+async def _replace_links(
+    db: AsyncSession, fetched: SnmpFetch, endpoints: dict[str, str] | None
+) -> tuple[int, int]:
+    """Rewrite the links the answering targets report: (LLDP links, MAC-table links).
 
     Links are keyed by the IEEE each row actually holds (a switch an IP scan or
     UniFi found first keeps its own). Only links touching a target that answered
     are wiped, so a switch that was down keeps the links it reported last time.
+    MAC-table links are only rewritten when this run read the MAC tables
+    (``endpoints`` is not None).
     """
     inventory = fetched.inventory
     real: dict[str, str] = {}
@@ -172,45 +230,59 @@ async def _replace_links(db: AsyncSession, fetched: SnmpFetch) -> int:
             real[dev["ieee_address"]] = row.ieee_address
     answered = [real[k] for k in inventory.target_ieees if k in real]
     if not answered:
-        return 0
+        return 0, 0
 
+    kinds = [SOURCE_LINK] if endpoints is None else [SOURCE_LINK, SOURCE_FDB_LINK]
     await db.execute(
         sa_delete(InventoryDeviceLink).where(
-            InventoryDeviceLink.discovery_source == SOURCE_LINK,
+            InventoryDeviceLink.discovery_source.in_(kinds),
             or_(InventoryDeviceLink.source_ieee.in_(answered), InventoryDeviceLink.target_ieee.in_(answered)),
         )
     )
-    recorded = 0
-    for link in inventory.links:
-        parent, child = real.get(link["source"]), real.get(link["target"])
-        if not (parent and child) or parent == child:
-            continue
-        db.add(
-            InventoryDeviceLink(
-                source_ieee=parent,
-                target_ieee=child,
-                discovery_source=SOURCE_LINK,
-                edge_type=link["edge_type"],
-                label=link["label"],
-                speed=link["speed"],
+    batches = [(SOURCE_LINK, inventory.links, real)]
+    if endpoints is not None:
+        batches.append((SOURCE_FDB_LINK, inventory.endpoint_links, {**real, **endpoints}))
+    recorded = [0, 0]
+    for slot, (kind, links, ieees) in enumerate(batches):
+        for link in links:
+            parent, child = ieees.get(link["source"]), ieees.get(link["target"])
+            if not (parent and child) or parent == child:
+                continue
+            db.add(
+                InventoryDeviceLink(
+                    source_ieee=parent,
+                    target_ieee=child,
+                    discovery_source=kind,
+                    edge_type=link["edge_type"],
+                    label=link["label"],
+                    speed=link["speed"],
+                )
             )
-        )
-        recorded += 1
+            recorded[slot] += 1
     await db.commit()
-    return recorded
+    return recorded[0], recorded[1]
 
 
-async def _persist(db: AsyncSession, fetched: SnmpFetch) -> SnmpImportResponse:
+async def _persist(db: AsyncSession, fetched: SnmpFetch, payload: SnmpConnectionRequest) -> SnmpImportResponse:
     devices = fetched.inventory.devices
     by_mac = await upsert_inventory(db, _UPSERT_MAC, [d for d in devices if d.get("mac")])
     by_ip = await upsert_inventory(db, _UPSERT_IP, [d for d in devices if not d.get("mac")])
-    links = await _replace_links(db, fetched)
+    endpoints: dict[str, str] | None = None
+    created = 0
+    if payload.modes.endpoint_links:
+        endpoints, created = await _attach_endpoints(
+            db, fetched, create_unknown=payload.modes.unknown_endpoints
+        )
+    lldp_links, fdb_links = await _replace_links(db, fetched, endpoints)
     return SnmpImportResponse(
         device_count=len(devices),
         pending_created=by_mac.created + by_ip.created,
         pending_updated=by_mac.updated + by_ip.updated,
-        link_count=links,
+        link_count=lldp_links + fdb_links,
+        endpoint_count=fdb_links,
+        endpoints_created=created,
         targets=_target_results(fetched.targets),
+        shared_ports=_shared_ports(fetched),
     )
 
 
@@ -230,7 +302,12 @@ async def test_connection_endpoint(
     message = f"Connected — {len(ok)}/{len(fetched.targets)} target(s) answered, {neighbours} LLDP neighbour(s)"
     if ok and neighbours == 0:
         message += " — is LLDP enabled on the switch?"
-    return SnmpTestConnectionResponse(connected=True, message=message, targets=_target_results(fetched.targets))
+    return SnmpTestConnectionResponse(
+        connected=True,
+        message=message,
+        targets=_target_results(fetched.targets),
+        shared_ports=_shared_ports(fetched),
+    )
 
 
 @router.post("/import-pending", response_model=SnmpImportResponse)
@@ -249,7 +326,7 @@ async def import_snmp_pending(
         return result.inventory.devices
 
     async def persist(session: AsyncSession, _devices: list[dict[str, Any]]) -> SnmpImportResponse:
-        return await _persist(session, fetched[0])
+        return await _persist(session, fetched[0], payload)
 
     return await IMPORTER.import_inline(db, target=", ".join(payload.targets), fetch=fetch(), persist=persist)
 

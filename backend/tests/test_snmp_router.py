@@ -356,3 +356,148 @@ async def test_config_shows_the_env_without_its_secret(
     res = await client.get("/api/v1/snmp/config", headers=headers)
     assert res.json() == {"hosts": [CORE_IP], "port": 161, "version": "2c", "credentials_configured": True}
     assert "envsecret" not in res.text
+
+
+# ── Tier 2: hosts from the MAC tables ───────────────────────────────────────
+
+PRINTER = "02:00:00:00:e0:01"
+PI = "02:00:00:00:f0:01"
+NAS = "02:00:00:00:f0:02"
+
+
+def _known(db: AsyncSession, **cols: Any) -> InventoryDevice:
+    row = InventoryDevice(id=str(uuid.uuid4()), status="pending", discovery_source="arp",
+                          discovery_sources=["arp"], **cols)
+    db.add(row)
+    return row
+
+
+async def test_known_hosts_are_tied_to_their_switch_port(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    _known(db_session, mac=PI, ip="192.168.1.60", friendly_name="pi-hole", suggested_type="server")
+    # The NAS was found by address only: the ARP table gives it its MAC.
+    _known(db_session, ip="192.168.1.40", friendly_name="truenas", suggested_type="nas")
+    await db_session.commit()
+
+    res = await _import(client, headers, [CORE_IP, DESK_IP])
+    body = res.json()
+    assert (body["endpoint_count"], body["endpoints_created"], body["link_count"]) == (2, 0, 6)
+    assert body["shared_ports"] == [{"switch": "core-sw", "port": "port 5", "macs": 3}]
+    assert [(t["host"], t["endpoints"]) for t in body["targets"]] == [(CORE_IP, 1), (DESK_IP, 2)]
+
+    rows = await _rows(db_session)
+    pi, nas = rows[PI], rows[NAS]
+    # Their description is theirs; they gain the SNMP id, the source and the port.
+    assert (pi.friendly_name, pi.suggested_type, pi.ieee_address) == ("pi-hole", "server", f"snmp-{PI}")
+    assert set(pi.discovery_sources) == {"arp", "snmp-endpoint"}
+    assert {p["key"]: p["value"] for p in pi.properties}["Switch port"] == "desk-sw ether3"
+    assert (nas.friendly_name, nas.ip) == ("truenas", "192.168.1.40")
+
+    links = await _links(db_session)
+    pi_link = links[(f"snmp-{DESK}", f"snmp-{PI}")]
+    assert (pi_link.discovery_source, pi_link.label, pi_link.speed) == ("snmp_fdb", "ether3", "1 Gbps")
+    assert (f"snmp-{DESK}", f"snmp-{NAS}") in links
+    # The printer is in nobody's inventory: skipped by default.
+    assert PRINTER not in rows
+
+
+async def test_an_address_now_held_by_another_mac_is_not_matched(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    _known(db_session, mac="02:00:00:00:77:77", ip="192.168.1.60", friendly_name="old lease")
+    await db_session.commit()
+    res = await _import(client, headers, [DESK_IP])
+    # 192.168.1.60 is the Pi's address now, but that row holds another MAC.
+    assert res.json()["endpoint_count"] == 0
+    rows = await _rows(db_session)
+    assert rows["02:00:00:00:77:77"].ieee_address is None
+    assert PI not in rows
+
+
+async def test_unknown_hosts_are_created_when_asked(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    res = await _import(client, headers, [CORE_IP, DESK_IP],
+                        modes={"endpoint_links": True, "unknown_endpoints": True, "edge_port_max_macs": 1})
+    body = res.json()
+    assert (body["endpoint_count"], body["endpoints_created"]) == (3, 3)
+    printer = (await _rows(db_session))[PRINTER]
+    assert (printer.friendly_name, printer.ip, printer.status) == ("192.168.1.50", "192.168.1.50", "pending")
+    assert printer.discovery_sources == ["snmp-endpoint"]
+
+    again = (await _import(client, headers, [CORE_IP, DESK_IP],
+                           modes={"unknown_endpoints": True})).json()
+    assert (again["endpoint_count"], again["endpoints_created"]) == (3, 0)
+    assert len([k for k in await _links(db_session) if k[1] == f"snmp-{PRINTER}"]) == 1
+
+
+async def test_turning_endpoints_off_keeps_the_links_already_found(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    _known(db_session, mac=PI, friendly_name="pi")
+    await db_session.commit()
+    await _import(client, headers, [DESK_IP])
+    res = await _import(client, headers, [DESK_IP], modes={"endpoint_links": False})
+    assert (res.json()["endpoint_count"], res.json()["shared_ports"]) == (0, [])
+    assert (f"snmp-{DESK}", f"snmp-{PI}") in await _links(db_session)
+
+
+async def test_a_host_that_moved_port_is_relinked(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _known(db_session, mac=PI, friendly_name="pi")
+    await db_session.commit()
+    await _import(client, headers, [DESK_IP])
+    # The Pi moves from ether3 (bridge port 3) to ether4 (bridge port 4), beside nothing else.
+    walk = load_walk("desk_switch")
+    walk["1.3.6.1.2.1.17.7.1.2.2.1.2.1.2.0.0.0.240.1"] = 4
+    for oid in [o for o in walk if o.endswith(".240.2")]:
+        del walk[oid]
+
+    async def moved(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return walk
+
+    monkeypatch.setattr(snmp_service, "walk_target", moved)
+    await _import(client, headers, [DESK_IP])
+    link = (await _links(db_session))[(f"snmp-{DESK}", f"snmp-{PI}")]
+    assert link.label == "ether4"
+    rows = await _rows(db_session)
+    assert {p["key"]: p["value"] for p in rows[PI].properties}["Switch port"] == "desk-sw ether4"
+
+
+async def test_approving_a_host_draws_its_cable(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    design = Design(id=str(uuid.uuid4()), name="Net")
+    db_session.add(design)
+    _known(db_session, mac=PI, friendly_name="pi")
+    await db_session.commit()
+    await _import(client, headers, [DESK_IP])
+
+    rows = await _rows(db_session)
+    res = await client.post(
+        "/api/v1/scan/pending/bulk-approve",
+        json={"device_ids": [rows[DESK].id, rows[PI].id], "design_id": design.id},
+        headers=headers,
+    )
+    (edge,) = res.json()["edges"]
+    assert (edge["type"], edge["label"], edge["speed"]) == ("ethernet", "ether3", "1 Gbps")
+    assert (edge["source_handle"], edge["target_handle"]) == ("bottom", "top")
+
+
+async def test_test_connection_reports_hosts_and_shared_ports(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    res = await client.post("/api/v1/snmp/test-connection", headers=headers,
+                            json={"targets": [CORE_IP, DESK_IP], "credentials": CREDS})
+    body = res.json()
+    assert [(t["host"], t["endpoints"]) for t in body["targets"]] == [(CORE_IP, 1), (DESK_IP, 2)]
+    assert body["shared_ports"] == [{"switch": "core-sw", "port": "port 5", "macs": 3}]
+    assert (await db_session.execute(select(InventoryDevice))).scalars().all() == []
+
+
+@pytest.mark.parametrize("limit", [0, 65])
+async def test_the_mac_limit_is_bounded(client: AsyncClient, headers: dict, walks: list, limit: int) -> None:
+    res = await _import(client, headers, [CORE_IP], modes={"edge_port_max_macs": limit})
+    assert res.status_code == 422

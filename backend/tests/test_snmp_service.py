@@ -403,3 +403,151 @@ def test_auth_data_maps_v2c_and_v3_levels() -> None:
     assert full.authentication_protocol == hlapi.usmHMAC192SHA256AuthProtocol
     assert full.privacy_protocol == hlapi.usmAesCfb256Protocol
     assert full.security_level == "authPriv"
+
+
+# ── Tier 2: hosts placed from the MAC tables ────────────────────────────────
+#
+# core-sw port 4: printer (alone); port 5: an unmanaged hub with 3 hosts.
+# desk-sw ether3: a Pi; ether4: a NAS (learned in two VLANs). Wi-Fi clients
+# (behind the AP) and VMs (behind pve) only show on LLDP uplinks.
+
+PRINTER = "02:00:00:00:e0:01"
+PI = "02:00:00:00:f0:01"
+NAS = "02:00:00:00:f0:02"
+HUB = ("02:00:00:00:e1:01", "02:00:00:00:e1:02", "02:00:00:00:e1:03")
+
+
+def test_bridge_mib_forwarding_table_keeps_learned_macs_only() -> None:
+    fdb = _view("core_switch", "192.168.1.2").fdb
+    assert fdb[PRINTER] == 4
+    assert {fdb[m] for m in HUB} == {5}
+    assert CORE not in fdb  # self(4) on port 0
+
+
+def test_q_bridge_ports_go_through_the_bridge_port_map() -> None:
+    view = _view("desk_switch", "192.168.1.3")
+    # Bridge ports 3 and 4 are ifIndex 5 (ether3) and 6 (ether4).
+    assert (view.fdb[PI], view.fdb[NAS]) == (5, 6)
+    assert DESK not in view.fdb
+    assert (view.port_names[5], view.port_speeds[6]) == ("ether3", "2.5 Gbps")
+
+
+def test_arp_tables_both_flavours() -> None:
+    assert _view("core_switch", "192.168.1.2").arp == {ROUTER: "192.168.1.1", PRINTER: "192.168.1.50"}
+    # Incomplete (all-zero) and IPv6 entries are skipped.
+    assert _view("desk_switch", "192.168.1.3").arp == {NAS: "192.168.1.40", PI: "192.168.1.60"}
+
+
+def test_hosts_are_placed_on_their_access_port() -> None:
+    inv = _inventory("core_switch", "desk_switch")
+    by_mac = {e["mac"]: e for e in inv.endpoints}
+    assert set(by_mac) == {PRINTER, PI, NAS}
+    assert by_mac[PI]["ip"] == "192.168.1.60"
+    assert {p["key"]: p["value"] for p in by_mac[PI]["properties"]} == {"Switch port": "desk-sw ether3"}
+    links = {(link["source"], link["target"]): link for link in inv.endpoint_links}
+    assert {(k, link["label"], link["speed"]) for k, link in links.items()} == {
+        ((f"snmp-{CORE}", f"snmp-{PRINTER}"), "port 4", "100 Mbps"),
+        ((f"snmp-{DESK}", f"snmp-{PI}"), "ether3", "1 Gbps"),
+        ((f"snmp-{DESK}", f"snmp-{NAS}"), "ether4", "2.5 Gbps"),
+    }
+    assert inv.endpoint_counts == {f"snmp-{CORE}": 1, f"snmp-{DESK}": 2}
+    # The LLDP results are untouched.
+    assert len(inv.links) == 4 and len(inv.devices) == 5
+
+
+def test_nothing_behind_an_uplink_is_placed() -> None:
+    placed = {e["mac"] for e in _inventory("core_switch", "desk_switch").endpoints}
+    wifi_clients = {"02:00:00:00:c1:01", "02:00:00:00:c1:02"}
+    vms = {"02:00:00:00:d1:01", "02:00:00:00:d1:02"}
+    assert not placed & (wifi_clients | vms)
+
+
+def test_a_port_with_several_macs_is_reported_not_linked() -> None:
+    inv = _inventory("core_switch", "desk_switch")
+    assert inv.shared_ports == [{"switch": "core-sw", "port": "port 5", "macs": 3}]
+    assert not {e["mac"] for e in inv.endpoints} & set(HUB)
+
+
+def test_raising_the_limit_places_the_hosts_behind_a_hub() -> None:
+    views = [_view("core_switch", "192.168.1.2")]
+    inv = build_inventory(views, max_macs=3)
+    assert set(HUB) <= {e["mac"] for e in inv.endpoints}
+    assert inv.shared_ports == []
+
+
+def test_endpoint_placement_can_be_turned_off() -> None:
+    inv = build_inventory([_view("core_switch", "192.168.1.2")], endpoint_links=False)
+    assert (inv.endpoints, inv.endpoint_links, inv.shared_ports) == ([], [], [])
+
+
+def _bare_view(host: str, fdb: dict[str, int], name: str) -> snmp_service.TargetView:
+    view = parse_target(host, {"1.3.6.1.2.1.1.5.0": name.encode()})
+    view.mac = f"02:00:00:00:99:0{len(host) % 10}"
+    view.fdb = fdb
+    view.port_names = {idx: f"p{idx}" for idx in set(fdb.values())}
+    return view
+
+
+def test_a_mac_seen_on_two_switches_goes_to_the_narrower_port() -> None:
+    host_mac = "02:00:00:00:aa:01"
+    # sw-a sees it among three MACs on p1 (no LLDP there), sw-b alone on p7.
+    sw_a = _bare_view("10.0.0.2", {host_mac: 1, "02:00:00:00:aa:02": 1, "02:00:00:00:aa:03": 1}, "sw-a")
+    sw_b = _bare_view("10.0.0.33", {host_mac: 7}, "sw-b")
+    inv = build_inventory([sw_a, sw_b])
+    (link,) = (link for link in inv.endpoint_links if link["target"] == f"snmp-{host_mac}")
+    assert (link["source"], link["label"]) == (f"snmp-{sw_b.mac}", "p7")
+
+
+def test_a_tie_goes_to_the_first_target() -> None:
+    host_mac = "02:00:00:00:aa:01"
+    sw_a = _bare_view("10.0.0.2", {host_mac: 1}, "sw-a")
+    sw_b = _bare_view("10.0.0.33", {host_mac: 7}, "sw-b")
+    (link,) = build_inventory([sw_b, sw_a]).endpoint_links
+    assert link["source"] == f"snmp-{sw_b.mac}"
+
+
+def test_a_device_lldp_already_placed_is_not_placed_again() -> None:
+    view = _view("desk_switch", "192.168.1.3")
+    view.fdb[PVE] = 5  # pve's chassis MAC also learned on an access port
+    placed = {e["mac"] for e in build_inventory([view]).endpoints}
+    assert PVE not in placed
+
+
+def test_an_uplink_known_only_by_name_is_still_skipped() -> None:
+    # A neighbour on port 9 with no local port table and no ifName: its port
+    # resolves to no ifIndex, but the forwarding table's port 9 has the same name.
+    walk = {
+        "1.3.6.1.2.1.1.5.0": b"sw",
+        **_remote("0.9.1", chassis_subtype=4, chassis=b"\x02\x00\x00\x00\x00\x09"),
+        "1.3.6.1.2.1.17.4.3.1.2.2.0.0.0.170.1": 9,
+        "1.3.6.1.2.1.17.4.3.1.3.2.0.0.0.170.1": 3,
+    }
+    view = parse_target("sw", walk)
+    assert view.neighbours[0].if_index is None
+    assert view.fdb == {}
+
+
+def test_forwarding_table_without_a_bridge_port_map_uses_the_port_number() -> None:
+    walk = {"1.3.6.1.2.1.17.4.3.1.2.2.0.0.0.170.1": 3, "1.3.6.1.2.1.31.1.1.1.1.3": b"ge3"}
+    view = parse_target("sw", walk)
+    assert view.fdb == {"02:00:00:00:aa:01": 3}
+    assert view.port_names == {3: "ge3"}
+
+
+def test_forwarding_entry_without_status_is_kept_and_bad_status_dropped() -> None:
+    walk = {
+        "1.3.6.1.2.1.17.4.3.1.2.2.0.0.0.170.1": 3,
+        "1.3.6.1.2.1.17.4.3.1.2.2.0.0.0.170.2": 3,
+        "1.3.6.1.2.1.17.4.3.1.3.2.0.0.0.170.2": 2,  # invalid
+    }
+    assert parse_target("sw", walk).fdb == {"02:00:00:00:aa:01": 3}
+
+
+async def test_fetch_counts_hosts_per_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(snmp_service, "walk_target", _fake_walk)
+    fetched = await fetch_snmp_inventory(["192.168.1.2", "192.168.1.3"], 161, AUTH, timeout=1, retries=0)
+    assert [(t.host, t.endpoints) for t in fetched.targets] == [("192.168.1.2", 1), ("192.168.1.3", 2)]
+    off = await fetch_snmp_inventory(
+        ["192.168.1.2"], 161, AUTH, timeout=1, retries=0, endpoint_links=False
+    )
+    assert off.targets[0].endpoints == 0

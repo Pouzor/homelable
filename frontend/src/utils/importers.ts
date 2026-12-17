@@ -165,13 +165,14 @@ export const IMPORTERS: readonly Importer[] = [
     icon: EthernetPort,
     accent: '#a855f7',
     onAccent: '#ffffff',
-    sources: ['snmp'],
-    filterTitle: 'Found through SNMP — switches and their LLDP neighbours',
+    // LLDP gear and the hosts placed from the MAC tables share one bucket.
+    sources: ['snmp', 'snmp-endpoint'],
+    filterTitle: 'Found through SNMP — switches, LLDP neighbours and hosts on their ports',
     tile: {
-      description: 'Walks your switches’ LLDP tables over SNMP: who is plugged into which port, cabled on approve.',
+      description: 'Walks your switches over SNMP — LLDP neighbours and MAC tables: who is plugged into which port.',
       duration: '~2 – 15 s',
       durationNote: 'with the number of switches',
-      imports: ['Switches', 'Neighbours', 'Port links'],
+      imports: ['Switches', 'Neighbours', 'Hosts', 'Port links'],
     },
   },
 ]

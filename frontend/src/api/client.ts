@@ -754,12 +754,30 @@ export interface SnmpCredentials {
   v3_priv_key?: string
 }
 
+/** Beyond the LLDP neighbours, which are always read. */
+export interface SnmpImportModes {
+  /** Place hosts that send no LLDP from the switches' MAC tables. */
+  endpoint_links: boolean
+  /** Also add MAC-table hosts the inventory does not know (off: link known ones only). */
+  unknown_endpoints: boolean
+  /** A port holding more MACs is shared (unmanaged switch, AP) and skipped. 1–64. */
+  edge_port_max_macs: number
+}
+
 export interface SnmpConnection {
   /** Switches / routers to walk, one host or IP each. */
   targets: string[]
   port?: number
   /** Omitted: the server's credential, which it only sends to its SNMP_HOSTS. */
   credentials?: SnmpCredentials
+  modes?: SnmpImportModes
+}
+
+/** A port skipped for holding more MACs than the limit. */
+export interface SnmpSharedPort {
+  switch: string
+  port: string
+  macs: number
 }
 
 /** How one target answered. */
@@ -769,6 +787,8 @@ export interface SnmpTargetResult {
   error: string | null
   name: string | null
   neighbours: number
+  /** Hosts placed on this switch from its MAC table. */
+  endpoints: number
 }
 
 export interface SnmpConfigData {
@@ -783,13 +803,17 @@ export interface SnmpImportResult {
   pending_created: number
   pending_updated: number
   link_count: number
+  /** MAC-table hosts linked to a switch port. */
+  endpoint_count: number
+  endpoints_created: number
   targets: SnmpTargetResult[]
+  shared_ports: SnmpSharedPort[]
 }
 
 /** Only test-connection, import-pending and GET config exist (no auto-sync yet). */
 export const snmpApi = importerApi<{
   connection: SnmpConnection
-  test: ConnectionTestResult & { targets: SnmpTargetResult[] }
+  test: ConnectionTestResult & { targets: SnmpTargetResult[]; shared_ports: SnmpSharedPort[] }
   config: SnmpConfigData
   save: Record<string, never>
   imported: SnmpImportResult
