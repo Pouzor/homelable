@@ -126,12 +126,22 @@ def _resolve_auth(payload: SnmpConnectionRequest) -> SnmpAuth:
     return credential.secret
 
 
+_CANVAS = "canvas"
+# Sources that do not confirm a row's type: SNMP itself, and the ``canvas`` a
+# canvas save appends (a hand-drawn row, born ``canvas``, is let back in below).
+_NOT_VOUCHING = frozenset({None, SOURCE, SOURCE_ENDPOINT, _CANVAS})
+
+
 async def _known_router_macs(db: AsyncSession) -> set[str]:
     """MACs of routers and firewalls something other than SNMP vouches for.
 
     They root the link tree. A row only SNMP has seen is left out: its type is
     our own guess from LLDP capabilities, which a MikroTik switch shares with a
     router, and trusting it would let one import's guess steer the next.
+
+    Saving a canvas that holds the row adds ``canvas`` to its sources, but that
+    vouches for nothing: the node took the guessed type as it was. Only a node
+    drawn by hand (a row born ``canvas``) or another importer counts.
     """
     types = ("router", "firewall")
     rows = await db.execute(
@@ -143,7 +153,9 @@ async def _known_router_macs(db: AsyncSession) -> set[str]:
     for device, placed_type in rows.all():
         if device.suggested_type not in types and placed_type not in types:
             continue
-        sources = {*(device.discovery_sources or []), device.discovery_source} - {None, SOURCE}
+        sources = {*(device.discovery_sources or []), device.discovery_source} - _NOT_VOUCHING
+        if device.discovery_source == _CANVAS:
+            sources.add(_CANVAS)
         if sources and device.mac:
             macs.add(device.mac)
     return macs

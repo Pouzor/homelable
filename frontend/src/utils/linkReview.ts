@@ -32,6 +32,10 @@ export const EMPTY_REVIEW: LinkReview = { add: [], stale: [], changed: [] }
 
 const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`)
 
+/** A label reads "parent port → child port": on an edge drawn the other way
+ *  round, the link's label would read backwards, so only its speed applies. */
+const sameWay = (edge: Edge<EdgeData>, link: DiscoveredLink) => edge.source === link.source
+
 export function reviewCount(review: LinkReview): number {
   return review.add.length + review.stale.length + review.changed.length
 }
@@ -66,9 +70,10 @@ export function reviewLinks(
       continue
     }
     const edge = onPair.find(discovered)
-    if (edge && ((edge.data?.label || null) !== link.label || (edge.data?.speed || null) !== link.speed)) {
-      changed.push({ edge, link })
-    }
+    if (!edge) continue
+    const speedChanged = (edge.data?.speed || null) !== link.speed
+    const labelChanged = sameWay(edge, link) && (edge.data?.label || null) !== link.label
+    if (speedChanged || labelChanged) changed.push({ edge, link })
   }
   const stale = edges.filter((e) =>
     discovered(e) && tracked.has(e.source) && tracked.has(e.target) && !links.has(pairKey(e.source, e.target)),
@@ -93,7 +98,8 @@ export function applyLinkReview(
     .map((e) => {
       const link = relabel.get(e.id)
       if (!link) return e
-      return { ...e, data: { ...e.data, label: link.label ?? undefined, speed: link.speed ?? undefined } as EdgeData }
+      const label = sameWay(e, link) ? link.label ?? undefined : e.data?.label
+      return { ...e, data: { ...e.data, label, speed: link.speed ?? undefined } as EdgeData }
     })
   return applyAutoEdges(nodes, kept, selection.add.map((link) => ({ ...link, id: newId() })))
 }

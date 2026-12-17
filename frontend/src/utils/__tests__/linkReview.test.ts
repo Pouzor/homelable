@@ -54,7 +54,7 @@ describe('reviewLinks', () => {
 
   it('reports a new label or speed on a discovered edge', () => {
     const e = found('e', 'core', 'desk', { label: 'port 2 → ether1', speed: '1 Gbps' })
-    const l = link('desk', 'core', { label: 'port 3 → ether1', speed: '1 Gbps' })
+    const l = link('core', 'desk', { label: 'port 3 → ether1', speed: '1 Gbps' })
     expect(reviewLinks(nodes, [e], data([l])).changed).toEqual([{ edge: e, link: l }])
   })
 
@@ -103,5 +103,24 @@ describe('applyLinkReview', () => {
     const ids = next.edges.map((e) => e.id)
     expect(new Set(ids).size).toBe(2)
     expect(ids.every((id) => id.startsWith('edge-'))).toBe(true)
+  })
+})
+
+describe('a link that now points the other way', () => {
+  // Regression: the tree's root moved between two imports, so the link came
+  // back as openwrt → core with a reversed label on an edge drawn core → openwrt.
+  const edge = found('e', 'core', 'desk', { label: 'port 1 → lan1', speed: '1 Gbps' })
+
+  it('is not proposed for a label that only reads backwards', () => {
+    const l = link('desk', 'core', { label: 'lan1 → port 1', speed: '1 Gbps' })
+    expect(reviewCount(reviewLinks(nodes, [edge], data([l])))).toBe(0)
+  })
+
+  it('still reports a new speed, and applying it keeps the edge label', () => {
+    const l = link('desk', 'core', { label: 'lan1 → port 1', speed: '100 Mbps' })
+    const review = reviewLinks(nodes, [edge], data([l]))
+    expect(review.changed).toEqual([{ edge, link: l }])
+    const next = applyLinkReview(nodes, [edge], review)
+    expect(next.edges[0].data).toMatchObject({ label: 'port 1 → lan1', speed: '100 Mbps' })
   })
 })

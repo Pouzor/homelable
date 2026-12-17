@@ -532,3 +532,33 @@ def test_target_validation_does_not_backtrack() -> None:
         with pytest.raises(ValidationError):
             SnmpConnectionRequest(targets=[bad])
     assert time.perf_counter() - start < 1
+
+
+async def test_a_saved_canvas_does_not_confirm_our_router_guess(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    """Regression: saving a canvas appends ``canvas`` to each placed row's
+    sources, which made the next import treat SNMP's own router guess as
+    confirmed and flip the tree (core → router became router → core)."""
+    await _import(client, headers, [CORE_IP, DESK_IP])
+    router = (await _rows(db_session))[ROUTER]
+    router.discovery_sources = [*router.discovery_sources, "canvas"]  # as a canvas save leaves it
+    router.status = "approved"
+    await db_session.commit()
+
+    await _import(client, headers, [CORE_IP, DESK_IP])
+    links = await _links(db_session)
+    assert (f"snmp-{CORE}", f"snmp-{ROUTER}") in links
+    assert (f"snmp-{ROUTER}", f"snmp-{CORE}") not in links
+
+
+async def test_a_router_drawn_by_hand_roots_the_links(
+    client: AsyncClient, headers: dict, db_session: AsyncSession, walks: list
+) -> None:
+    db_session.add(InventoryDevice(
+        id=str(uuid.uuid4()), ip="192.168.1.1", mac=ROUTER, friendly_name="gw", suggested_type="router",
+        status="approved", discovery_source="canvas", discovery_sources=["canvas"],
+    ))
+    await db_session.commit()
+    await _import(client, headers, [CORE_IP, DESK_IP])
+    assert (f"snmp-{ROUTER}", f"snmp-{CORE}") in await _links(db_session)
