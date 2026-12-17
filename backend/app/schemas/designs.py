@@ -55,3 +55,24 @@ class DesignResponse(BaseModel):
     text_count: int | None = None
 
     model_config = {"from_attributes": True}
+
+
+class DiscoveredLink(BaseModel):
+    """A discovered link between two nodes of one design, shaped as its edge would be."""
+
+    source: str
+    target: str
+    discovery_source: str
+    type: str
+    source_handle: str
+    target_handle: str
+    label: str | None = None
+    speed: str | None = None
+
+
+class DiscoveredLinksResponse(BaseModel):
+    links: list[DiscoveredLink]
+    # Nodes an import can name; only an edge between two of them can be stale.
+    tracked_nodes: list[str]
+    # The link kinds compared: an edge from any other source is left alone.
+    sources: list[str]

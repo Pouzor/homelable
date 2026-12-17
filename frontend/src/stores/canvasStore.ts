@@ -12,6 +12,7 @@ import {
 } from '@xyflow/react'
 import type { NodeData, EdgeData, NodeType, EdgeType, NodeTypeStyle, EdgeTypeStyle, CustomStyleDef, ServiceStatus, FloorMapConfig } from '@/types'
 import { generateUUID } from '@/utils/uuid'
+import { applyLinkReview, reviewCount, type LinkReview } from '@/utils/linkReview'
 import { normalizeHandle, removedHandleIds, handleCountField, sideDefault, handleId, prunePortLabels, SIDES } from '@/utils/handleUtils'
 import { applyOpacity } from '@/utils/colorUtils'
 import { readHideIp, writeHideIp } from '@/utils/ipDisplay'
@@ -326,6 +327,8 @@ interface CanvasState {
   updateEdge: (id: string, data: Partial<EdgeData>) => void
   reconnectEdge: (id: string, connection: Connection) => void
   deleteEdge: (id: string) => void
+  /** Apply the ticked part of a link review. Undoable; the user still saves. */
+  applyLinkReview: (selection: LinkReview) => void
   setProxmoxContainerMode: (proxmoxId: string, enabled: boolean) => void
   setNodeZIndex: (id: string, zIndex: number) => void
   setNodeSize: (id: string, size: { width?: number; height?: number }) => void
@@ -823,6 +826,17 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       edges: state.edges.filter((e) => e.id !== id),
       hasUnsavedChanges: true,
     })),
+
+  applyLinkReview: (selection) =>
+    set((state) => {
+      if (reviewCount(selection) === 0) return state
+      return {
+        ...applyLinkReview(state.nodes, state.edges, selection),
+        past: [...state.past.slice(-49), { nodes: state.nodes, edges: state.edges }],
+        future: [],
+        hasUnsavedChanges: true,
+      }
+    }),
 
   setProxmoxContainerMode: (proxmoxId, enabled) =>
     set((state) => {

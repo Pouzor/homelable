@@ -96,6 +96,14 @@ CASES = [
         {"include_shared": True, "tags": ["server"]},
         {"tailscale_include_shared": True, "tailscale_tag_filter": ["tag:server"]},
     ),
+    Case(
+        "snmp",
+        {"snmp_hosts": ["sw1.lan"], "snmp_version": "2c", "snmp_community": "snmp-s3cret"},
+        "sw1.lan",
+        ("snmp-s3cret",),
+        {"modes": {"endpoint_links": True, "unknown_endpoints": True, "edge_port_max_macs": 2}},
+        {"snmp_import_unknown_endpoints": True, "snmp_import_edge_port_max_macs": 2},
+    ),
 ]
 BY_KIND = pytest.mark.parametrize("case", CASES, ids=[c.kind for c in CASES])
 

@@ -72,3 +72,14 @@ describe('ImportSourceModal', () => {
     expect(img.nextElementSibling).not.toHaveAttribute('hidden')
   })
 })
+
+describe('ImportSourceModal — SNMP', () => {
+  it('draws the SNMP glyph without fetching a logo, and reports the pick', () => {
+    const { onPick } = setup()
+    const tile = screen.getByLabelText('Import from SNMP / LLDP')
+    expect(tile.querySelector('img')).toBeNull()
+    expect(tile.querySelector('svg')).not.toBeNull()
+    fireEvent.click(tile)
+    expect(onPick).toHaveBeenCalledExactlyOnceWith('snmp')
+  })
+})

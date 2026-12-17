@@ -518,6 +518,28 @@ export const designsApi = {
   delete: (id: string) => api.delete(`/designs/${id}`),
   /** Set the canvas list order; `ids` must name every design once. */
   reorder: (ids: string[]) => api.put('/designs/order', { ids }),
+  /** The SNMP links joining two nodes of this design, for the link review. */
+  discoveredLinks: (id: string) => api.get<DiscoveredLinksData>(`/designs/${id}/discovered-links`),
+}
+
+/** A discovered link between two nodes of a design, shaped as its edge would be. */
+export interface DiscoveredLink {
+  source: string
+  target: string
+  discovery_source: string
+  type: string
+  source_handle: string
+  target_handle: string
+  label: string | null
+  speed: string | null
+}
+
+export interface DiscoveredLinksData {
+  links: DiscoveredLink[]
+  /** Nodes an import can name; only an edge between two of them can be stale. */
+  tracked_nodes: string[]
+  /** The link kinds compared; an edge from any other source is left alone. */
+  sources: string[]
 }
 
 export const documentsApi = {
@@ -743,6 +765,85 @@ export const unifiApi = importerApi<{
   imported: UnifiImportResult
   synced: UnifiImportResult
 }>('unifi')
+
+export interface SnmpCredentials {
+  version: '2c' | '3'
+  community?: string
+  v3_user?: string
+  v3_auth_protocol?: 'MD5' | 'SHA' | 'SHA224' | 'SHA256' | 'SHA384' | 'SHA512'
+  v3_auth_key?: string
+  v3_priv_protocol?: 'none' | 'DES' | '3DES' | 'AES' | 'AES192' | 'AES256'
+  v3_priv_key?: string
+}
+
+/** Beyond the LLDP neighbours, which are always read. */
+export interface SnmpImportModes {
+  /** Place hosts that send no LLDP from the switches' MAC tables. */
+  endpoint_links: boolean
+  /** Also add MAC-table hosts the inventory does not know (off: link known ones only). */
+  unknown_endpoints: boolean
+  /** A port holding more MACs is shared (unmanaged switch, AP) and skipped. 1–64. */
+  edge_port_max_macs: number
+}
+
+export interface SnmpConnection {
+  /** Switches / routers to walk, one host or IP each. */
+  targets: string[]
+  port?: number
+  /** Omitted: the server's credential, which it only sends to its SNMP_HOSTS. */
+  credentials?: SnmpCredentials
+  modes?: SnmpImportModes
+}
+
+/** A port skipped for holding more MACs than the limit. */
+export interface SnmpSharedPort {
+  switch: string
+  port: string
+  macs: number
+}
+
+/** How one target answered. */
+export interface SnmpTargetResult {
+  host: string
+  ok: boolean
+  error: string | null
+  name: string | null
+  neighbours: number
+  /** Hosts placed on this switch from its MAC table. */
+  endpoints: number
+}
+
+export interface SnmpConfigData {
+  hosts: string[]
+  port: number
+  version: '2c' | '3'
+  credentials_configured: boolean
+  sync_enabled: boolean
+  sync_interval: number
+  /** What auto-sync and Re-sync now read beyond LLDP. */
+  modes: SnmpImportModes
+}
+
+export interface SnmpImportResult {
+  device_count: number
+  pending_created: number
+  pending_updated: number
+  link_count: number
+  /** MAC-table hosts linked to a switch port. */
+  endpoint_count: number
+  endpoints_created: number
+  targets: SnmpTargetResult[]
+  shared_ports: SnmpSharedPort[]
+}
+
+export const snmpApi = importerApi<{
+  connection: SnmpConnection
+  test: ConnectionTestResult & { targets: SnmpTargetResult[]; shared_ports: SnmpSharedPort[] }
+  config: SnmpConfigData
+  save: { modes: SnmpImportModes }
+  imported: SnmpImportResult
+  synced: SnmpImportResult
+}>('snmp')
 
 export interface OmadaImportModes {
   infrastructure: boolean

@@ -5,10 +5,10 @@
  *
  * The order is the picker's, and the order of every list derived from it.
  */
-import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints } from 'lucide-react'
+import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, EthernetPort } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
-export type ImporterKey = 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'tailscale'
+export type ImporterKey = 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'tailscale' | 'snmp'
 
 export interface Importer {
   /** Also its Scan History `kind`, its API prefix and its Settings key. */
@@ -26,8 +26,11 @@ export interface Importer {
   /** Tooltip of its inventory source filter. */
   filterTitle?: string
   tile: {
-    /** dashboard-icons slug; `icon` is the fallback when it fails to load. */
-    brandSlug: string
+    /**
+     * dashboard-icons slug; `icon` is the fallback when it fails to load.
+     * Omitted for a protocol with no brand (SNMP): `icon` is drawn directly.
+     */
+    brandSlug?: string
     description: string
     /** Rough wall-clock for a typical homelab — sets the expectation, not a promise. */
     duration: string
@@ -153,6 +156,23 @@ export const IMPORTERS: readonly Importer[] = [
       description: 'Reads the Tailscale API for every device on the tailnet, with its tailnet address and routes.',
       duration: '~2 s',
       imports: ['Devices', 'Tailnet IPs', 'Routes'],
+    },
+  },
+  {
+    key: 'snmp',
+    name: 'SNMP',
+    product: 'SNMP / LLDP',
+    icon: EthernetPort,
+    accent: '#a855f7',
+    onAccent: '#ffffff',
+    // LLDP gear and the hosts placed from the MAC tables share one bucket.
+    sources: ['snmp', 'snmp-endpoint'],
+    filterTitle: 'Found through SNMP — switches, LLDP neighbours and hosts on their ports',
+    tile: {
+      description: 'Walks your switches over SNMP — LLDP neighbours and MAC tables: who is plugged into which port.',
+      duration: '~2 – 15 s',
+      durationNote: 'with the number of switches',
+      imports: ['Switches', 'Neighbours', 'Hosts', 'Port links'],
     },
   },
 ]

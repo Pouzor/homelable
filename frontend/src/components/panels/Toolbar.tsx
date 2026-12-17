@@ -7,6 +7,7 @@ import { useDesignStore } from '@/stores/designStore'
 import { useRackStore } from '@/rack/store'
 import { GitSyncButton } from '@/components/common/GitSyncButton'
 import { RackToolbarActions } from './RackToolbarActions'
+import { LinkReviewButton } from './LinkReviewButton'
 import type { AutoLayoutMode } from '@/utils/zoneGrouping'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
@@ -117,6 +118,8 @@ export function Toolbar({ onSave, onAutoLayout, onExport, onChangeStyle, onUndo,
           <Eye size={14} /> View
         </Button>
       )}
+      {/* Discovered links read the backend inventory; rack cables are not edges. */}
+      {!STANDALONE && !isRack && <LinkReviewButton />}
       <GitSyncButton
         unsaved={hasUnsavedChanges}
         className="text-muted-foreground hover:text-foreground hover:bg-secondary"

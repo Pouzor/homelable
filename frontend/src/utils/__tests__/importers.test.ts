@@ -32,3 +32,17 @@ describe('importers registry', () => {
     expect(SOURCE_ORDER[0]).toBe('ip')
   })
 })
+
+describe('SNMP importer', () => {
+  it('files SNMP rows and runs under its own bucket', () => {
+    expect(importerOfSource('snmp')?.key).toBe('snmp')
+    expect(importerOfRun('snmp')).toBe(IMPORTER.snmp)
+    expect(SOURCE_META.snmp.label).toBe('SNMP')
+    expect(SOURCE_ORDER).toContain('snmp')
+  })
+
+  it('has no brand logo to fetch', () => {
+    // A protocol, not a product: the picker draws its glyph directly.
+    expect(IMPORTER.snmp.tile.brandSlug).toBeUndefined()
+  })
+})

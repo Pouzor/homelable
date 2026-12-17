@@ -28,6 +28,7 @@ import { ZwaveImportModal } from '@/components/zwave/ZwaveImportModal'
 import { ProxmoxImportModal } from '@/components/proxmox/ProxmoxImportModal'
 import { UnraidImportModal } from '@/components/unraid/UnraidImportModal'
 import { UnifiImportModal } from '@/components/unifi/UnifiImportModal'
+import { SnmpImportModal } from '@/components/snmp/SnmpImportModal'
 import { OmadaImportModal } from '@/components/omada/OmadaImportModal'
 import { TailscaleImportModal } from '@/components/tailscale/TailscaleImportModal'
 import { ImportSourceModal, type ImportSourceKey } from '@/components/modals/ImportSourceModal'
@@ -737,6 +738,11 @@ export default function App() {
             />
             <TailscaleImportModal
               open={openImporter === 'tailscale'}
+              onClose={closeImporter}
+              onInventoryImported={() => openInventoryModal()}
+            />
+            <SnmpImportModal
+              open={openImporter === 'snmp'}
               onClose={closeImporter}
               onInventoryImported={() => openInventoryModal()}
             />

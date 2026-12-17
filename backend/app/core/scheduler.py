@@ -211,6 +211,7 @@ SYNC_IMPORTERS: dict[str, str] = {
     "unifi": "UniFi",
     "omada": "Omada",
     "tailscale": "Tailscale",
+    "snmp": "SNMP",
 }
 MIN_SYNC_INTERVAL = 300
 

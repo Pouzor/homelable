@@ -99,3 +99,10 @@ describe('isRackDevice', () => {
     expect([...sourceBuckets(device({ discovery_source: 'rack' }))]).toEqual(['rack'])
   })
 })
+
+describe('SNMP source', () => {
+  it('buckets an SNMP row on its own, beside the IP scan that saw it too', () => {
+    expect([...sourceBuckets(device({ discovery_sources: ['snmp'] }))]).toEqual(['snmp'])
+    expect(orderedSources(device({ discovery_sources: ['snmp', 'arp'] }))).toEqual(['ip', 'snmp'])
+  })
+})

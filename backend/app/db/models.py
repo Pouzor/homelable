@@ -98,6 +98,9 @@ class Edge(Base):
     source_handle: Mapped[str | None] = mapped_column(String)
     target_handle: Mapped[str | None] = mapped_column(String)
     waypoints: Mapped[list[dict[str, float]] | None] = mapped_column(JSON, nullable=True)
+    # The discovered link an edge was drawn from (``snmp_lldp``, ``unifi_uplink``…),
+    # set by approve. None for a hand-drawn edge, which a link review never removes.
+    discovery_source: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
