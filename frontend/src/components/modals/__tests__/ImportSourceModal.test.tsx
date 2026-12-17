@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ImportSourceModal, type ImportSourceKey } from '../ImportSourceModal'
+import { IMPORTERS } from '@/utils/importers'
 
 afterEach(() => cleanup())
 
@@ -26,6 +27,15 @@ describe('ImportSourceModal', () => {
     for (const label of ['Zigbee2MQTT', 'Z-Wave JS', 'Proxmox VE', 'Unraid', 'UniFi', 'Omada', 'Tailscale']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
+  })
+
+  it('lays the sources out three across, in full rows', () => {
+    setup()
+    // Three wide keeps the picker free of scrolling; a lone tile on a last
+    // row is what used to push it past the fold.
+    expect(screen.getByTestId('import-source-grid')).toHaveClass('lg:grid-cols-3')
+    expect(screen.getAllByRole('button', { name: /^Import from / })).toHaveLength(IMPORTERS.length)
+    expect(IMPORTERS.length % 3).toBe(0)
   })
 
   it('shows the expected duration and the data each source brings in', () => {
