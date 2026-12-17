@@ -6,7 +6,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 # A host is an IPv4/IPv6 address or a DNS name: nothing else reaches the socket.
-_HOST = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?)+$|^[0-9A-Fa-f:.]+$")
+# Labels are joined by a required dot: an optional one let "0000…!" split into
+# labels in exponentially many ways before failing (ReDoS).
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_HOST = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*\.?$|^[0-9A-Fa-f:.]+$")
 MAX_TARGETS = 32
 
 

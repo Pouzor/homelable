@@ -501,3 +501,26 @@ async def test_test_connection_reports_hosts_and_shared_ports(
 async def test_the_mac_limit_is_bounded(client: AsyncClient, headers: dict, walks: list, limit: int) -> None:
     res = await _import(client, headers, [CORE_IP], modes={"edge_port_max_macs": limit})
     assert res.status_code == 422
+
+
+@pytest.mark.parametrize("host", ["switch", "sw-1.home.arpa", "core.lan.", "192.168.1.2", "fe80::1"])
+def test_valid_targets_are_accepted(host: str) -> None:
+    from app.schemas.snmp import SnmpConnectionRequest
+
+    assert SnmpConnectionRequest(targets=[host]).targets == [host]
+
+
+def test_target_validation_does_not_backtrack() -> None:
+    """Regression (CodeQL py/redos): a run of digits ending in a bad character
+    took exponential time to reject while the dot between labels was optional."""
+    import time
+
+    from pydantic import ValidationError
+
+    from app.schemas.snmp import SnmpConnectionRequest
+
+    start = time.perf_counter()
+    for bad in ("0" * 60 + "!", "a" * 200 + "_", "00." * 80 + "-"):
+        with pytest.raises(ValidationError):
+            SnmpConnectionRequest(targets=[bad])
+    assert time.perf_counter() - start < 1
