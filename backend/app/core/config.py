@@ -79,7 +79,9 @@ APP_VERSION = _read_version()
 
 # Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
 # Must match core.scheduler.SYNC_IMPORTERS.
-SYNC_KINDS: tuple[str, ...] = ("proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp")
+SYNC_KINDS: tuple[str, ...] = (
+    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense",
+)
 
 
 class Settings(BaseSettings):
@@ -293,6 +295,17 @@ class Settings(BaseSettings):
     omada_import_infrastructure: bool = True
     omada_import_clients: bool = False
 
+    # OPNsense (its own API: a key pair from System > Access > Users). Read-only.
+    opnsense_url: str = ""
+    opnsense_api_key: str = ""
+    opnsense_api_secret: str = ""
+    opnsense_verify_tls: bool = False
+    opnsense_sync_enabled: bool = False
+    opnsense_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
+    opnsense_import_infrastructure: bool = True
+    opnsense_import_dhcp_clients: bool = True
+    opnsense_import_arp_clients: bool = False
+
     # SNMP / LLDP import. Read-only (GET/GETBULK). The env credential is only
     # ever sent to the hosts listed here.
     snmp_hosts: list[str] = []
@@ -370,6 +383,16 @@ class Settings(BaseSettings):
             return ""
 
     @property
+    def opnsense_effective_url(self) -> str:
+        """OPNSENSE_URL normalized like a request URL, or '' when unset or invalid."""
+        from app.services.opnsense_service import normalize_opnsense_url
+
+        try:
+            return normalize_opnsense_url(self.opnsense_url) if self.opnsense_url.strip() else ""
+        except ValueError:
+            return ""
+
+    @property
     def unraid_effective_port(self) -> int:
         """UNRAID_PORT if set, else the default port of the configured scheme."""
         return self.unraid_port or (443 if self.unraid_use_https else 80)
@@ -439,6 +462,10 @@ class Settings(BaseSettings):
                 key = f"omada_import_{mode}"
                 if key in data:
                     setattr(self, key, bool(data[key]))
+            for mode in ("infrastructure", "dhcp_clients", "arp_clients"):
+                key = f"opnsense_import_{mode}"
+                if key in data:
+                    setattr(self, key, bool(data[key]))
             for mode in ("endpoint_links", "unknown_endpoints"):
                 key = f"snmp_import_{mode}"
                 if key in data:
@@ -478,6 +505,9 @@ class Settings(BaseSettings):
             "unifi_import_active_clients": self.unifi_import_active_clients,
             "omada_import_infrastructure": self.omada_import_infrastructure,
             "omada_import_clients": self.omada_import_clients,
+            "opnsense_import_infrastructure": self.opnsense_import_infrastructure,
+            "opnsense_import_dhcp_clients": self.opnsense_import_dhcp_clients,
+            "opnsense_import_arp_clients": self.opnsense_import_arp_clients,
             "tailscale_include_shared": self.tailscale_include_shared,
             "tailscale_tag_filter": self.tailscale_tag_filter,
             "snmp_import_endpoint_links": self.snmp_import_endpoint_links,
