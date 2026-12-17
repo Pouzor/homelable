@@ -16,14 +16,16 @@ from app.schemas.snmp import (
     SnmpConfig,
     SnmpConnectionRequest,
     SnmpCredentials,
+    SnmpImportModes,
     SnmpImportResponse,
     SnmpSharedPort,
+    SnmpSyncConfig,
     SnmpTargetResult,
     SnmpTestConnectionResponse,
 )
 from app.services.credentials import CredentialErrors, resolve_credential
 from app.services.discovery_sources import add_source
-from app.services.import_runs import Devices, Importer
+from app.services.import_runs import Devices, Importer, JobOutcome
 from app.services.inventory_sync import find_device_for
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
 from app.services.snmp_service import (
@@ -147,16 +149,18 @@ async def _known_router_macs(db: AsyncSession) -> set[str]:
     return macs
 
 
-async def _fetch(db: AsyncSession, payload: SnmpConnectionRequest, auth: SnmpAuth) -> SnmpFetch:
+async def _fetch(
+    db: AsyncSession, targets: list[str], port: int, auth: SnmpAuth, modes: SnmpImportModes
+) -> SnmpFetch:
     return await fetch_snmp_inventory(
-        payload.targets,
-        payload.port,
+        targets,
+        port,
         auth,
         timeout=settings.snmp_timeout,
         retries=settings.snmp_retries,
         known_router_macs=await _known_router_macs(db),
-        endpoint_links=payload.modes.endpoint_links,
-        max_macs=payload.modes.edge_port_max_macs,
+        endpoint_links=modes.endpoint_links,
+        max_macs=modes.edge_port_max_macs,
     )
 
 
@@ -263,16 +267,14 @@ async def _replace_links(
     return recorded[0], recorded[1]
 
 
-async def _persist(db: AsyncSession, fetched: SnmpFetch, payload: SnmpConnectionRequest) -> SnmpImportResponse:
+async def _persist(db: AsyncSession, fetched: SnmpFetch, modes: SnmpImportModes) -> SnmpImportResponse:
     devices = fetched.inventory.devices
     by_mac = await upsert_inventory(db, _UPSERT_MAC, [d for d in devices if d.get("mac")])
     by_ip = await upsert_inventory(db, _UPSERT_IP, [d for d in devices if not d.get("mac")])
     endpoints: dict[str, str] | None = None
     created = 0
-    if payload.modes.endpoint_links:
-        endpoints, created = await _attach_endpoints(
-            db, fetched, create_unknown=payload.modes.unknown_endpoints
-        )
+    if modes.endpoint_links:
+        endpoints, created = await _attach_endpoints(db, fetched, create_unknown=modes.unknown_endpoints)
     lldp_links, fdb_links = await _replace_links(db, fetched, endpoints)
     return SnmpImportResponse(
         device_count=len(devices),
@@ -294,7 +296,7 @@ async def test_connection_endpoint(
 ) -> SnmpTestConnectionResponse:
     auth = _resolve_auth(payload)
     try:
-        fetched = await _fetch(db, payload, auth)
+        fetched = await _fetch(db, payload.targets, payload.port, auth, payload.modes)
     except SnmpError as exc:
         return SnmpTestConnectionResponse(connected=False, message=str(exc))
     ok = [t for t in fetched.targets if t.ok]
@@ -318,24 +320,97 @@ async def import_snmp_pending(
 ) -> SnmpImportResponse:
     """Walk the targets and upsert what they report into the pending inventory."""
     auth = _resolve_auth(payload)
+    return await _import_inline(db, payload.targets, payload.port, auth, payload.modes)
+
+
+async def _import_inline(
+    db: AsyncSession, targets: list[str], port: int, auth: SnmpAuth, modes: SnmpImportModes
+) -> SnmpImportResponse:
     fetched: list[SnmpFetch] = []
 
     async def fetch() -> Devices:
-        result = await _fetch(db, payload, auth)
+        result = await _fetch(db, targets, port, auth, modes)
         fetched.append(result)
         return result.inventory.devices
 
     async def persist(session: AsyncSession, _devices: list[dict[str, Any]]) -> SnmpImportResponse:
-        return await _persist(session, fetched[0], payload)
+        return await _persist(session, fetched[0], modes)
 
-    return await IMPORTER.import_inline(db, target=", ".join(payload.targets), fetch=fetch(), persist=persist)
+    return await IMPORTER.import_inline(db, target=", ".join(targets), fetch=fetch(), persist=persist)
+
+
+def _env_hosts() -> list[str]:
+    return list(dict.fromkeys(h.strip() for h in settings.snmp_hosts if h.strip()))
+
+
+def _env_target() -> str:
+    return ", ".join(_env_hosts())
+
+
+def _configured_modes() -> SnmpImportModes:
+    return SnmpImportModes(
+        endpoint_links=settings.snmp_import_endpoint_links,
+        unknown_endpoints=settings.snmp_import_unknown_endpoints,
+        edge_port_max_macs=min(64, max(1, settings.snmp_import_edge_port_max_macs)),
+    )
+
+
+def _configured_auth() -> SnmpAuth:
+    """The env credential, once ``IMPORTER`` found it ready (the same check)."""
+    auth = _env_auth()
+    assert auth is not None
+    return auth
+
+
+@router.post("/sync-now", response_model=SnmpImportResponse)
+async def sync_snmp_now(
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> SnmpImportResponse:
+    """One import of SNMP_HOSTS with the env credential and the saved modes."""
+    IMPORTER.require_env()
+    return await _import_inline(db, _env_hosts(), settings.snmp_port, _configured_auth(), _configured_modes())
+
+
+async def _sync_job(db: AsyncSession) -> JobOutcome:
+    modes = _configured_modes()
+    fetched = await _fetch(db, _env_hosts(), settings.snmp_port, _configured_auth(), modes)
+    result = await _persist(db, fetched, modes)
+    down = [t.host for t in fetched.targets if not t.ok]
+    notice = f"No answer from {', '.join(down)}" if down else None
+    return JobOutcome(result.device_count, notice)
+
+
+async def auto_sync() -> None:
+    """The scheduled sync, from the env config. It refreshes the inventory and
+    its links; it never touches a canvas."""
+    if IMPORTER.auto_sync_ready():
+        await IMPORTER.sync_from_env(_env_target(), _sync_job)
 
 
 @router.get("/config", response_model=SnmpConfig)
 async def get_snmp_config(_: str = Depends(get_current_user)) -> SnmpConfig:
     return SnmpConfig(
-        hosts=list(settings.snmp_hosts),
+        hosts=_env_hosts(),
         port=settings.snmp_port,
         version=settings.snmp_version,
         credentials_configured=settings.snmp_credentials_configured,
+        sync_enabled=settings.snmp_sync_enabled,
+        sync_interval=settings.snmp_sync_interval,
+        modes=_configured_modes(),
     )
+
+
+@router.post("/config", response_model=SnmpConfig)
+async def save_snmp_config(
+    payload: SnmpSyncConfig,
+    _: str = Depends(get_current_user),
+) -> SnmpConfig:
+    IMPORTER.save_sync(
+        enabled=payload.sync_enabled,
+        interval=payload.sync_interval,
+        snmp_import_endpoint_links=payload.modes.endpoint_links,
+        snmp_import_unknown_endpoints=payload.modes.unknown_endpoints,
+        snmp_import_edge_port_max_macs=payload.modes.edge_port_max_macs,
+    )
+    return await get_snmp_config()

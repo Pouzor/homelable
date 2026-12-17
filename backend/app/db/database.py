@@ -406,6 +406,10 @@ async def init_db() -> None:
             conn, "ALTER TABLE edges ADD COLUMN lqi INTEGER",
             label="edges.lqi",
         )
+        await _try_migrate(
+            conn, "ALTER TABLE edges ADD COLUMN discovery_source TEXT",
+            label="edges.discovery_source",
+        )
         for column in ("edge_type", "label", "speed"):
             await _try_migrate(
                 conn, f"ALTER TABLE device_inventory_links ADD COLUMN {column} TEXT",

@@ -44,6 +44,12 @@ vi.mock('@/api/client', () => ({
     saveConfig: vi.fn(),
     syncNow: vi.fn(),
   },
+  // Same; covered in SettingsModalSnmp.test.tsx.
+  snmpApi: {
+    getConfig: vi.fn(() => Promise.reject(new Error('not configured'))),
+    saveConfig: vi.fn(),
+    syncNow: vi.fn(),
+  },
 }))
 
 import { settingsApi, proxmoxApi, zigbeeApi, zwaveApi, unifiApi, unraidApi, omadaApi, tailscaleApi } from '@/api/client'

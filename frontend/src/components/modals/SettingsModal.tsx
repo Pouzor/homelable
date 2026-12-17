@@ -9,10 +9,11 @@ import { GitSyncSettings } from './GitSyncSettings'
 import { AutoSyncSection, SyncOption } from './settings/AutoSyncSection'
 import { useAutoSync } from './settings/useAutoSync'
 import {
-  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, TAILSCALE_SYNC,
+  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
   UNIFI_SOURCES, OMADA_SOURCES,
 } from './settings/autoSyncSpecs'
 import { IMPORTER } from '@/utils/importers'
+import { MAX_MACS_LIMIT } from '@/utils/snmpForm'
 import {
   type AlignmentSettings,
   readAlignmentSettings,
@@ -89,6 +90,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const un = useAutoSync(open, UNIFI_SYNC)
   const om = useAutoSync(open, OMADA_SYNC)
   const ts = useAutoSync(open, TAILSCALE_SYNC)
+  const sn = useAutoSync(open, SNMP_SYNC)
   const [alignment, setAlignment] = useState<AlignmentSettings>(readAlignmentSettings)
   const [autosave, setAutosave] = useState<AutosaveSettings>(readAutosaveSettings)
   const [hoverHighlight, setHoverHighlight] = useState<HoverHighlightSettings>(readHoverHighlightSettings)
@@ -150,7 +152,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         service_check_interval: serviceInterval,
       })
       // In turn: one failing stops the rest, and the toast reports it.
-      for (const sync of [pm, ur, zb, zw, un, om, ts]) await sync.save()
+      for (const sync of [pm, ur, zb, zw, un, om, ts, sn]) await sync.save()
       toast.success('Settings saved')
       onClose()
     } catch {
@@ -480,6 +482,53 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               ariaPrefix="Import Omada"
               accent={IMPORTER.omada.accent}
             />
+          </AutoSyncSection>
+
+          <AutoSyncSection
+            importer="snmp"
+            sync={sn}
+            ready={Boolean(sn.config?.credentials_configured && sn.config.hosts.length)}
+            missing={<>
+              No SNMP switches configured. Set <span className="font-mono">SNMP_HOSTS</span> and{' '}
+              <span className="font-mono">SNMP_COMMUNITY</span> (or{' '}
+              <span className="font-mono">SNMP_V3_USER</span> and its keys) in the server .env to enable auto-sync.
+            </>}
+            toggleLabel="Auto-sync switches and LLDP links"
+            description="Re-walks SNMP_HOSTS and refreshes the inventory and its links. Never edits a canvas. Min 300s (5 min)."
+          >
+            <SyncOption
+              label="Place hosts from the MAC tables"
+              hint="Hosts that send no LLDP, linked to the switch port they sit on."
+              checked={sn.extra.modes.endpoint_links}
+              onChange={(v) => sn.setExtra((e) => ({ modes: { ...e.modes, endpoint_links: v } }))}
+              ariaLabel="Place SNMP hosts from the MAC tables"
+              accent={IMPORTER.snmp.accent}
+            />
+            <div className={sn.extra.modes.endpoint_links ? 'space-y-2 pl-3' : 'space-y-2 pl-3 opacity-50 pointer-events-none'}>
+              <SyncOption
+                label="Add hosts the inventory does not know"
+                hint="Off: only link devices already found by a scan or another import."
+                checked={sn.extra.modes.unknown_endpoints}
+                onChange={(v) => sn.setExtra((e) => ({ modes: { ...e.modes, unknown_endpoints: v } }))}
+                ariaLabel="Add unknown SNMP MAC-table hosts"
+                accent={IMPORTER.snmp.accent}
+              />
+              <label className="flex items-center justify-between gap-2">
+                <span className="text-xs text-foreground">Max MACs on an edge port</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={MAX_MACS_LIMIT}
+                  value={sn.extra.modes.edge_port_max_macs}
+                  onChange={(ev) => {
+                    const v = Number(ev.target.value)
+                    if (!isNaN(v)) sn.setExtra((e) => ({ modes: { ...e.modes, edge_port_max_macs: v } }))
+                  }}
+                  className="w-16 px-2 py-1 rounded-md text-xs font-mono bg-background border border-border text-foreground focus:outline-none"
+                  aria-label="SNMP max MACs on an edge port"
+                />
+              </label>
+            </div>
           </AutoSyncSection>
 
           <AutoSyncSection

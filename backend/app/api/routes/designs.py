@@ -8,8 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.db.database import get_db
 from app.db.models import CanvasState, Design, Edge, Node, Rack, RackCable, RackDevice
-from app.schemas.designs import DesignCopy, DesignCreate, DesignOrder, DesignResponse, DesignUpdate
+from app.schemas.designs import (
+    DesignCopy,
+    DesignCreate,
+    DesignOrder,
+    DesignResponse,
+    DesignUpdate,
+    DiscoveredLink,
+    DiscoveredLinksResponse,
+)
 from app.services.design_order import LIST_ORDER, next_design_position
+from app.services.discovered_links import REVIEWED_SOURCES, links_for_design
 from app.services.doc_links import unlink_documents
 
 router = APIRouter()
@@ -239,6 +248,23 @@ async def reorder_designs(
     for position, design_id in enumerate(body.ids):
         designs[design_id].position = position
     await db.commit()
+
+
+@router.get("/{design_id}/discovered-links", response_model=DiscoveredLinksResponse)
+async def get_discovered_links(
+    design_id: str,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(get_current_user),
+) -> DiscoveredLinksResponse:
+    """The SNMP links joining two nodes of this design, for the link review. Read-only."""
+    if await db.get(Design, design_id) is None:
+        raise HTTPException(status_code=404, detail="Design not found")
+    found = await links_for_design(db, design_id)
+    return DiscoveredLinksResponse(
+        links=[DiscoveredLink(**vars(link)) for link in found.links],
+        tracked_nodes=found.tracked_nodes,
+        sources=list(REVIEWED_SOURCES),
+    )
 
 
 @router.put("/{design_id}", response_model=DesignResponse)

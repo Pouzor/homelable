@@ -118,6 +118,8 @@ class EdgeSave(BaseModel):
     speed: str | None = None
     # Must be listed here too, or a canvas save would null the stored LQI.
     lqi: int | None = None
+    # Same: a save would otherwise turn every discovered edge into a hand-drawn one.
+    discovery_source: str | None = None
     custom_color: str | None = None
     path_style: str | None = None
     line_style: str | None = None

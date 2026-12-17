@@ -25,6 +25,8 @@ export interface AutoEdge {
   speed?: string | null
   /** VLAN tag an importer knows (a Proxmox guest NIC on a bridge). */
   vlan_id?: number | null
+  /** The discovered link kind the edge came from, kept so a link review can find it. */
+  discovery_source?: string | null
 }
 
 /** Side a handle id sits on ('left-t' → 'left', 'bottom-2' → 'bottom'). */
@@ -64,6 +66,7 @@ export function applyAutoEdges(
     if (e.label) data.label = e.label
     if (e.speed) data.speed = e.speed
     if (e.vlan_id != null) data.vlan_id = e.vlan_id
+    if (e.discovery_source) data.discovery_source = e.discovery_source
     return {
       id: e.id,
       source: e.source,

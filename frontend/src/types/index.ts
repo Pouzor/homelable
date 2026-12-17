@@ -334,6 +334,8 @@ export interface EdgeData extends Record<string, unknown> {
   speed?: string
   /** Measured Zigbee link quality. Written by the import, never edited by hand. */
   lqi?: number
+  /** The discovered link this edge was drawn from (`snmp_lldp`…); unset when drawn by hand. */
+  discovery_source?: string | null
   custom_color?: string
   path_style?: EdgePathStyle
   /** Line render style override. Unset = use the edge type's default preset. */

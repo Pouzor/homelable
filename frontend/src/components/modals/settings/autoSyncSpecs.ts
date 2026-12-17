@@ -8,9 +8,12 @@ import {
   unifiApi,
   omadaApi,
   tailscaleApi,
+  snmpApi,
+  type SnmpImportModes,
   type UnifiImportModes,
   type OmadaImportModes,
 } from '@/api/client'
+import { clampMaxMacs, syncSummary } from '@/utils/snmpForm'
 import type { AutoSyncSpec } from './useAutoSync'
 
 function defineAutoSync<C extends { sync_enabled: boolean; sync_interval: number }, R, E extends object>(
@@ -67,6 +70,21 @@ export const TAILSCALE_SYNC = defineAutoSync({
   extra: (c) => ({ include_shared: c.include_shared, tags: c.tags.join(', ') }),
   payload: (e) => ({ include_shared: e.include_shared, tags: e.tags.split(',').map((t) => t.trim()).filter(Boolean) }),
   synced: (r) => `Tailscale sync done — ${r.device_count} device(s), ${r.online_count} online`,
+})
+
+export const SNMP_SYNC = defineAutoSync({
+  key: 'snmp', api: snmpApi,
+  initial: { modes: { endpoint_links: true, unknown_endpoints: false, edge_port_max_macs: 1 } as SnmpImportModes },
+  extra: (c) => ({ modes: c.modes }),
+  // The limit input holds what is typed; the server 422s outside 1–64.
+  payload: (e) => ({
+    modes: {
+      ...e.modes,
+      unknown_endpoints: e.modes.endpoint_links && e.modes.unknown_endpoints,
+      edge_port_max_macs: clampMaxMacs(e.modes.edge_port_max_macs),
+    },
+  }),
+  synced: syncSummary,
 })
 
 /** The controller's inventories, described where the user ticks them. */

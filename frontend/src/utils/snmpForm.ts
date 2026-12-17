@@ -1,5 +1,5 @@
 /** The SNMP import form: what is typed, and how it becomes a request. */
-import type { SnmpCredentials, SnmpImportModes } from '@/api/client'
+import type { SnmpCredentials, SnmpImportModes, SnmpImportResult } from '@/api/client'
 
 export type AuthProtocol = NonNullable<SnmpCredentials['v3_auth_protocol']>
 export type PrivProtocol = NonNullable<SnmpCredentials['v3_priv_protocol']>
@@ -62,12 +62,25 @@ export function buildCredentials(form: SnmpForm): SnmpCredentials | undefined {
 
 export const MAX_MACS_LIMIT = 64
 
+/** The shared-port limit as the server accepts it (1–64); anything else is 1. */
+export function clampMaxMacs(value: unknown): number {
+  const typed = Math.trunc(Number(value))
+  return Number.isFinite(typed) ? Math.min(MAX_MACS_LIMIT, Math.max(1, typed)) : 1
+}
+
 /** The import modes; the MAC limit is clamped to what the server accepts. */
 export function buildModes(form: SnmpForm): SnmpImportModes {
-  const typed = Math.trunc(Number(form.max_macs))
   return {
     endpoint_links: form.endpoint_links,
     unknown_endpoints: form.endpoint_links && form.unknown_endpoints,
-    edge_port_max_macs: Number.isFinite(typed) ? Math.min(MAX_MACS_LIMIT, Math.max(1, typed)) : 1,
+    edge_port_max_macs: clampMaxMacs(form.max_macs),
   }
+}
+
+/** The toast after a Re-sync now. */
+export function syncSummary(r: SnmpImportResult): string {
+  const down = r.targets.filter((t) => !t.ok).length
+  const parts = [`${r.device_count} device(s)`, `${r.link_count} link(s)`]
+  if (r.endpoint_count) parts.push(`${r.endpoint_count} host(s) by MAC`)
+  return `SNMP sync done — ${parts.join(', ')}${down ? ` — ${down} target(s) did not answer` : ''}`
 }

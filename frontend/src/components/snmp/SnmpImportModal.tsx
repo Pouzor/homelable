@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { CheckCircle2, XCircle } from 'lucide-react'
+import { useCanvasStore } from '@/stores/canvasStore'
 import { ImportModalShell } from '@/components/import/ImportModalShell'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -118,6 +119,8 @@ export function SnmpImportModal({ open, onClose, onInventoryImported }: SnmpImpo
         toast.success(summary)
       }
       onInventoryImported?.()
+      // An inline import broadcasts nothing: nudge the link review to refetch.
+      useCanvasStore.getState().notifyScanDeviceFound()
       handleClose()
     } catch (e) {
       toast.error(apiErrorDetail(e, 'SNMP import failed'))

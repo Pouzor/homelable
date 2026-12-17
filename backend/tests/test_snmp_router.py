@@ -354,7 +354,15 @@ async def test_config_shows_the_env_without_its_secret(
     monkeypatch.setattr(settings, "snmp_hosts", [CORE_IP])
     monkeypatch.setattr(settings, "snmp_community", "envsecret")
     res = await client.get("/api/v1/snmp/config", headers=headers)
-    assert res.json() == {"hosts": [CORE_IP], "port": 161, "version": "2c", "credentials_configured": True}
+    assert res.json() == {
+        "hosts": [CORE_IP], "port": 161, "version": "2c", "credentials_configured": True,
+        "sync_enabled": settings.snmp_sync_enabled, "sync_interval": settings.snmp_sync_interval,
+        "modes": {
+            "endpoint_links": settings.snmp_import_endpoint_links,
+            "unknown_endpoints": settings.snmp_import_unknown_endpoints,
+            "edge_port_max_macs": settings.snmp_import_edge_port_max_macs,
+        },
+    }
     assert "envsecret" not in res.text
 
 

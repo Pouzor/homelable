@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { DEFAULT_FORM, buildCredentials, buildModes, parseTargets } from '../snmpForm'
+import { DEFAULT_FORM, buildCredentials, buildModes, clampMaxMacs, parseTargets, syncSummary } from '../snmpForm'
+import type { SnmpImportResult } from '@/api/client'
 
 describe('parseTargets', () => {
   it('splits on lines, commas, semicolons and spaces, and drops repeats', () => {
@@ -64,5 +65,50 @@ describe('buildModes', () => {
   it('never asks to create hosts when the MAC tables are off', () => {
     expect(buildModes({ ...DEFAULT_FORM, endpoint_links: false, unknown_endpoints: true }).unknown_endpoints)
       .toBe(false)
+  })
+})
+
+describe('clampMaxMacs', () => {
+  it('keeps a value the server accepts', () => {
+    expect(clampMaxMacs(1)).toBe(1)
+    expect(clampMaxMacs(64)).toBe(64)
+    expect(clampMaxMacs('5')).toBe(5)
+  })
+
+  it('clamps to 1–64 and truncates decimals', () => {
+    expect(clampMaxMacs(0)).toBe(1)
+    expect(clampMaxMacs(-3)).toBe(1)
+    expect(clampMaxMacs(500)).toBe(64)
+    expect(clampMaxMacs(3.9)).toBe(3)
+  })
+
+  it('falls back to 1 for what is not a number', () => {
+    expect(clampMaxMacs('abc')).toBe(1)
+    expect(clampMaxMacs(undefined)).toBe(1)
+  })
+})
+
+describe('syncSummary', () => {
+  const result = (over: Partial<SnmpImportResult> = {}): SnmpImportResult => ({
+    device_count: 3, pending_created: 1, pending_updated: 2, link_count: 4,
+    endpoint_count: 0, endpoints_created: 0, shared_ports: [],
+    targets: [{ host: '10.0.0.2', ok: true, error: null, name: 'core', neighbours: 2, endpoints: 0 }],
+    ...over,
+  })
+
+  it('counts devices and links', () => {
+    expect(syncSummary(result())).toBe('SNMP sync done — 3 device(s), 4 link(s)')
+  })
+
+  it('adds the MAC-table hosts when there are some', () => {
+    expect(syncSummary(result({ endpoint_count: 2 }))).toBe('SNMP sync done — 3 device(s), 4 link(s), 2 host(s) by MAC')
+  })
+
+  it('says how many targets did not answer', () => {
+    const targets = [
+      { host: '10.0.0.2', ok: true, error: null, name: 'core', neighbours: 2, endpoints: 0 },
+      { host: '10.0.0.9', ok: false, error: 'timeout', name: null, neighbours: 0, endpoints: 0 },
+    ]
+    expect(syncSummary(result({ targets }))).toBe('SNMP sync done — 3 device(s), 4 link(s) — 1 target(s) did not answer')
   })
 })

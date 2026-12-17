@@ -174,6 +174,7 @@ async def resolve_pending_links_for_ieee(
             design_id=design_id or self_node.design_id,
             # A mesh link has no other source for its quality: drop it here and it is gone.
             lqi=link.lqi,
+            discovery_source=link.discovery_source,
         )
         db.add(edge)
         await db.flush()
@@ -189,6 +190,7 @@ async def resolve_pending_links_for_ieee(
             "label": link.label,
             "speed": link.speed,
             "vlan_id": link.vlan_id,
+            "discovery_source": link.discovery_source,
         })
     return created
 

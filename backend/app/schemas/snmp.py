@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.sync import SyncConfigBase
+
 # A host is an IPv4/IPv6 address or a DNS name: nothing else reaches the socket.
 # Labels are joined by a required dot: an optional one let "0000…!" split into
 # labels in exponentially many ways before failing (ReDoS).
@@ -113,3 +115,12 @@ class SnmpConfig(BaseModel):
     port: int
     version: Literal["2c", "3"]
     credentials_configured: bool
+    sync_enabled: bool
+    sync_interval: int
+    # What the auto-sync and Re-sync now read beyond LLDP.
+    modes: SnmpImportModes
+
+
+class SnmpSyncConfig(SyncConfigBase):
+    sync_enabled: bool  # required here, unlike the base
+    modes: SnmpImportModes = Field(default_factory=_default_modes)

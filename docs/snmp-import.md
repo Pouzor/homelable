@@ -146,6 +146,41 @@ SNMP_RETRIES=1
 
 The app never writes the credential anywhere, and no API returns it.
 
+### Auto-sync
+
+With `SNMP_HOSTS` and a credential set, **Settings → SNMP auto-sync** re-walks
+those hosts on a schedule (5 min to 24 h, default 1 h) and offers **Re-sync
+now**. The same MAC-table options as the import form apply, saved with the
+schedule. Each run shows in Scan History; a switch that does not answer is
+noted on the run and keeps the links it reported last time.
+
+The sync refreshes the pending inventory and its links. It **never edits a
+canvas**: links found later reach a canvas through the link review below.
+
+### Reviewing links on a canvas
+
+Approving a device draws its links once. When a later import or sync finds a
+link between two devices already on the canvas, sees a cable move, or reads a
+new port name or speed, the toolbar shows **N link changes**. It opens a list:
+
+- **Draw**: links between two nodes that no edge joins yet;
+- **Update**: an edge drawn from SNMP whose port label or speed changed;
+- **Remove**: an edge drawn from SNMP that the switches no longer report.
+
+Untick what you want to keep as it is, then **Apply**. The canvas is edited
+like any other change (Undo works), and **nothing is stored until you save**.
+
+Only edges drawn from an SNMP link are ever updated or removed. An edge you
+drew yourself is never touched, and any edge between two nodes counts as
+drawing their link. A switch that did not answer the last import keeps the
+links it reported before, so its edges are not listed for removal. Edges
+approved before this version carry no source and are left alone.
+
+```env
+SNMP_SYNC_ENABLED=false
+SNMP_SYNC_INTERVAL=3600
+```
+
 ---
 
 ## Not covered (yet)
@@ -153,8 +188,6 @@ The app never writes the credential anywhere, and no API returns it.
 - Hosts behind an **unmanaged switch** get no port of their own: that switch is
   invisible to SNMP. Its port is reported as shared.
 - Cisco's per-VLAN MAC tables (`community@vlan`) are not read.
-- **Scheduled re-import** and updating the edges already on a canvas when a
-  cable moves.
 - CDP and other vendor-only neighbour protocols, LLDP-V2-MIB, and SNMPv1.
 
 ---

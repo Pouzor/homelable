@@ -79,7 +79,7 @@ APP_VERSION = _read_version()
 
 # Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
 # Must match core.scheduler.SYNC_IMPORTERS.
-SYNC_KINDS: tuple[str, ...] = ("proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale")
+SYNC_KINDS: tuple[str, ...] = ("proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp")
 
 
 class Settings(BaseSettings):
@@ -306,6 +306,12 @@ class Settings(BaseSettings):
     snmp_v3_priv_key: str = ""
     snmp_timeout: float = 3.0
     snmp_retries: int = 1
+    snmp_sync_enabled: bool = False
+    snmp_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
+    # What the auto-sync and Re-sync now read beyond LLDP (the modal asks each time).
+    snmp_import_endpoint_links: bool = True
+    snmp_import_unknown_endpoints: bool = False
+    snmp_import_edge_port_max_macs: int = 1
 
     @property
     def snmp_credentials_configured(self) -> bool:
@@ -433,6 +439,12 @@ class Settings(BaseSettings):
                 key = f"omada_import_{mode}"
                 if key in data:
                     setattr(self, key, bool(data[key]))
+            for mode in ("endpoint_links", "unknown_endpoints"):
+                key = f"snmp_import_{mode}"
+                if key in data:
+                    setattr(self, key, bool(data[key]))
+            if "snmp_import_edge_port_max_macs" in data:
+                self.snmp_import_edge_port_max_macs = int(data["snmp_import_edge_port_max_macs"])
             if "tailscale_include_shared" in data:
                 self.tailscale_include_shared = bool(data["tailscale_include_shared"])
             if "tailscale_tag_filter" in data:
@@ -468,6 +480,9 @@ class Settings(BaseSettings):
             "omada_import_clients": self.omada_import_clients,
             "tailscale_include_shared": self.tailscale_include_shared,
             "tailscale_tag_filter": self.tailscale_tag_filter,
+            "snmp_import_endpoint_links": self.snmp_import_endpoint_links,
+            "snmp_import_unknown_endpoints": self.snmp_import_unknown_endpoints,
+            "snmp_import_edge_port_max_macs": self.snmp_import_edge_port_max_macs,
         }))
 
 

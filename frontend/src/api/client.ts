@@ -518,6 +518,28 @@ export const designsApi = {
   delete: (id: string) => api.delete(`/designs/${id}`),
   /** Set the canvas list order; `ids` must name every design once. */
   reorder: (ids: string[]) => api.put('/designs/order', { ids }),
+  /** The SNMP links joining two nodes of this design, for the link review. */
+  discoveredLinks: (id: string) => api.get<DiscoveredLinksData>(`/designs/${id}/discovered-links`),
+}
+
+/** A discovered link between two nodes of a design, shaped as its edge would be. */
+export interface DiscoveredLink {
+  source: string
+  target: string
+  discovery_source: string
+  type: string
+  source_handle: string
+  target_handle: string
+  label: string | null
+  speed: string | null
+}
+
+export interface DiscoveredLinksData {
+  links: DiscoveredLink[]
+  /** Nodes an import can name; only an edge between two of them can be stale. */
+  tracked_nodes: string[]
+  /** The link kinds compared; an edge from any other source is left alone. */
+  sources: string[]
 }
 
 export const documentsApi = {
@@ -796,6 +818,10 @@ export interface SnmpConfigData {
   port: number
   version: '2c' | '3'
   credentials_configured: boolean
+  sync_enabled: boolean
+  sync_interval: number
+  /** What auto-sync and Re-sync now read beyond LLDP. */
+  modes: SnmpImportModes
 }
 
 export interface SnmpImportResult {
@@ -810,12 +836,11 @@ export interface SnmpImportResult {
   shared_ports: SnmpSharedPort[]
 }
 
-/** Only test-connection, import-pending and GET config exist (no auto-sync yet). */
 export const snmpApi = importerApi<{
   connection: SnmpConnection
   test: ConnectionTestResult & { targets: SnmpTargetResult[]; shared_ports: SnmpSharedPort[] }
   config: SnmpConfigData
-  save: Record<string, never>
+  save: { modes: SnmpImportModes }
   imported: SnmpImportResult
   synced: SnmpImportResult
 }>('snmp')
