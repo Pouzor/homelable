@@ -16,6 +16,7 @@
 #   scripts/opnsense-test-vm.sh tunnel   the ssh command to reach the GUI from your machine
 #   scripts/opnsense-test-vm.sh down     stop the VM and the clients, keeping them
 #   scripts/opnsense-test-vm.sh purge    destroy the VM and the clients (not the bridge)
+#   scripts/opnsense-test-vm.sh purge-clients  destroy the clients only
 #   scripts/opnsense-test-vm.sh purge-bridge   remove the bridge too
 #
 # Then, on your machine: open the tunnel and run scripts/opnsense-test-setup.py
@@ -36,8 +37,8 @@ MIRROR="${OPNSENSE_MIRROR:-https://pkg.opnsense.org/releases/mirror}"
 VMID="${VMID:-9100}"
 CLIENT_BASE_ID="${CLIENT_BASE_ID:-9101}"
 CLIENT_COUNT="${CLIENT_COUNT:-3}"
-STORAGE="${STORAGE:-local-lvm}"
-TEMPLATE_STORAGE="${TEMPLATE_STORAGE:-local}"
+STORAGE="${STORAGE:-}"                 # blank = the only active storage that takes the content
+TEMPLATE_STORAGE="${TEMPLATE_STORAGE:-}"
 BRIDGE="${BRIDGE:-vmbr99}"
 WAN_BRIDGE="${WAN_BRIDGE:-}"          # blank = WAN NIC link-down on $BRIDGE
 LAN_IP="${LAN_IP:-10.99.0.1}"
@@ -68,6 +69,23 @@ guard_id() {
     return 0
   fi
   [ "$name" = "$want" ] || die "guest $id exists and is not ours ($name); set VMID / CLIENT_BASE_ID"
+}
+
+# The named storage, else the first active one holding this content type
+# (images = VM disks, rootdir = CT volumes, vztmpl = CT templates).
+pick_storage() {
+  local content="$1" wanted="$2" found
+  found="$(pvesm status --content "$content" --enabled 1 2>/dev/null | awk 'NR>1 && $3=="active" {print $1}')"
+  if [ -n "$wanted" ]; then
+    grep -qx "$wanted" <<<"$found" || die "storage '$wanted' is not an active storage for '$content' (have: $(echo "$found" | xargs))"
+    echo "$wanted"
+  else
+    [ -n "$found" ] || die "no active storage accepts '$content'; set it with STORAGE= / TEMPLATE_STORAGE="
+    # Never guess between several: the user names the one to fill.
+    [ "$(wc -l <<<"$found")" -eq 1 ] \
+      || die "several storages accept '$content' ($(echo "$found" | xargs)); choose one with STORAGE= (VM disk, CT volumes) or TEMPLATE_STORAGE= (CT templates)"
+    echo "$found"
+  fi
 }
 
 bridge_exists() { ip link show "$BRIDGE" >/dev/null 2>&1; }
@@ -115,12 +133,15 @@ cmd_up() {
     echo "VM $VMID exists."
   else
     fetch_image
+    local disk_storage
+    disk_storage="$(pick_storage images "$STORAGE")"
+    echo "VM disk on storage '$disk_storage'."
     local wan="virtio,bridge=${WAN_BRIDGE:-$BRIDGE}"
     [ -n "$WAN_BRIDGE" ] || wan="$wan,link_down=1"
     echo "Creating VM $VMID ($VM_NAME)..."
     # net0 -> vtnet0, net1 -> vtnet1. The serial socket is what `lan` drives.
     qm create "$VMID" --name "$VM_NAME" --memory 2048 --cores 2 --ostype other \
-      --scsihw virtio-scsi-pci --scsi0 "$STORAGE:0,import-from=$IMG" --boot order=scsi0 \
+      --scsihw virtio-scsi-pci --scsi0 "$disk_storage:0,import-from=$IMG" --boot order=scsi0 \
       --serial0 socket --net0 "virtio,bridge=$BRIDGE" --net1 "$wan" \
       --description "Homelable OPNsense import test lab (scripts/opnsense-test-vm.sh)"
   fi
@@ -136,18 +157,25 @@ cmd_lan() {
   wait_gui
 }
 
+# The newest Alpine built for this host: the index also lists arm64 builds,
+# which sort after amd64 and fail at start with "Exec format error".
 latest_alpine() {
+  local arch
+  arch="$(dpkg --print-architecture)"
   pveam update >/dev/null
-  pveam available --section system | awk '/alpine-3/ {print $2}' | sort -V | tail -1
+  pveam available --section system | awk -v a="_${arch}." '/alpine-3/ && index($2, a) {print $2}' | sort -V | tail -1
 }
 
 cmd_clients() {
   need_pve
   bridge_exists || die "bridge $BRIDGE missing; $0 up"
-  local tpl
+  local tpl tpl_storage ct_storage
+  tpl_storage="$(pick_storage vztmpl "$TEMPLATE_STORAGE")"
+  ct_storage="$(pick_storage rootdir "$STORAGE")"
+  echo "Templates on '$tpl_storage', container volumes on '$ct_storage'."
   tpl="$(latest_alpine)"
   [ -n "$tpl" ] || die "no Alpine template in pveam available"
-  grep -qF "$tpl" <<<"$(pveam list "$TEMPLATE_STORAGE")" || pveam download "$TEMPLATE_STORAGE" "$tpl"
+  grep -qF "$tpl" <<<"$(pveam list "$tpl_storage")" || pveam download "$tpl_storage" "$tpl"
   local i id name
   for i in $(seq 1 "$CLIENT_COUNT"); do
     id=$((CLIENT_BASE_ID + i - 1))
@@ -155,11 +183,13 @@ cmd_clients() {
     guard_id "$id" "$name"
     if ! pct status "$id" >/dev/null 2>&1; then
       echo "Creating CT $id ($name)..."
-      pct create "$id" "$TEMPLATE_STORAGE:vztmpl/$tpl" --hostname "$name" \
-        --memory 64 --swap 0 --cores 1 --rootfs "$STORAGE:1" --unprivileged 1 \
+      pct create "$id" "$tpl_storage:vztmpl/$tpl" --hostname "$name" \
+        --memory 64 --swap 0 --cores 1 --rootfs "$ct_storage:1" --unprivileged 1 \
         --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" --description "Homelable OPNsense test client"
     fi
-    pct start "$id" 2>/dev/null || true
+    if [[ "$(pct status "$id")" != *running* ]]; then
+      pct start "$id" || die "CT $id did not start; details: pct start $id --debug 2>&1 | tail -40"
+    fi
   done
   sleep 5
   for i in $(seq 1 "$CLIENT_COUNT"); do
@@ -217,7 +247,7 @@ cmd_down() {
   qm shutdown "$VMID" 2>/dev/null || true
 }
 
-cmd_purge() {
+cmd_purge_clients() {
   need_pve
   local id i=1
   for id in $(client_ids); do
@@ -225,9 +255,14 @@ cmd_purge() {
       guard_id "$id" "${PREFIX}-client${i}"
       pct stop "$id" 2>/dev/null || true
       pct destroy "$id" --purge
+      echo "CT $id removed."
     fi
     i=$((i + 1))
   done
+}
+
+cmd_purge() {
+  cmd_purge_clients
   if qm status "$VMID" >/dev/null 2>&1; then
     guard_id "$VMID" "$VM_NAME"
     qm stop "$VMID" 2>/dev/null || true
@@ -255,6 +290,7 @@ case "${1:-}" in
   tunnel)       cmd_tunnel ;;
   down)         cmd_down ;;
   purge)        cmd_purge ;;
+  purge-clients) cmd_purge_clients ;;
   purge-bridge) cmd_purge_bridge ;;
-  *) echo "Usage: $0 up|lan|clients|status|tunnel|down|purge|purge-bridge"; exit 1 ;;
+  *) echo "Usage: $0 up|lan|clients|status|tunnel|down|purge|purge-clients|purge-bridge"; exit 1 ;;
 esac
