@@ -381,6 +381,17 @@ async def test_fetch_timeout_and_unreachable() -> None:
         await _fetch(untrusted)
 
 
+async def test_requests_go_to_the_gui_root_only() -> None:
+    """A URL that skipped normalization still calls host:port/api/…, never a pasted page path."""
+    fw = _Firewall()
+    with _patch(fw):
+        await fetch_opnsense_inventory(url="HTTP://FW.lan:8443/ui/core/dashboard", api_key=_KEY, api_secret=_SECRET)
+    assert {str(r.url).split("/api/")[0] for r in fw.requests} == {"http://fw.lan:8443"}
+
+    with _patch(_Firewall()), pytest.raises(OpnsenseApiError, match="Not an OPNsense URL"):
+        await fetch_opnsense_inventory(url="file:///etc/passwd", api_key=_KEY, api_secret=_SECRET)
+
+
 async def test_isc_answering_on_an_older_release_is_merged() -> None:
     isc = {"rows": [{"mac": "aa:bb:cc:00:00:09", "address": "10.99.0.50", "hostname": "old", "type": "dynamic"}]}
     devs = _by_mac(await _fetch(_Firewall({LEASE_PATHS["isc"]: (200, isc)})))

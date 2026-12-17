@@ -111,10 +111,20 @@ class OpnsenseSnapshot:
     forbidden: list[str] = field(default_factory=list)
 
 
+def _api_base(url: str) -> str:
+    """The prefix every call starts with: http or https, then host[:port] — no path, query or other scheme."""
+    try:
+        parts = urlsplit(normalize_opnsense_url(url))
+    except ValueError as exc:
+        raise OpnsenseApiError(str(exc)) from exc
+    scheme = "https" if parts.scheme == "https" else "http"
+    return f"{scheme}://{parts.netloc}"
+
+
 class _Api:
     def __init__(self, client: httpx.AsyncClient, url: str) -> None:
         self._client = client
-        self._url = url
+        self._url = _api_base(url)
 
     async def get(self, path: str, snap: OpnsenseSnapshot) -> Any | None:
         """The JSON answer; None for an endpoint that is absent (404) or forbidden (403)."""

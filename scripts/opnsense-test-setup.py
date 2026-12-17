@@ -134,7 +134,7 @@ def cmd_key() -> None:
     print(f"API key for {USER} created; saved to {CREDS_FILE}\n")
     print(f"  URL         {URL}   (Verify TLS off)")
     print(f"  API key     {key}")
-    print(f"  API secret  {secret}")
+    print(f"  API secret  (in {CREDS_FILE.name}, not printed)")
 
 
 # --- record ----------------------------------------------------------------
