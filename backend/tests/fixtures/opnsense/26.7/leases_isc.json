@@ -1,0 +1,7 @@
+{
+  "body": {
+    "errorMessage": "Endpoint not found"
+  },
+  "path": "/api/dhcpv4/leases/search_lease",
+  "status": 404
+}

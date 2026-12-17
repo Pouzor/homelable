@@ -1,0 +1,66 @@
+{
+  "body": [
+    {
+      "expired": false,
+      "expires": -1,
+      "hostname": "",
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "10.99.0.1",
+      "mac": "02:00:5e:00:00:01",
+      "manufacturer": "Proxmox Server Solutions GmbH",
+      "permanent": true,
+      "type": "ethernet"
+    },
+    {
+      "expired": false,
+      "expires": 788,
+      "hostname": "",
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "10.99.0.2",
+      "mac": "02:00:5e:00:00:02",
+      "manufacturer": "",
+      "permanent": false,
+      "type": "ethernet"
+    },
+    {
+      "expired": false,
+      "expires": 528,
+      "hostname": "",
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "10.99.0.103",
+      "mac": "02:00:5e:00:00:03",
+      "manufacturer": "Proxmox Server Solutions GmbH",
+      "permanent": false,
+      "type": "ethernet"
+    },
+    {
+      "expired": false,
+      "expires": 522,
+      "hostname": "",
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "10.99.0.186",
+      "mac": "02:00:5e:00:00:04",
+      "manufacturer": "Proxmox Server Solutions GmbH",
+      "permanent": false,
+      "type": "ethernet"
+    },
+    {
+      "expired": false,
+      "expires": 535,
+      "hostname": "",
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "10.99.0.178",
+      "mac": "02:00:5e:00:00:05",
+      "manufacturer": "Proxmox Server Solutions GmbH",
+      "permanent": false,
+      "type": "ethernet"
+    }
+  ],
+  "path": "/api/diagnostics/interface/get_arp",
+  "status": 200
+}

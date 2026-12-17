@@ -168,8 +168,16 @@ def _api_get(path: str, key: str, secret: str) -> tuple[int, Any]:
 _MAC = re.compile(r"\b([0-9A-Fa-f]{2})([:-])((?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})\b")
 
 
+# An IPv6 interface id derived from a MAC (EUI-64), e.g. be24:11ff:fecb:4a4 for
+# bc:24:11:cb:04:a4: b0b1 (b0 with bit 1 flipped) : b2 ff : fe b3 : b4b5.
+_EUI64 = re.compile(r"\b([0-9a-f]{1,4}):([0-9a-f]{1,2})ff:fe([0-9a-f]{2}):([0-9a-f]{1,4})\b", re.I)
+
+
 class MacScrubber:
-    """Replace each real MAC by a stable fake, keeping its separator and case."""
+    """Replace each real MAC by a stable fake, keeping its separator and case.
+
+    An EUI-64 IPv6 address (``fe80::be24:11ff:fecb:4a4``) carries its MAC too:
+    it is rewritten from the same fake, so both still match."""
 
     def __init__(self) -> None:
         self.seen: dict[str, str] = {}
@@ -183,8 +191,14 @@ class MacScrubber:
         out = self.seen[canon].replace(":", sep)
         return out.upper() if mac.isupper() else out
 
+    def _eui64(self, m: re.Match[str]) -> str:
+        b01, b2, b3, b45 = (int(g, 16) for g in m.groups())
+        real = f"{(b01 >> 8) ^ 0x02:02x}:{b01 & 0xFF:02x}:{b2:02x}:{b3:02x}:{b45 >> 8:02x}:{b45 & 0xFF:02x}"
+        f = [int(x, 16) for x in self.fake(real).split(":")]
+        return f"{(f[0] ^ 0x02) << 8 | f[1]:x}:{f[2]:x}ff:fe{f[3]:02x}:{f[4] << 8 | f[5]:x}"
+
     def text(self, value: str) -> str:
-        return _MAC.sub(lambda m: self.fake(m.group(0)), value)
+        return _MAC.sub(lambda m: self.fake(m.group(0)), _EUI64.sub(self._eui64, value))
 
     def walk(self, value: Any) -> Any:
         if isinstance(value, str):

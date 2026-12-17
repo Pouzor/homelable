@@ -1,0 +1,7 @@
+{
+  "body": {
+    "errorMessage": "Endpoint not found"
+  },
+  "path": "/api/kea/leases/search",
+  "status": 404
+}
