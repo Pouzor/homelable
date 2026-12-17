@@ -7,11 +7,13 @@ import {
   zwaveApi,
   unifiApi,
   omadaApi,
+  opnsenseApi,
   tailscaleApi,
   snmpApi,
   type SnmpImportModes,
   type UnifiImportModes,
   type OmadaImportModes,
+  type OpnsenseImportModes,
 } from '@/api/client'
 import { clampMaxMacs, syncSummary } from '@/utils/snmpForm'
 import type { AutoSyncSpec } from './useAutoSync'
@@ -63,6 +65,13 @@ export const OMADA_SYNC = defineAutoSync({
   synced: (r) => `Omada sync done — ${r.infra_count} device(s), ${r.client_count} client(s)`,
 })
 
+export const OPNSENSE_SYNC = defineAutoSync({
+  key: 'opnsense', api: opnsenseApi,
+  initial: { modes: { infrastructure: true, dhcp_clients: true, arp_clients: false } as OpnsenseImportModes },
+  extra: (c) => ({ modes: c.modes }),
+  synced: (r) => `OPNsense sync done — ${r.infra_count} firewall, ${r.client_count} client(s)`,
+})
+
 export const TAILSCALE_SYNC = defineAutoSync({
   key: 'tailscale', api: tailscaleApi,
   // Tags are comma-separated in the input, a list on the wire.
@@ -97,4 +106,10 @@ export const UNIFI_SOURCES: { key: keyof UnifiImportModes; label: string; hint: 
 export const OMADA_SOURCES: { key: keyof OmadaImportModes; label: string; hint: string }[] = [
   { key: 'infrastructure', label: 'Infrastructure', hint: 'Adopted gateways, switches and APs.' },
   { key: 'clients', label: 'Clients', hint: 'Connected right now, with IP and switch port or AP.' },
+]
+
+export const OPNSENSE_SOURCES: { key: keyof OpnsenseImportModes; label: string; hint: string }[] = [
+  { key: 'infrastructure', label: 'Firewall', hint: 'The firewall itself, with its interfaces.' },
+  { key: 'dhcp_clients', label: 'DHCP clients', hint: 'Every device holding a lease, with its name.' },
+  { key: 'arp_clients', label: 'ARP-only hosts', hint: 'Fixed-address hosts the firewall talked to recently. No name.' },
 ]
