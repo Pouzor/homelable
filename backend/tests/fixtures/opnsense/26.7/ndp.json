@@ -1,0 +1,20 @@
+{
+  "body": [
+    {
+      "intf": "vtnet0",
+      "intf_description": "LAN",
+      "ip": "fe80::0:5eff:fe00:1%vtnet0",
+      "mac": "02:00:5e:00:00:01",
+      "manufacturer": "Proxmox Server Solutions GmbH"
+    },
+    {
+      "intf": "vtnet1",
+      "intf_description": "WAN",
+      "ip": "fe80::0:5eff:fe00:6%vtnet1",
+      "mac": "02:00:5e:00:00:06",
+      "manufacturer": "Proxmox Server Solutions GmbH"
+    }
+  ],
+  "path": "/api/diagnostics/interface/get_ndp",
+  "status": 200
+}

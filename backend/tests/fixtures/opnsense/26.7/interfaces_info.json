@@ -1,0 +1,288 @@
+{
+  "body": {
+    "current": 1,
+    "rowCount": 5,
+    "rows": [
+      {
+        "addr4": "10.99.0.1/24",
+        "addr6": "",
+        "capabilities": [
+          "vlan_mtu",
+          "vlan_hwfilter",
+          "linkstate",
+          "netmap",
+          "hwstats"
+        ],
+        "config": {
+          "enable": "1",
+          "gateway": "",
+          "gatewayv6": "",
+          "identifier": "lan",
+          "if": "vtnet0",
+          "ipaddr": "10.99.0.1",
+          "ipaddrv6": "",
+          "media": "",
+          "mediaopt": "",
+          "subnet": "24",
+          "subnetv6": ""
+        },
+        "description": "LAN",
+        "device": "vtnet0",
+        "enabled": true,
+        "flags": [
+          "up",
+          "broadcast",
+          "running",
+          "simplex",
+          "multicast",
+          "lower_up"
+        ],
+        "gateways": [],
+        "identifier": "lan",
+        "ipv4": [
+          {
+            "ipaddr": "10.99.0.1/24"
+          }
+        ],
+        "ipv6": [
+          {
+            "ipaddr": "fe80::0:5eff:fe00:1/64"
+          }
+        ],
+        "is_physical": true,
+        "link_type": "static",
+        "macaddr": "02:00:5e:00:00:01",
+        "macaddr_hw": "02:00:5e:00:00:01",
+        "media": "10Gbase-T <full-duplex>",
+        "media_raw": "Ethernet autoselect (10Gbase-T <full-duplex>)",
+        "mtu": "1500",
+        "nd6": {
+          "flags": [
+            "performnud",
+            "auto_linklocal"
+          ]
+        },
+        "options": [
+          "vlan_mtu",
+          "linkstate",
+          "hwstats"
+        ],
+        "routes": [
+          "10.99.0.0/24",
+          "fe80::%vtnet0/64"
+        ],
+        "status": "up",
+        "supported_media": [
+          "autoselect"
+        ],
+        "vlan_tag": null
+      },
+      {
+        "addr4": "",
+        "addr6": "",
+        "capabilities": [
+          "vlan_mtu",
+          "vlan_hwfilter",
+          "linkstate",
+          "netmap",
+          "hwstats"
+        ],
+        "config": {
+          "blockbogons": "1",
+          "blockpriv": "1",
+          "dhcp6-ia-pd-len": "0",
+          "dhcphostname": "",
+          "enable": "1",
+          "gateway": "",
+          "identifier": "wan",
+          "if": "vtnet1",
+          "ipaddr": "dhcp",
+          "ipaddrv6": "dhcp6",
+          "media": "",
+          "mediaopt": "",
+          "mtu": "",
+          "subnet": ""
+        },
+        "description": "WAN",
+        "device": "vtnet1",
+        "enabled": true,
+        "flags": [
+          "up",
+          "broadcast",
+          "running",
+          "simplex",
+          "multicast"
+        ],
+        "gateways": [],
+        "identifier": "wan",
+        "ipv6": [
+          {
+            "ipaddr": "fe80::0:5eff:fe00:6/64"
+          }
+        ],
+        "is_physical": true,
+        "link_type": "dhcp",
+        "macaddr": "02:00:5e:00:00:06",
+        "macaddr_hw": "02:00:5e:00:00:06",
+        "media": "none",
+        "media_raw": "Ethernet autoselect (none)",
+        "mtu": "1500",
+        "nd6": {
+          "flags": [
+            "performnud",
+            "accept_rtadv",
+            "auto_linklocal"
+          ]
+        },
+        "options": [
+          "vlan_mtu",
+          "linkstate",
+          "hwstats"
+        ],
+        "routes": [
+          "fe80::%vtnet1/64"
+        ],
+        "status": "no carrier",
+        "supported_media": [
+          "autoselect"
+        ],
+        "vlan_tag": null
+      },
+      {
+        "addr4": "127.0.0.1/8",
+        "addr6": "::1/128",
+        "capabilities": [
+          "rxcsum",
+          "txcsum",
+          "linkstate",
+          "rxcsum_ipv6",
+          "txcsum_ipv6"
+        ],
+        "config": {
+          "descr": "Loopback",
+          "enable": "1",
+          "identifier": "lo0",
+          "if": "lo0",
+          "internal_dynamic": "1",
+          "ipaddr": "127.0.0.1",
+          "ipaddrv6": "::1",
+          "subnet": "8",
+          "subnetv6": "128",
+          "type": "none",
+          "virtual": "1"
+        },
+        "description": "Loopback",
+        "device": "lo0",
+        "enabled": true,
+        "flags": [
+          "up",
+          "loopback",
+          "running",
+          "multicast",
+          "lower_up"
+        ],
+        "gateways": [],
+        "groups": [
+          "lo"
+        ],
+        "identifier": "lo0",
+        "ipv4": [
+          {
+            "ipaddr": "127.0.0.1/8"
+          }
+        ],
+        "ipv6": [
+          {
+            "ipaddr": "::1/128"
+          },
+          {
+            "ipaddr": "fe80::1/64"
+          }
+        ],
+        "is_physical": false,
+        "link_type": "static",
+        "macaddr": "02:00:5e:00:00:07",
+        "mtu": "16384",
+        "nd6": {
+          "flags": [
+            "performnud",
+            "auto_linklocal"
+          ]
+        },
+        "options": [
+          "rxcsum",
+          "txcsum",
+          "linkstate",
+          "rxcsum_ipv6",
+          "txcsum_ipv6"
+        ],
+        "routes": [
+          "10.99.0.1",
+          "127.0.0.1",
+          "::1",
+          "fe80::0:5eff:fe00:1%lo0",
+          "fe80::0:5eff:fe00:6%lo0",
+          "fe80::%lo0/64",
+          "fe80::1%lo0"
+        ],
+        "status": "up",
+        "supported_media": [],
+        "vlan_tag": null
+      },
+      {
+        "capabilities": [
+          "capabilities="
+        ],
+        "description": "Unassigned Interface",
+        "device": "enc0",
+        "flags": [],
+        "groups": [
+          "enc"
+        ],
+        "identifier": "",
+        "ipv4": [],
+        "ipv6": [],
+        "is_physical": false,
+        "macaddr": "02:00:5e:00:00:07",
+        "mtu": "1536",
+        "nd6": {
+          "flags": [
+            "performnud",
+            "ifdisabled",
+            "auto_linklocal"
+          ]
+        },
+        "options": [
+          "options="
+        ],
+        "status": "down",
+        "supported_media": []
+      },
+      {
+        "capabilities": [
+          "capabilities="
+        ],
+        "description": "Unassigned Interface",
+        "device": "pflog0",
+        "flags": [],
+        "groups": [
+          "pflog"
+        ],
+        "identifier": "",
+        "ipv4": [],
+        "ipv6": [],
+        "is_physical": false,
+        "macaddr": "02:00:5e:00:00:07",
+        "mtu": "33152",
+        "options": [
+          "options="
+        ],
+        "status": "down",
+        "supported_media": []
+      }
+    ],
+    "total": 5
+  },
+  "path": "/api/interfaces/overview/interfaces_info",
+  "status": 200
+}

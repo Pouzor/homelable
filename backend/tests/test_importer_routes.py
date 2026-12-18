@@ -97,6 +97,14 @@ CASES = [
         {"tailscale_include_shared": True, "tailscale_tag_filter": ["tag:server"]},
     ),
     Case(
+        "opnsense",
+        {"opnsense_url": "https://fw.lan", "opnsense_api_key": "key", "opnsense_api_secret": "opn-s3cret"},
+        "fw.lan",
+        ("opn-s3cret",),
+        {"modes": {"infrastructure": True, "dhcp_clients": True, "arp_clients": True}},
+        {"opnsense_import_arp_clients": True},
+    ),
+    Case(
         "snmp",
         {"snmp_hosts": ["sw1.lan"], "snmp_version": "2c", "snmp_community": "snmp-s3cret"},
         "sw1.lan",

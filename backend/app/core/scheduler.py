@@ -212,6 +212,7 @@ SYNC_IMPORTERS: dict[str, str] = {
     "omada": "Omada",
     "tailscale": "Tailscale",
     "snmp": "SNMP",
+    "opnsense": "OPNsense",
 }
 MIN_SYNC_INTERVAL = 300
 

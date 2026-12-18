@@ -500,6 +500,54 @@ def test_omada_effective_url_is_normalized(tmp_path, raw, expected):
     assert s.omada_effective_url == expected
 
 
+def test_opnsense_overrides_carry_sync_and_modes_only(tmp_path):
+    """The OPNsense URL and key pair are env-only: saving writes the auto-sync
+    activation and the import modes, and loading never reads the rest back."""
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    s.opnsense_url = "https://fw.lan"
+    s.opnsense_api_key = "thekey"
+    s.opnsense_api_secret = "supersecret"
+    s.opnsense_verify_tls = True
+    s.opnsense_sync_enabled = True
+    s.opnsense_sync_interval = 900
+    s.opnsense_import_dhcp_clients = False
+    s.opnsense_import_arp_clients = True
+    s.save_overrides()
+    raw = (tmp_path / "scan_config.json").read_text()
+    assert "supersecret" not in raw and "thekey" not in raw
+    written = json.loads(raw)
+    for key in ("opnsense_url", "opnsense_api_key", "opnsense_api_secret", "opnsense_verify_tls"):
+        assert key not in written
+    assert written["opnsense_sync_interval"] == 900
+    assert written["opnsense_import_dhcp_clients"] is False
+    assert written["opnsense_import_arp_clients"] is True
+
+    fresh = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    fresh.opnsense_url = "https://other.lan"
+    (tmp_path / "scan_config.json").write_text(json.dumps({**written, "opnsense_url": ""}))
+    fresh.load_overrides()
+    assert fresh.opnsense_url == "https://other.lan"
+    assert fresh.opnsense_sync_enabled is True
+    assert fresh.opnsense_import_infrastructure is True
+    assert fresh.opnsense_import_dhcp_clients is False
+    assert fresh.opnsense_import_arp_clients is True
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("", ""),
+        ("10.99.0.1", "https://10.99.0.1"),
+        ("HTTPS://FW.lan:8443/ui/core/dashboard", "https://fw.lan:8443"),
+        ("ftp://fw.lan", ""),
+    ],
+)
+def test_opnsense_effective_url_is_normalized(tmp_path, raw, expected):
+    s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))
+    s.opnsense_url = raw
+    assert s.opnsense_effective_url == expected
+
+
 def test_save_overrides_never_writes_tailscale_credentials(tmp_path):
     """The credentials and the tailnet are env-only; only the sync fields persist."""
     s = Settings(secret_key="x", sqlite_path=str(tmp_path / "homelab.db"))

@@ -5,10 +5,11 @@
  *
  * The order is the picker's, and the order of every list derived from it.
  */
-import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, EthernetPort } from 'lucide-react'
+import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, EthernetPort, BrickWallShield } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
-export type ImporterKey = 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'tailscale' | 'snmp'
+export type ImporterKey =
+  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'tailscale' | 'snmp'
 
 export interface Importer {
   /** Also its Scan History `kind`, its API prefix and its Settings key. */
@@ -139,6 +140,23 @@ export const IMPORTERS: readonly Importer[] = [
       description: 'Reads the Omada controller’s Open API, local or cloud, for adopted gear and online clients.',
       duration: '~10 s',
       imports: ['Gateways', 'Switches', 'APs', 'Clients'],
+    },
+  },
+  {
+    key: 'opnsense',
+    name: 'OPNsense',
+    product: 'OPNsense',
+    icon: BrickWallShield,
+    accent: '#d94f00',
+    onAccent: '#ffffff',
+    // The firewall and what it sees share one bucket.
+    sources: ['opnsense', 'opnsense-client'],
+    filterTitle: 'Imported from an OPNsense firewall — the firewall and its DHCP / ARP clients',
+    tile: {
+      brandSlug: 'opnsense',
+      description: 'Reads the OPNsense API for the firewall, its DHCP leases and its ARP table.',
+      duration: '~3 s',
+      imports: ['Firewall', 'Interfaces', 'DHCP clients', 'ARP hosts'],
     },
   },
   {

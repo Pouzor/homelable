@@ -1,0 +1,9 @@
+{
+  "body": {
+    "lo0": "Loopback",
+    "vtnet0": "LAN",
+    "vtnet1": "WAN"
+  },
+  "path": "/api/diagnostics/interface/get_interface_names",
+  "status": 200
+}

@@ -890,6 +890,57 @@ export const omadaApi = importerApi<{
   synced: OmadaImportResult
 }>('omada')
 
+export interface OpnsenseImportModes {
+  /** The firewall itself, with its interfaces. */
+  infrastructure: boolean
+  /** Every MAC holding a DHCP lease. */
+  dhcp_clients: boolean
+  /** Hosts only the ARP table knows (fixed addresses). */
+  arp_clients: boolean
+}
+
+export interface OpnsenseConnection {
+  url: string
+  // Blank falls back to the server env, for OPNSENSE_URL only.
+  api_key?: string
+  api_secret?: string
+  verify_tls?: boolean
+  modes?: OpnsenseImportModes
+}
+
+export interface OpnsenseConfigData {
+  url: string
+  verify_tls: boolean
+  sync_enabled: boolean
+  sync_interval: number
+  credentials_configured: boolean
+  modes: OpnsenseImportModes
+}
+
+export interface OpnsenseImportResult {
+  device_count: number
+  pending_created: number
+  pending_updated: number
+  infra_count: number
+  client_count: number
+}
+
+export interface OpnsenseCounts {
+  infrastructure: number
+  clients: number
+  /** The DHCP servers holding leases: dnsmasq, kea, isc. */
+  dhcp_servers: string[]
+}
+
+export const opnsenseApi = importerApi<{
+  connection: OpnsenseConnection
+  test: ConnectionTestResult & { counts: OpnsenseCounts | null }
+  config: OpnsenseConfigData
+  save: { modes: OpnsenseImportModes }
+  imported: OpnsenseImportResult
+  synced: OpnsenseImportResult
+}>('opnsense')
+
 export interface TailscaleFilters {
   include_shared: boolean
   tags: string[]

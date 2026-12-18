@@ -36,9 +36,10 @@ export function ImportSourceModal({ open, onClose, onPick }: ImportSourceModalPr
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto min-h-0 py-2">
-          {/* Four across on a wide screen: every source fits in two rows, with
-              no scrolling to find the last one. */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Three across on a wide screen: nine compact tiles make three full
+              rows, and the whole picker fits without scrolling. The scroll stays
+              for small screens only. */}
+          <div data-testid="import-source-grid" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {IMPORTERS.map((importer) => (
               <ImportSourceTile key={importer.key} importer={importer} onPick={() => onPick(importer.key)} />
             ))}
@@ -58,7 +59,7 @@ function ImportSourceTile({ importer, onPick }: { importer: Importer; onPick: ()
       onClick={onPick}
       data-tour={tile.dataTour}
       aria-label={`Import from ${importer.product}`}
-      className="group relative flex flex-col gap-3 rounded-lg border border-border bg-secondary p-4 text-left transition-colors cursor-pointer hover:bg-[#2a313a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      className="group relative flex flex-col gap-2 rounded-lg border border-border bg-secondary p-3 text-left transition-colors cursor-pointer hover:bg-[#2a313a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
       {/* The accent only shows on hover/focus — four saturated brand colors side
           by side fight each other at rest. */}
@@ -68,25 +69,24 @@ function ImportSourceTile({ importer, onPick }: { importer: Importer; onPick: ()
         style={{ backgroundColor: accent }}
       />
 
-      <div className="flex items-center justify-between">
+      {/* Glyph and name share one line: the tile stays short enough for three rows. */}
+      <div className="flex items-center gap-2.5">
         <span
-          className="flex h-11 w-11 items-center justify-center rounded-md"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md"
           style={{ backgroundColor: `${accent}1a` }}
         >
           <BrandGlyph slug={tile.brandSlug} accent={accent} fallback={icon} />
         </span>
+        <div className="flex-1 text-sm font-medium text-foreground">{importer.product}</div>
         <ArrowRight
           size={16}
           className="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
         />
       </div>
 
-      <div className="space-y-1">
-        <div className="text-sm font-medium text-foreground">{importer.product}</div>
-        <p className="text-xs leading-relaxed text-muted-foreground">{tile.description}</p>
-      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">{tile.description}</p>
 
-      <div className="mt-auto space-y-2 pt-1">
+      <div className="mt-auto space-y-1.5">
         <div className="flex flex-wrap gap-1">
           {tile.imports.map((item) => (
             <span

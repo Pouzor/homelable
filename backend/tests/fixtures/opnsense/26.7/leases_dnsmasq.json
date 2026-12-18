@@ -1,0 +1,92 @@
+{
+  "body": {
+    "current": 1,
+    "interfaces": {
+      "lan": "LAN"
+    },
+    "rowCount": 6,
+    "rows": [
+      {
+        "address": "10.99.0.103",
+        "client_id": "02:00:5e:00:00:08:02:00:5e:00:00:09:02:00:5e:00:00:0a:84",
+        "expire": 1797628986,
+        "hostname": "*",
+        "hwaddr": "02:00:5e:00:00:03",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      },
+      {
+        "address": "10.99.0.104",
+        "client_id": "02:00:5e:00:00:0b:84",
+        "expire": 1797628986,
+        "hostname": "hltest-client2",
+        "hwaddr": "02:00:5e:00:00:03",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      },
+      {
+        "address": "10.99.0.178",
+        "client_id": "02:00:5e:00:00:0c:02:00:5e:00:00:09:02:00:5e:00:00:0d:cd",
+        "expire": 1797628991,
+        "hostname": "*",
+        "hwaddr": "02:00:5e:00:00:05",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      },
+      {
+        "address": "10.99.0.179",
+        "client_id": "02:00:5e:00:00:0e:cd",
+        "expire": 1797628991,
+        "hostname": "hltest-client3",
+        "hwaddr": "02:00:5e:00:00:05",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      },
+      {
+        "address": "10.99.0.186",
+        "client_id": "02:00:5e:00:00:0f:02:00:5e:00:00:09:02:00:5e:00:00:10:f0",
+        "expire": 1797628980,
+        "hostname": "*",
+        "hwaddr": "02:00:5e:00:00:04",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      },
+      {
+        "address": "10.99.0.187",
+        "client_id": "02:00:5e:00:00:11:f0",
+        "expire": 1797628980,
+        "hostname": "hltest-client1",
+        "hwaddr": "02:00:5e:00:00:04",
+        "iaid": "",
+        "if": "vtnet0",
+        "if_descr": "LAN",
+        "if_name": "lan",
+        "is_reserved": [],
+        "mac_info": "Proxmox Server Solutions GmbH"
+      }
+    ],
+    "total": 6
+  },
+  "path": "/api/dnsmasq/leases/search",
+  "status": 200
+}

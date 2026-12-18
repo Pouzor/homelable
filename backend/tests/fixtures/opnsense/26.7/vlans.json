@@ -1,0 +1,10 @@
+{
+  "body": {
+    "current": 1,
+    "rowCount": 0,
+    "rows": [],
+    "total": 0
+  },
+  "path": "/api/interfaces/vlan_settings/search_item",
+  "status": 200
+}
