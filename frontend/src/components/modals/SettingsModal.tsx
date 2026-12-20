@@ -9,8 +9,8 @@ import { GitSyncSettings } from './GitSyncSettings'
 import { AutoSyncSection, SyncOption } from './settings/AutoSyncSection'
 import { useAutoSync } from './settings/useAutoSync'
 import {
-  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
-  UNIFI_SOURCES, OMADA_SOURCES, OPNSENSE_SOURCES,
+  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, PFSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
+  UNIFI_SOURCES, OMADA_SOURCES, OPNSENSE_SOURCES, PFSENSE_SOURCES,
 } from './settings/autoSyncSpecs'
 import { IMPORTER } from '@/utils/importers'
 import { MAX_MACS_LIMIT } from '@/utils/snmpForm'
@@ -90,6 +90,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const un = useAutoSync(open, UNIFI_SYNC)
   const om = useAutoSync(open, OMADA_SYNC)
   const op = useAutoSync(open, OPNSENSE_SYNC)
+  const pf = useAutoSync(open, PFSENSE_SYNC)
   const ts = useAutoSync(open, TAILSCALE_SYNC)
   const sn = useAutoSync(open, SNMP_SYNC)
   const [alignment, setAlignment] = useState<AlignmentSettings>(readAlignmentSettings)
@@ -103,6 +104,8 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const omadaBlocksSave = !STANDALONE && om.config !== null && !anyOmadaSource
   const anyOpnsenseSource = Object.values(op.extra.modes).some(Boolean)
   const opnsenseBlocksSave = !STANDALONE && op.config !== null && !anyOpnsenseSource
+  const anyPfsenseSource = Object.values(pf.extra.modes).some(Boolean)
+  const pfsenseBlocksSave = !STANDALONE && pf.config !== null && !anyPfsenseSource
   const hideIp = useCanvasStore((s) => s.hideIp)
   const setHideIp = useCanvasStore((s) => s.setHideIp)
 
@@ -155,7 +158,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         service_check_interval: serviceInterval,
       })
       // In turn: one failing stops the rest, and the toast reports it.
-      for (const sync of [pm, ur, zb, zw, un, om, op, ts, sn]) await sync.save()
+      for (const sync of [pm, ur, zb, zw, un, om, op, pf, ts, sn]) await sync.save()
       toast.success('Settings saved')
       onClose()
     } catch {
@@ -508,6 +511,25 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           </AutoSyncSection>
 
           <AutoSyncSection
+            importer="pfsense"
+            sync={pf}
+            ready={Boolean(pf.config?.credentials_configured && pf.config.url)}
+            missing={<>
+              No pfSense firewall configured. Set <span className="font-mono">PFSENSE_URL</span> and{' '}
+              <span className="font-mono">PFSENSE_API_KEY</span> in the server .env to enable auto-sync.
+            </>}
+            syncDisabled={!anyPfsenseSource}
+          >
+            <SourcePicker
+              sources={PFSENSE_SOURCES}
+              modes={pf.extra.modes}
+              onChange={(key, v) => pf.setExtra((e) => ({ modes: { ...e.modes, [key]: v } }))}
+              ariaPrefix="Import pfSense"
+              accent={IMPORTER.pfsense.accent}
+            />
+          </AutoSyncSection>
+
+          <AutoSyncSection
             importer="snmp"
             sync={sn}
             ready={Boolean(sn.config?.credentials_configured && sn.config.hosts.length)}
@@ -596,11 +618,12 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
           <Button
             onClick={handleSave}
-            disabled={saving || unifiBlocksSave || omadaBlocksSave || opnsenseBlocksSave}
+            disabled={saving || unifiBlocksSave || omadaBlocksSave || opnsenseBlocksSave || pfsenseBlocksSave}
             title={
               unifiBlocksSave ? 'Select at least one UniFi source to import.'
                 : omadaBlocksSave ? 'Select at least one Omada source to import.'
                 : opnsenseBlocksSave ? 'Select at least one OPNsense source to import.'
+                : pfsenseBlocksSave ? 'Select at least one pfSense source to import.'
                 : undefined
             }
             style={{ background: '#00d4ff', color: '#0d1117' }}

@@ -31,6 +31,7 @@ import { UnifiImportModal } from '@/components/unifi/UnifiImportModal'
 import { SnmpImportModal } from '@/components/snmp/SnmpImportModal'
 import { OmadaImportModal } from '@/components/omada/OmadaImportModal'
 import { OpnsenseImportModal } from '@/components/opnsense/OpnsenseImportModal'
+import { PfsenseImportModal } from '@/components/pfsense/PfsenseImportModal'
 import { TailscaleImportModal } from '@/components/tailscale/TailscaleImportModal'
 import { ImportSourceModal, type ImportSourceKey } from '@/components/modals/ImportSourceModal'
 import { IMPORTER } from '@/utils/importers'
@@ -739,6 +740,11 @@ export default function App() {
             />
             <OpnsenseImportModal
               open={openImporter === 'opnsense'}
+              onClose={closeImporter}
+              onInventoryImported={() => openInventoryModal()}
+            />
+            <PfsenseImportModal
+              open={openImporter === 'pfsense'}
               onClose={closeImporter}
               onInventoryImported={() => openInventoryModal()}
             />

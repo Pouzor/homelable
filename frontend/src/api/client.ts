@@ -941,6 +941,54 @@ export const opnsenseApi = importerApi<{
   synced: OpnsenseImportResult
 }>('opnsense')
 
+export interface PfsenseImportModes {
+  /** The firewall itself, with its interfaces. */
+  infrastructure: boolean
+  /** Every MAC holding a DHCP lease. */
+  dhcp_clients: boolean
+  /** Hosts only the ARP table knows (fixed addresses). */
+  arp_clients: boolean
+}
+
+export interface PfsenseConnection {
+  url: string
+  // Blank falls back to the server env, for PFSENSE_URL only.
+  api_key?: string
+  verify_tls?: boolean
+  modes?: PfsenseImportModes
+}
+
+export interface PfsenseConfigData {
+  url: string
+  verify_tls: boolean
+  sync_enabled: boolean
+  sync_interval: number
+  credentials_configured: boolean
+  modes: PfsenseImportModes
+}
+
+export interface PfsenseImportResult {
+  device_count: number
+  pending_created: number
+  pending_updated: number
+  infra_count: number
+  client_count: number
+}
+
+export interface PfsenseCounts {
+  infrastructure: number
+  clients: number
+}
+
+export const pfsenseApi = importerApi<{
+  connection: PfsenseConnection
+  test: ConnectionTestResult & { counts: PfsenseCounts | null }
+  config: PfsenseConfigData
+  save: { modes: PfsenseImportModes }
+  imported: PfsenseImportResult
+  synced: PfsenseImportResult
+}>('pfsense')
+
 export interface TailscaleFilters {
   include_shared: boolean
   tags: string[]

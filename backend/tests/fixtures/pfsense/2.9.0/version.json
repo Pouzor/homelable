@@ -1,0 +1,16 @@
+{
+ "body": {
+  "code": 200,
+  "data": {
+   "base": "2.9.0",
+   "buildtime": "20261105-2000",
+   "patch": "0",
+   "version": "2.9.0-RELEASE"
+  },
+  "message": "",
+  "response_id": "SUCCESS",
+  "status": "ok"
+ },
+ "path": "/api/v2/system/version",
+ "status": 200
+}

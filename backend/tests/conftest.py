@@ -63,6 +63,7 @@ async def db_session():
             "app.api.routes.unraid",
             "app.api.routes.omada",
             "app.api.routes.opnsense",
+            "app.api.routes.pfsense",
             "app.api.routes.tailscale",
             "app.api.routes.scan",
         )

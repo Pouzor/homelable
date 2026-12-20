@@ -80,7 +80,7 @@ APP_VERSION = _read_version()
 # Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
 # Must match core.scheduler.SYNC_IMPORTERS.
 SYNC_KINDS: tuple[str, ...] = (
-    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense",
+    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense", "pfsense",
 )
 
 
@@ -306,6 +306,17 @@ class Settings(BaseSettings):
     opnsense_import_dhcp_clients: bool = True
     opnsense_import_arp_clients: bool = False
 
+    # pfSense, through the REST API v2 package (pfrest.org): an API key from
+    # System > REST API > Keys. Read-only.
+    pfsense_url: str = ""
+    pfsense_api_key: str = ""
+    pfsense_verify_tls: bool = False
+    pfsense_sync_enabled: bool = False
+    pfsense_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
+    pfsense_import_infrastructure: bool = True
+    pfsense_import_dhcp_clients: bool = True
+    pfsense_import_arp_clients: bool = False
+
     # SNMP / LLDP import. Read-only (GET/GETBULK). The env credential is only
     # ever sent to the hosts listed here.
     snmp_hosts: list[str] = []
@@ -393,6 +404,16 @@ class Settings(BaseSettings):
             return ""
 
     @property
+    def pfsense_effective_url(self) -> str:
+        """PFSENSE_URL normalized like a request URL, or '' when unset or invalid."""
+        from app.services.pfsense_service import normalize_pfsense_url
+
+        try:
+            return normalize_pfsense_url(self.pfsense_url) if self.pfsense_url.strip() else ""
+        except ValueError:
+            return ""
+
+    @property
     def unraid_effective_port(self) -> int:
         """UNRAID_PORT if set, else the default port of the configured scheme."""
         return self.unraid_port or (443 if self.unraid_use_https else 80)
@@ -466,6 +487,10 @@ class Settings(BaseSettings):
                 key = f"opnsense_import_{mode}"
                 if key in data:
                     setattr(self, key, bool(data[key]))
+            for mode in ("infrastructure", "dhcp_clients", "arp_clients"):
+                key = f"pfsense_import_{mode}"
+                if key in data:
+                    setattr(self, key, bool(data[key]))
             for mode in ("endpoint_links", "unknown_endpoints"):
                 key = f"snmp_import_{mode}"
                 if key in data:
@@ -508,6 +533,9 @@ class Settings(BaseSettings):
             "opnsense_import_infrastructure": self.opnsense_import_infrastructure,
             "opnsense_import_dhcp_clients": self.opnsense_import_dhcp_clients,
             "opnsense_import_arp_clients": self.opnsense_import_arp_clients,
+            "pfsense_import_infrastructure": self.pfsense_import_infrastructure,
+            "pfsense_import_dhcp_clients": self.pfsense_import_dhcp_clients,
+            "pfsense_import_arp_clients": self.pfsense_import_arp_clients,
             "tailscale_include_shared": self.tailscale_include_shared,
             "tailscale_tag_filter": self.tailscale_tag_filter,
             "snmp_import_endpoint_links": self.snmp_import_endpoint_links,
