@@ -9,7 +9,7 @@ import { GitSyncSettings } from './GitSyncSettings'
 import { AutoSyncSection, SyncOption } from './settings/AutoSyncSection'
 import { useAutoSync } from './settings/useAutoSync'
 import {
-  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
+  PROXMOX_SYNC, UNRAID_SYNC, XCPNG_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
   UNIFI_SOURCES, OMADA_SOURCES, OPNSENSE_SOURCES,
 } from './settings/autoSyncSpecs'
 import { IMPORTER } from '@/utils/importers'
@@ -85,6 +85,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [saving, setSaving] = useState(false)
   const pm = useAutoSync(open, PROXMOX_SYNC)
   const ur = useAutoSync(open, UNRAID_SYNC)
+  const xc = useAutoSync(open, XCPNG_SYNC)
   const zb = useAutoSync(open, ZIGBEE_SYNC)
   const zw = useAutoSync(open, ZWAVE_SYNC)
   const un = useAutoSync(open, UNIFI_SYNC)
@@ -155,7 +156,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         service_check_interval: serviceInterval,
       })
       // In turn: one failing stops the rest, and the toast reports it.
-      for (const sync of [pm, ur, zb, zw, un, om, op, ts, sn]) await sync.save()
+      for (const sync of [pm, ur, xc, zb, zw, un, om, op, ts, sn]) await sync.save()
       toast.success('Settings saved')
       onClose()
     } catch {
@@ -377,6 +378,18 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
           {/* Servers and networks */}
           <div className={COLUMN} data-settings-column="servers">
+
+          <AutoSyncSection
+            importer="xcpng"
+            sync={xc}
+            ready={Boolean(xc.config?.credentials_configured && xc.config.host)}
+            missing={<>
+              No XCP-ng host configured. Set <span className="font-mono">XCPNG_HOST</span>,{' '}
+              <span className="font-mono">XCPNG_USERNAME</span> and{' '}
+              <span className="font-mono">XCPNG_PASSWORD</span> in the server .env to enable auto-sync.
+            </>}
+            description="Re-imports the XCP-ng hosts and VMs into the pending inventory. Min 300s (5 min)."
+          />
 
           <AutoSyncSection
             importer="proxmox"

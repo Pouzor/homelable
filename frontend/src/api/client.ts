@@ -941,6 +941,31 @@ export const opnsenseApi = importerApi<{
   synced: OpnsenseImportResult
 }>('opnsense')
 
+export interface XcpngConnection {
+  host: string
+  // Blank falls back to the server env, for XCPNG_HOST only.
+  username?: string
+  password?: string
+  verify_tls?: boolean
+}
+
+export interface XcpngConfigData {
+  host: string
+  verify_tls: boolean
+  sync_enabled: boolean
+  sync_interval: number
+  credentials_configured: boolean
+}
+
+export const xcpngApi = importerApi<{
+  connection: XcpngConnection
+  test: ConnectionTestResult
+  config: XcpngConfigData
+  save: object
+  imported: ScanRunResult
+  synced: ScanRunResult
+}>('xcpng')
+
 export interface TailscaleFilters {
   include_shared: boolean
   tags: string[]

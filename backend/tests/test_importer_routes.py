@@ -105,6 +105,12 @@ CASES = [
         {"opnsense_import_arp_clients": True},
     ),
     Case(
+        "xcpng",
+        {"xcpng_host": "xo.lan", "xcpng_username": "xo-user", "xcpng_password": "xo-s3cret"},
+        "xo.lan",
+        ("xo-s3cret",),
+    ),
+    Case(
         "snmp",
         {"snmp_hosts": ["sw1.lan"], "snmp_version": "2c", "snmp_community": "snmp-s3cret"},
         "sw1.lan",
