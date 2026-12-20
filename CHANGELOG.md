@@ -5,6 +5,45 @@ All notable changes to **Homelable** are documented here.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] - 2026-12-21
+
+### Features
+
+- Import the firewall, DHCP clients and ARP hosts from OPNsense. (#690)
+- SNMP / LLDP import: switches, neighbours, hosts on their ports, auto-sync and link review. (#689)
+- A radial view, per design. (#687)
+- Proxmox import brings in bridges, VLAN tags and storage (opt-in). (#686)
+- A legend box on the canvas. (#685)
+- Restore from the git sync repository. (#683)
+- Git sync backs up inventory, document history and settings. (#682)
+- The UniFi import draws the uplinks the controller reports. (#678, fixes #639)
+- Import tailnet devices from Tailscale into the Device Inventory. Thanks @kroegha! (#627)
+- Import devices and clients from a TP-Link Omada controller. Thanks @officialasishkumar! (#613)
+- `delete_document` and `edit_document` MCP tools, compact document replies, and an orphaned documents filter. (#656)
+- A warning when the default credentials are still in use. (#676)
+
+### Fixes
+
+- A node stays in its zone when it is edited. Thanks @officialasishkumar! (#663)
+- A finished device deep scan applies to the modal and the canvas. Thanks @officialasishkumar! (#665)
+- Unraid placeholder System UUIDs fall back to the hostname. Thanks @kevonob! (#626)
+- Z-Wave import timeouts caused by the broker's packet size limit are explained. Thanks @jmiller0! (#628)
+- A canvas save no longer mints an inventory row per save. (#680, fixes #622)
+- A running LXC's IP is read from `/interfaces` for `ip=dhcp` containers. (#675)
+- A description on a device node is refused instead of silently dropped. (#674)
+- A UniFi client's IP is read from `last_ip` on Network 10.x. (#673)
+- A node keeps its manual height when it is edited. (#661)
+- The Unraid import keeps partial data when the API reports a field-level error. (#660)
+- Switching designs saves only when the design has unsaved edits. (#659)
+- Missing hostnames of nmap-found hosts are filled from mDNS. (#658)
+- Document search honours OR/AND/NOT, phrases and `prefix*`. (#657)
+
+### Refactors
+
+- Frontend audit cleanup: honest coverage, test pruning, `App.tsx` split. (#677)
+- Backend audit cleanup. (#676)
+- Shared importer modals, credential rule, sync plumbing and API client. (#672)
+
 ## [3.8.0] - 2026-11-24
 
 ### Features
