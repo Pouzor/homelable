@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
+import type { Node, NodeMouseHandler } from '@xyflow/react'
+import type { NodeData } from '@/types'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useThemeStore } from '@/stores/themeStore'
 import * as standaloneStorage from '@/utils/standaloneStorage'
@@ -120,6 +122,35 @@ describe('LiveView (non-standalone)', () => {
       expect(screen.getByTestId('react-flow')).toBeDefined()
     })
     expect(liveviewApi.load).toHaveBeenCalledWith('correct-key', undefined)
+  })
+
+  it.each([
+    ['2001:db8::2', 'http://[2001:db8::2]'],
+    ['[2001:db8::2]', 'http://[2001:db8::2]'],
+    ['192.0.2.8', 'http://192.0.2.8'],
+    ['192.0.2.8:8080', 'http://192.0.2.8:8080'],
+    [undefined, undefined],
+  ])('opens the device URL for IP %s', async (ip, expectedUrl) => {
+    setSearch('?key=correct-key')
+    vi.mocked(liveviewApi.load).mockResolvedValue({
+      data: { ...canvasPayload.data, nodes: [{ ...canvasPayload.data.nodes[0], ip }] },
+    } as never)
+    render(<LiveView />)
+    await waitFor(() => expect(screen.getByTestId('react-flow')).toBeDefined())
+
+    const [node] = rfProps.nodes as Node<NodeData>[]
+    const onNodeClick = rfProps.onNodeClick as NodeMouseHandler<Node<NodeData>>
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      onNodeClick({} as React.MouseEvent, node)
+      if (expectedUrl) {
+        expect(open).toHaveBeenCalledExactlyOnceWith(expectedUrl, '_blank', 'noopener,noreferrer')
+      } else {
+        expect(open).not.toHaveBeenCalled()
+      }
+    } finally {
+      open.mockRestore()
+    }
   })
 
   it('forwards ?design=<id> to the API so a specific canvas is loaded', async () => {
