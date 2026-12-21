@@ -5,11 +5,11 @@
  *
  * The order is the picker's, and the order of every list derived from it.
  */
-import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, EthernetPort, BrickWallShield } from 'lucide-react'
+import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, EthernetPort, BrickWallShield, Layers } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 export type ImporterKey =
-  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'tailscale' | 'snmp'
+  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'xcpng' | 'tailscale' | 'snmp'
 
 export interface Importer {
   /** Also its Scan History `kind`, its API prefix and its Settings key. */
@@ -106,6 +106,22 @@ export const IMPORTERS: readonly Importer[] = [
       description: 'Reads the Unraid API for the server and every Docker container and VM it runs.',
       duration: '~5 s',
       imports: ['Server', 'Containers', 'VMs'],
+    },
+  },
+  {
+    key: 'xcpng',
+    name: 'XCP-ng',
+    product: 'XCP-ng',
+    icon: Layers,
+    accent: '#0ea5e9',
+    onAccent: '#0d1117',
+    sources: ['xcpng'],
+    filterTitle: 'Imported from XCP-ng, through Xen Orchestra - hosts and VMs',
+    tile: {
+      brandSlug: 'xcp-ng',
+      description: 'Reads Xen Orchestra for every XCP-ng host and the VMs it runs.',
+      duration: '~5 s',
+      imports: ['Hosts', 'VMs'],
     },
   },
   {

@@ -80,7 +80,7 @@ APP_VERSION = _read_version()
 # Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
 # Must match core.scheduler.SYNC_IMPORTERS.
 SYNC_KINDS: tuple[str, ...] = (
-    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense",
+    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense", "xcpng",
 )
 
 
@@ -305,6 +305,14 @@ class Settings(BaseSettings):
     opnsense_import_infrastructure: bool = True
     opnsense_import_dhcp_clients: bool = True
     opnsense_import_arp_clients: bool = False
+
+    # XCP-ng through Xen Orchestra's JSON-RPC API (an XO user and password). Read-only.
+    xcpng_host: str = ""
+    xcpng_username: str = ""
+    xcpng_password: str = ""
+    xcpng_verify_tls: bool = False
+    xcpng_sync_enabled: bool = False
+    xcpng_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
 
     # SNMP / LLDP import. Read-only (GET/GETBULK). The env credential is only
     # ever sent to the hosts listed here.
