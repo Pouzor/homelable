@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/api/client', () => ({
   proxmoxApi: {}, unraidApi: {}, zigbeeApi: {}, zwaveApi: {}, unifiApi: {}, omadaApi: {}, tailscaleApi: {},
-  snmpApi: {}, opnsenseApi: {},
+  snmpApi: {}, opnsenseApi: {}, pfsenseApi: {},
 }))
 
 import { OPNSENSE_SYNC, OPNSENSE_SOURCES } from '../autoSyncSpecs'

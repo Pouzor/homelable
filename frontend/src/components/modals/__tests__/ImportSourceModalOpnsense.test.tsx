@@ -8,8 +8,9 @@ describe('ImportSourceModal — OPNsense', () => {
   it('offers the OPNsense tile with what it imports, and reports the pick', () => {
     const onPick = vi.fn()
     render(<ImportSourceModal open onClose={vi.fn()} onPick={onPick} />)
-    expect(screen.getByText('DHCP clients')).toBeInTheDocument()
-    expect(screen.getByText('ARP hosts')).toBeInTheDocument()
+    // pfSense brings in the same kinds of record.
+    expect(screen.getAllByText('DHCP clients')).toHaveLength(2)
+    expect(screen.getAllByText('ARP hosts')).toHaveLength(2)
     fireEvent.click(screen.getByLabelText('Import from OPNsense'))
     expect(onPick).toHaveBeenCalledExactlyOnceWith('opnsense')
   })

@@ -12,7 +12,7 @@ vi.mock('@/api/client', () => {
   return {
     settingsApi: { get: vi.fn(() => Promise.resolve({ data: { interval_seconds: 60 } })), save: vi.fn() },
     proxmoxApi: unconfigured(), unraidApi: unconfigured(), zigbeeApi: unconfigured(), zwaveApi: unconfigured(),
-    unifiApi: unconfigured(), omadaApi: unconfigured(), tailscaleApi: unconfigured(), opnsenseApi: unconfigured(),
+    unifiApi: unconfigured(), omadaApi: unconfigured(), tailscaleApi: unconfigured(), opnsenseApi: unconfigured(), pfsenseApi: unconfigured(),
     snmpApi: { getConfig: vi.fn(), saveConfig: vi.fn(), syncNow: vi.fn() },
   }
 })

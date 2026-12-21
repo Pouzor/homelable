@@ -50,6 +50,12 @@ vi.mock('@/api/client', () => ({
     saveConfig: vi.fn(),
     syncNow: vi.fn(),
   },
+  // Same; covered in SettingsModalPfsense.test.tsx.
+  pfsenseApi: {
+    getConfig: vi.fn(() => Promise.reject(new Error('not configured'))),
+    saveConfig: vi.fn(),
+    syncNow: vi.fn(),
+  },
   // Same; covered in SettingsModalSnmp.test.tsx.
   snmpApi: {
     getConfig: vi.fn(() => Promise.reject(new Error('not configured'))),

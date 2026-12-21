@@ -213,6 +213,7 @@ SYNC_IMPORTERS: dict[str, str] = {
     "tailscale": "Tailscale",
     "snmp": "SNMP",
     "opnsense": "OPNsense",
+    "pfsense": "pfSense",
 }
 MIN_SYNC_INTERVAL = 300
 
