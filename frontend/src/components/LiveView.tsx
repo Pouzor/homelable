@@ -7,7 +7,7 @@
  *   since there is no backend to validate against).
  *
  * Pan and zoom work. Editing is fully disabled.
- * Clicking a node with an IP opens http://<ip> in a new tab.
+ * Clicking a node with an IP opens its HTTP address in a new tab.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -105,7 +105,11 @@ function LiveViewCanvas() {
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node<NodeData>) => {
     const ip = node.data.ip
-    if (ip) window.open(`http://${ip}`, '_blank', 'noopener,noreferrer')
+    if (!ip) return
+    // URL hosts require brackets around IPv6 literals, but not IPv4 or host:port.
+    const isBareIPv6 = !ip.startsWith('[') && ip.indexOf(':') !== ip.lastIndexOf(':')
+    const host = isBareIPv6 ? `[${ip}]` : ip
+    window.open(`http://${host}`, '_blank', 'noopener,noreferrer')
   }, [])
 
   // Apply collapse-state filtering — same pipeline the editor canvas uses,
