@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import httpx
 import json
+
+import httpx
 import pytest
 
 from app.core.config import PortainerInstance
