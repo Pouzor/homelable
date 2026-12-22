@@ -19,7 +19,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import PortainerInstance, settings
 from app.core.scheduler import SYNC_IMPORTERS
 from app.db.models import ScanRun
 
@@ -111,6 +111,14 @@ CASES = [
         ("snmp-s3cret",),
         {"modes": {"endpoint_links": True, "unknown_endpoints": True, "edge_port_max_macs": 2}},
         {"snmp_import_unknown_endpoints": True, "snmp_import_edge_port_max_macs": 2},
+    ),
+    Case(
+        "portainer",
+        {"portainer_instances": [PortainerInstance(
+            name="lab", url="https://portainer.lan:9443", api_key="ptr-test-secret", verify_tls=True,
+        )]},
+        "lab@https://portainer.lan:9443",
+        ("ptr-test-secret",),
     ),
 ]
 BY_KIND = pytest.mark.parametrize("case", CASES, ids=[c.kind for c in CASES])

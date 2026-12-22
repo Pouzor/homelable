@@ -1,0 +1,326 @@
+"""Read-only Portainer API client and normalization for the Device Inventory.
+
+The importer reads environment metadata, stack metadata, and the Docker
+containers-list endpoint only. It never requests stack files, container
+inspect data, environment variables, secrets, or management endpoints.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from app.core.config import PortainerInstance
+
+logger = logging.getLogger(__name__)
+_TIMEOUT = httpx.Timeout(20.0, connect=8.0)
+
+
+class PortainerApiError(ConnectionError):
+    """Sanitized Portainer connection or permission error."""
+
+
+@dataclass(frozen=True)
+class PortainerInventory:
+    devices: list[dict[str, Any]]
+    links: list[tuple[str, str]]
+    instance_count: int
+    environment_count: int
+    stack_count: int
+    container_count: int
+    notice: str | None = None
+
+
+def _slug(value: str) -> str:
+    value = re.sub(r"[^a-z0-9._-]+", "-", value.casefold()).strip("-")
+    return value or "portainer"
+
+
+def _property(key: str, value: Any) -> dict[str, Any]:
+    # Inventory properties are hidden by default, as for the other importers.
+    return {"key": key, "value": str(value), "visible": False}
+
+
+def _rows(body: Any, label: str) -> list[dict[str, Any]]:
+    if isinstance(body, list):
+        return [row for row in body if isinstance(row, dict)]
+    raise PortainerApiError(f"Portainer returned an unexpected {label} response")
+
+
+def _int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_docker_environment(endpoint: dict[str, Any]) -> bool:
+    engine = str(endpoint.get("ContainerEngine") or "").casefold()
+    if engine:
+        return engine == "docker"
+    # Portainer endpoint types: Docker, Agent, Edge Agent (and async Edge Agent).
+    return _int(endpoint.get("Type")) in {1, 2, 4, 7}
+
+
+def _container_name(container: dict[str, Any]) -> str:
+    names = container.get("Names")
+    if isinstance(names, list) and names:
+        return str(names[0]).lstrip("/") or str(container.get("Id", ""))[:12]
+    return str(container.get("Id", ""))[:12]
+
+
+def _ports(container: dict[str, Any]) -> str | None:
+    rows = container.get("Ports")
+    if not isinstance(rows, list):
+        return None
+    formatted: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("PrivatePort"):
+            continue
+        private = str(row["PrivatePort"])
+        protocol = str(row.get("Type") or "tcp")
+        public = row.get("PublicPort")
+        if public:
+            host = str(row.get("IP") or "0.0.0.0")
+            formatted.append(f"{host}:{public}->{private}/{protocol}")
+        else:
+            formatted.append(f"{private}/{protocol}")
+    return ", ".join(dict.fromkeys(formatted)) or None
+
+
+def build_inventory(
+    instance_name: str,
+    endpoints: list[dict[str, Any]],
+    stacks: list[dict[str, Any]],
+    containers_by_endpoint: dict[int, list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], list[tuple[str, str]], int, int]:
+    """Normalize endpoints, stacks and containers into stable inventory records."""
+    prefix = _slug(instance_name)
+    devices: list[dict[str, Any]] = []
+    links: list[tuple[str, str]] = []
+    stack_count = 0
+    container_count = 0
+
+    for endpoint in endpoints:
+        endpoint_id = _int(endpoint.get("Id"))
+        if endpoint_id is None:
+            continue
+        endpoint_name = str(endpoint.get("Name") or f"Environment {endpoint_id}")
+        engine = str(endpoint.get("ContainerEngine") or "docker").casefold()
+        host_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}"
+        devices.append({
+            "ieee_address": host_ieee,
+            "hostname": endpoint_name,
+            "label": f"{instance_name} / {endpoint_name}",
+            "type": "docker_host",
+            "vendor": "Portainer",
+            "model": engine,
+            "properties": [
+                _property("Portainer instance", instance_name),
+                _property("Environment URL", endpoint.get("URL") or ""),
+                _property("Environment type", engine),
+            ],
+        })
+
+        endpoint_stacks = [
+            stack for stack in stacks
+            if _int(stack.get("EndpointId")) == endpoint_id and _int(stack.get("Id")) is not None
+        ]
+        stacks_by_name: dict[str, str] = {}
+        for stack in endpoint_stacks:
+            stack_id = _int(stack.get("Id"))
+            stack_name = str(stack.get("Name") or f"Stack {stack_id}")
+            stack_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}-stack-{stack_id}"
+            status_value = _int(stack.get("Status"))
+            status = {1: "active", 2: "inactive"}.get(status_value, str(status_value or "unknown"))
+            props = [
+                _property("Portainer instance", instance_name),
+                _property("Stack ID", stack_id),
+                _property("Stack type", stack.get("Type", "unknown")),
+                _property("Stack status", status),
+            ]
+            if stack.get("EntryPoint"):
+                props.append(_property("Compose entry point", stack["EntryPoint"]))
+            devices.append({
+                "ieee_address": stack_ieee,
+                "hostname": stack_name,
+                "label": stack_name,
+                "type": "generic",
+                "vendor": "Portainer",
+                "model": "Stack",
+                "properties": props,
+            })
+            links.append((host_ieee, stack_ieee))
+            stacks_by_name[stack_name.casefold()] = stack_ieee
+            stack_count += 1
+
+        for container in containers_by_endpoint.get(endpoint_id, []):
+            container_id = str(container.get("Id") or "")
+            if not container_id:
+                continue
+            name = _container_name(container)
+            labels = container.get("Labels")
+            labels = labels if isinstance(labels, dict) else {}
+            project = (
+                labels.get("com.docker.compose.project")
+                or labels.get("com.docker.stack.namespace")
+                or labels.get("io.portainer.stack.name")
+            )
+            compose_service = labels.get("com.docker.compose.service")
+            container_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}-container-{container_id}"
+            image = str(container.get("Image") or "")
+            state = str(container.get("State") or "unknown")
+            props = [
+                _property("Portainer instance", instance_name),
+                _property("Container ID", container_id),
+                _property("Image", image),
+                _property("State", state),
+            ]
+            ports = _ports(container)
+            if ports:
+                props.append(_property("Ports", ports))
+            if compose_service:
+                props.append(_property("Compose service", compose_service))
+            if project:
+                props.append(_property("Compose project", project))
+            devices.append({
+                "ieee_address": container_ieee,
+                "hostname": name,
+                "label": name,
+                "type": "docker_container",
+                "vendor": "Docker",
+                "model": image or None,
+                "properties": props,
+            })
+            parent = stacks_by_name.get(str(project).casefold()) if project else None
+            links.append((parent or host_ieee, container_ieee))
+            container_count += 1
+
+    return devices, list(dict.fromkeys(links)), stack_count, container_count
+
+
+async def _get(
+    client: httpx.AsyncClient,
+    base_url: str,
+    path: str,
+    *,
+    params: dict[str, Any] | None = None,
+    instance_name: str,
+) -> Any:
+    try:
+        response = await client.get(f"{base_url}{path}", params=params)
+    except httpx.TimeoutException as exc:
+        raise PortainerApiError(f"Portainer '{instance_name}' timed out") from exc
+    except httpx.ConnectError as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            raise PortainerApiError(
+                f"TLS certificate verification failed for Portainer '{instance_name}'"
+            ) from exc
+        raise PortainerApiError(f"Cannot reach Portainer '{instance_name}' over HTTPS") from exc
+    except httpx.HTTPError as exc:
+        raise PortainerApiError(f"HTTP transport error talking to Portainer '{instance_name}'") from exc
+
+    if response.status_code == 204:
+        return []
+    if response.status_code == 401:
+        raise PortainerApiError(f"Portainer '{instance_name}' rejected the API key")
+    if response.status_code == 403:
+        raise PortainerApiError(
+            f"Portainer '{instance_name}' denied read access to {path}; check the API user's permissions"
+        )
+    if response.status_code == 404:
+        raise PortainerApiError(f"Portainer '{instance_name}' does not expose API path {path}")
+    if response.status_code != 200:
+        raise PortainerApiError(f"Portainer '{instance_name}' answered HTTP {response.status_code} to {path}")
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise PortainerApiError(f"Portainer '{instance_name}' returned invalid JSON for {path}") from exc
+
+
+async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> PortainerInventory:
+    """Read each configured Portainer server and its accessible Docker environments."""
+    devices: list[dict[str, Any]] = []
+    links: list[tuple[str, str]] = []
+    notices: list[str] = []
+    environment_count = stack_count = container_count = 0
+    connected_instances = 0
+
+    for instance in instances:
+        base_url = instance.url.rstrip("/")
+        try:
+            async with httpx.AsyncClient(
+                headers={"X-API-Key": instance.api_key},
+                verify=instance.verify_tls,
+                timeout=_TIMEOUT,
+                follow_redirects=False,
+            ) as client:
+                raw_endpoints = _rows(
+                    await _get(client, base_url, "/api/endpoints", instance_name=instance.name),
+                    "environment list",
+                )
+                connected_instances += 1
+                try:
+                    raw_stacks = _rows(
+                        await _get(client, base_url, "/api/stacks", instance_name=instance.name),
+                        "stack list",
+                    )
+                except PortainerApiError as exc:
+                    raw_stacks = []
+                    notices.append(f"{instance.name}: stacks could not be read ({exc})")
+
+                usable_endpoints: list[dict[str, Any]] = []
+                containers_by_endpoint: dict[int, list[dict[str, Any]]] = {}
+                for endpoint in raw_endpoints:
+                    endpoint_id = _int(endpoint.get("Id"))
+                    if endpoint_id is None or not _is_docker_environment(endpoint):
+                        continue
+                    try:
+                        rows = _rows(
+                            await _get(
+                                client,
+                                base_url,
+                                f"/api/endpoints/{endpoint_id}/docker/containers/json",
+                                params={"all": 1},
+                                instance_name=instance.name,
+                            ),
+                            "container list",
+                        )
+                    except PortainerApiError as exc:
+                        notices.append(f"{instance.name} / {endpoint.get('Name') or endpoint_id}: {exc}")
+                        continue
+                    usable_endpoints.append(endpoint)
+                    containers_by_endpoint[endpoint_id] = rows
+
+                built, built_links, endpoint_stacks, endpoint_containers = build_inventory(
+                    instance.name, usable_endpoints, raw_stacks, containers_by_endpoint
+                )
+                devices.extend(built)
+                links.extend(built_links)
+                environment_count += len(usable_endpoints)
+                stack_count += endpoint_stacks
+                container_count += endpoint_containers
+        except PortainerApiError as exc:
+            notices.append(str(exc))
+
+    if not devices:
+        details = "; ".join(notices[:3])
+        suffix = f" Details: {details}" if details else ""
+        raise PortainerApiError(
+            "No accessible Portainer Docker environments were found. Check HTTPS URLs, API keys "
+            "and read permissions." + suffix
+        )
+
+    return PortainerInventory(
+        devices=devices,
+        links=list(dict.fromkeys(links)),
+        instance_count=connected_instances,
+        environment_count=environment_count,
+        stack_count=stack_count,
+        container_count=container_count,
+        notice="; ".join(notices) if notices else None,
+    )
