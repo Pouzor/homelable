@@ -7,6 +7,7 @@ inspect data, environment variables, secrets, or management endpoints.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -276,21 +277,35 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                     "environment list",
                 )
                 connected_instances += 1
-                try:
-                    raw_stacks = _rows(
-                        await _get(client, base_url, "/api/stacks", instance_name=instance.name),
-                        "stack list",
-                    )
-                except PortainerApiError as exc:
-                    raw_stacks = []
-                    notices.append(f"{instance.name}: stacks could not be read ({exc})")
-
                 usable_endpoints: list[dict[str, Any]] = []
+                stacks_for_endpoints: list[dict[str, Any]] = []
                 containers_by_endpoint: dict[int, list[dict[str, Any]]] = {}
                 for endpoint in raw_endpoints:
                     endpoint_id = _int(endpoint.get("Id"))
                     if endpoint_id is None or not _is_docker_environment(endpoint):
                         continue
+                    usable_endpoints.append(endpoint)
+
+                    # Only query stacks for endpoints returned by the caller-authorized
+                    # /api/endpoints list. Stack responses can contain Env and GitConfig
+                    # secrets; avoid an unfiltered instance-wide stack-list request.
+                    try:
+                        endpoint_stacks = _rows(
+                            await _get(
+                                client,
+                                base_url,
+                                "/api/stacks",
+                                params={"filters": json.dumps({"EndpointID": endpoint_id})},
+                                instance_name=instance.name,
+                            ),
+                            "stack list",
+                        )
+                        stacks_for_endpoints.extend(endpoint_stacks)
+                    except PortainerApiError as exc:
+                        notices.append(
+                            f"{instance.name} / {endpoint.get('Name') or endpoint_id}: stacks could not be read ({exc})"
+                        )
+
                     try:
                         rows = _rows(
                             await _get(
@@ -302,14 +317,13 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                             ),
                             "container list",
                         )
+                        containers_by_endpoint[endpoint_id] = rows
                     except PortainerApiError as exc:
                         notices.append(f"{instance.name} / {endpoint.get('Name') or endpoint_id}: {exc}")
-                        continue
-                    usable_endpoints.append(endpoint)
-                    containers_by_endpoint[endpoint_id] = rows
+                        containers_by_endpoint[endpoint_id] = []
 
                 built, built_links, endpoint_stacks, endpoint_containers = build_inventory(
-                    instance.name, usable_endpoints, raw_stacks, containers_by_endpoint
+                    instance.name, usable_endpoints, stacks_for_endpoints, containers_by_endpoint
                 )
                 devices.extend(built)
                 links.extend(built_links)

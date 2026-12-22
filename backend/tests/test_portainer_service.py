@@ -95,6 +95,9 @@ async def test_fetch_uses_api_key_and_only_read_only_allowlisted_paths(monkeypat
                 "EdgeKey": "must-not-persist",
             }])
         if request.url.path == "/api/stacks":
+            import json
+            filters = json.loads(request.url.params["filters"])
+            assert filters == {"EndpointID": 2}
             return httpx.Response(200, json=[{
                 "Id": 5, "EndpointId": 2, "Name": "monitoring", "Type": 2, "Status": 1,
                 "Env": [{"name": "TOKEN", "value": "must-not-persist"}],
