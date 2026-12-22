@@ -175,7 +175,9 @@ def build_inventory(
                 or labels.get("io.portainer.stack.name")
             )
             compose_service = labels.get("com.docker.compose.service")
-            container_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}-container-{container_id}"
+            # Container IDs change when Docker recreates a container. Its name is
+            # unique within an environment and is the more useful inventory key.
+            container_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}-container-{_slug(name)}"
             image = str(container.get("Image") or "")
             state = str(container.get("State") or "unknown")
             props = [

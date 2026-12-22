@@ -67,12 +67,19 @@ def test_inventory_builds_environment_stack_and_container_relationships_without_
     assert container_count == 1
     assert links == [
         ("portainer-pi-4-endpoint-3", "portainer-pi-4-endpoint-3-stack-12"),
-        ("portainer-pi-4-endpoint-3-stack-12", "portainer-pi-4-endpoint-3-container-abcdef0123456789"),
+        ("portainer-pi-4-endpoint-3-stack-12", "portainer-pi-4-endpoint-3-container-prometheus"),
     ]
     serialized = repr(devices)
     assert "do-not-store" not in serialized
     assert "sensitive.example/token" not in serialized
     assert "prometheus" in serialized
+
+    # A recreated Docker container has a new ID but should refresh the same
+    # inventory item when its environment-scoped name remains unchanged.
+    recreated = [{**containers[0], "Id": "new-container-id"}]
+    recreated_devices, _, _, _ = build_inventory("Pi 4", endpoints, stacks, {3: recreated})
+    assert recreated_devices[2]["ieee_address"] == devices[2]["ieee_address"]
+    assert any(p["key"] == "Container ID" and p["value"] == "new-container-id" for p in recreated_devices[2]["properties"])
 
 
 
