@@ -125,7 +125,7 @@ def build_inventory(
             "model": engine,
             "properties": [
                 _property("Portainer instance", instance_name),
-                _property("Environment type", engine),
+                _property("Endpoint ID", endpoint_id),
                 _property("Environment type", engine),
             ],
         })
