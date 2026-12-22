@@ -60,10 +60,14 @@ def _int(value: Any) -> int | None:
 
 def _is_docker_environment(endpoint: dict[str, Any]) -> bool:
     engine = str(endpoint.get("ContainerEngine") or "").casefold()
+    endpoint_type = _int(endpoint.get("Type"))
+    # Portainer types 1/2/4 are Docker; 3 is Azure and 5/6/7 are Kubernetes.
+    # Do not let a stray ContainerEngine field turn a Kubernetes endpoint into Docker.
+    if endpoint_type is not None and endpoint_type not in {1, 2, 4}:
+        return False
     if engine:
         return engine == "docker"
-    # Portainer endpoint types: Docker, Agent, Edge Agent (and async Edge Agent).
-    return _int(endpoint.get("Type")) in {1, 2, 4}
+    return endpoint_type in {1, 2, 4}
 
 
 def _container_name(container: dict[str, Any]) -> str:
@@ -121,7 +125,7 @@ def build_inventory(
             "model": engine,
             "properties": [
                 _property("Portainer instance", instance_name),
-                _property("Environment name", endpoint_name),
+                _property("Environment type", engine),
                 _property("Environment type", engine),
             ],
         })

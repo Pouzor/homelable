@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends
-from sqlalchemy import delete as sa_delete, or_
+from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -48,16 +48,25 @@ async def _persist_inventory(db: AsyncSession, snapshot: PortainerInventory) -> 
     host_ieees = [
         device["ieee_address"] for device in snapshot.devices if device.get("type") == "docker_host"
     ]
-    stack_prefixes = [f"{host}-stack-" for host in host_ieees]
     if host_ieees:
-        predicates = [InventoryDeviceLink.source_ieee.in_(host_ieees)]
-        predicates.extend(InventoryDeviceLink.source_ieee.like(prefix + "%") for prefix in stack_prefixes)
-        await db.execute(
-            sa_delete(InventoryDeviceLink).where(
-                InventoryDeviceLink.discovery_source == "portainer",
-                or_(*predicates),
+        # Match prefixes in Python: instance names may contain SQL LIKE wildcard
+        # characters (for example "_" or "%"), so a SQL LIKE prefix could delete
+        # another environment's links.
+        existing_links = (
+            await db.execute(
+                select(InventoryDeviceLink).where(InventoryDeviceLink.discovery_source == "portainer")
             )
-        )
+        ).scalars().all()
+        stack_prefixes = tuple(f"{host}-stack-" for host in host_ieees)
+        stale_ids = [
+            link.id for link in existing_links
+            if link.source_ieee in host_ieees
+            or link.source_ieee.startswith(stack_prefixes)
+        ]
+        if stale_ids:
+            await db.execute(
+                sa_delete(InventoryDeviceLink).where(InventoryDeviceLink.id.in_(stale_ids))
+            )
 
     recorded = 0
     seen: set[tuple[str, str]] = set()

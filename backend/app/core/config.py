@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,6 +25,13 @@ class PortainerInstance(BaseModel):
         value = value.strip()
         if not value:
             raise ValueError("Portainer instance name and API key must not be blank")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _safe_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+            raise ValueError("Portainer instance names may contain only letters, numbers, dot, underscore and hyphen")
         return value
 
     @field_validator("url")

@@ -33,7 +33,7 @@ def test_only_docker_endpoint_types_are_imported() -> None:
     assert not _is_docker_environment({"Type": 5})
     assert not _is_docker_environment({"Type": 6})
     assert not _is_docker_environment({"Type": 7})
-    assert _is_docker_environment({"Type": 5, "ContainerEngine": "docker"})
+    assert not _is_docker_environment({"Type": 5, "ContainerEngine": "docker"})
     assert not _is_docker_environment({"Type": 1, "ContainerEngine": "podman"})
 
 
@@ -73,3 +73,68 @@ def test_inventory_builds_environment_stack_and_container_relationships_without_
     assert "do-not-store" not in serialized
     assert "sensitive.example/token" not in serialized
     assert "prometheus" in serialized
+
+
+
+async def test_fetch_uses_api_key_and_only_read_only_allowlisted_paths(monkeypatch) -> None:
+    import httpx
+
+    from app.services import portainer_service as svc
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/api/endpoints":
+            assert request.url.params.get("excludeSnapshots") == "true"
+            return httpx.Response(200, json=[{
+                "Id": 2, "Name": "Docker host", "Type": 1, "ContainerEngine": "docker",
+                "AzureCredentials": {"AuthenticationKey": "must-not-persist"},
+                "EdgeKey": "must-not-persist",
+            }])
+        if request.url.path == "/api/stacks":
+            return httpx.Response(200, json=[{
+                "Id": 5, "EndpointId": 2, "Name": "monitoring", "Type": 2, "Status": 1,
+                "Env": [{"name": "TOKEN", "value": "must-not-persist"}],
+                "GitConfig": {"Authentication": {"Password": "must-not-persist"}},
+            }])
+        if request.url.path == "/api/endpoints/2/docker/containers/json":
+            assert request.url.params.get("all") == "1"
+            return httpx.Response(200, json=[{
+                "Id": "container-id-123",
+                "Names": ["/prometheus"],
+                "Image": "prom/prometheus:latest",
+                "State": "running",
+                "Labels": {
+                    "com.docker.compose.project": "monitoring",
+                    "com.docker.compose.service": "prometheus",
+                    "private.token": "must-not-persist",
+                },
+                "Ports": [{"PrivatePort": 9090, "PublicPort": 9090, "Type": "tcp"}],
+            }])
+        raise AssertionError(f"Unexpected Portainer API path: {request.url.path}")
+
+    original_client = httpx.AsyncClient
+
+    def mock_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return original_client(**kwargs)
+
+    monkeypatch.setattr(svc.httpx, "AsyncClient", mock_client)
+    instance = PortainerInstance(
+        name="lab", url="https://portainer.lan:9443", api_key="ptr-unit-test", verify_tls=True
+    )
+    snapshot = await svc.fetch_portainer_inventory([instance])
+
+    assert snapshot.instance_count == 1
+    assert snapshot.environment_count == 1
+    assert snapshot.stack_count == 1
+    assert snapshot.container_count == 1
+    assert all(request.headers.get("X-API-Key") == "ptr-unit-test" for request in seen)
+    assert {request.url.path for request in seen} == {
+        "/api/endpoints",
+        "/api/stacks",
+        "/api/endpoints/2/docker/containers/json",
+    }
+    assert "must-not-persist" not in repr(snapshot.devices)
+    assert "private.token" not in repr(snapshot.devices)
