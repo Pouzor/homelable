@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import httpx
+import pytest
+
 from app.core.config import PortainerInstance
-from app.services.portainer_service import build_inventory, _is_docker_environment
+from app.services import portainer_service as svc
 
 
 def test_portainer_instance_requires_https_origin_without_path_or_userinfo() -> None:
@@ -17,16 +20,12 @@ def test_portainer_instance_requires_https_origin_without_path_or_userinfo() -> 
         "https://portainer.lan/?key=value",
         "https://portainer.lan:bad",
     ):
-        try:
+        with pytest.raises(ValueError):
             PortainerInstance(name="lab", url=url, api_key="ptr_secret")
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"Expected URL validation to reject {url}")
 
 
 def test_only_docker_endpoint_types_are_imported() -> None:
-    assert _is_docker_environment({"Type": 1})
+    assert svc._is_docker_environment({"Type": 1})
     assert _is_docker_environment({"Type": 2})
     assert _is_docker_environment({"Type": 4})
     assert not _is_docker_environment({"Type": 3})
@@ -58,7 +57,7 @@ def test_inventory_builds_environment_stack_and_container_relationships_without_
         },
         "Mounts": [{"Source": "/secret/path"}],
     }]
-    devices, links, stack_count, container_count = build_inventory(
+    devices, links, stack_count, container_count = svc.build_inventory(
         "Pi 4", endpoints, stacks, {3: containers}
     )
 
@@ -84,10 +83,6 @@ def test_inventory_builds_environment_stack_and_container_relationships_without_
 
 
 async def test_fetch_uses_api_key_and_only_read_only_allowlisted_paths(monkeypatch) -> None:
-    import httpx
-
-    from app.services import portainer_service as svc
-
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
