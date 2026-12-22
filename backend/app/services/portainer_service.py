@@ -62,13 +62,15 @@ def _int(value: Any) -> int | None:
 def _is_docker_environment(endpoint: dict[str, Any]) -> bool:
     engine = str(endpoint.get("ContainerEngine") or "").casefold()
     endpoint_type = _int(endpoint.get("Type"))
-    # Portainer types 1/2/4 are Docker; 3 is Azure and 5/6/7 are Kubernetes.
-    # Do not let a stray ContainerEngine field turn a Kubernetes endpoint into Docker.
-    if endpoint_type is not None and endpoint_type not in {1, 2, 4}:
+    # 1 is local Docker, 2 is Docker Agent and 4 is Edge Agent. Type 4 can
+    # also represent an Edge Kubernetes endpoint, so require ContainerEngine.
+    if endpoint_type not in {1, 2, 4}:
+        return False
+    if endpoint_type == 4 and not engine:
         return False
     if engine:
         return engine == "docker"
-    return endpoint_type in {1, 2, 4}
+    return endpoint_type in {1, 2}
 
 
 def _project_endpoint(endpoint: dict[str, Any]) -> dict[str, Any]:

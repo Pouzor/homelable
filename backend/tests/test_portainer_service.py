@@ -29,7 +29,8 @@ def test_portainer_instance_requires_https_origin_without_path_or_userinfo() -> 
 def test_only_docker_endpoint_types_are_imported() -> None:
     assert svc._is_docker_environment({"Type": 1})
     assert svc._is_docker_environment({"Type": 2})
-    assert svc._is_docker_environment({"Type": 4})
+    assert not svc._is_docker_environment({"Type": 4})
+    assert svc._is_docker_environment({"Type": 4, "ContainerEngine": "docker"})
     assert not svc._is_docker_environment({"Type": 3})
     assert not svc._is_docker_environment({"Type": 5})
     assert not svc._is_docker_environment({"Type": 6})
