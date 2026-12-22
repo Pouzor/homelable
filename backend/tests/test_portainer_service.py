@@ -1,0 +1,75 @@
+"""Unit tests for the read-only Portainer inventory importer."""
+
+from __future__ import annotations
+
+from app.core.config import PortainerInstance
+from app.services.portainer_service import build_inventory, _is_docker_environment
+
+
+def test_portainer_instance_requires_https_origin_without_path_or_userinfo() -> None:
+    valid = PortainerInstance(name="lab", url="https://portainer.lan:9443/", api_key="ptr_secret")
+    assert valid.url == "https://portainer.lan:9443"
+
+    for url in (
+        "http://portainer.lan:9000",
+        "https://user:pass@portainer.lan",
+        "https://portainer.lan/api",
+        "https://portainer.lan/?key=value",
+        "https://portainer.lan:bad",
+    ):
+        try:
+            PortainerInstance(name="lab", url=url, api_key="ptr_secret")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Expected URL validation to reject {url}")
+
+
+def test_only_docker_endpoint_types_are_imported() -> None:
+    assert _is_docker_environment({"Type": 1})
+    assert _is_docker_environment({"Type": 2})
+    assert _is_docker_environment({"Type": 4})
+    assert not _is_docker_environment({"Type": 3})
+    assert not _is_docker_environment({"Type": 5})
+    assert not _is_docker_environment({"Type": 6})
+    assert not _is_docker_environment({"Type": 7})
+    assert _is_docker_environment({"Type": 5, "ContainerEngine": "docker"})
+    assert not _is_docker_environment({"Type": 1, "ContainerEngine": "podman"})
+
+
+def test_inventory_builds_environment_stack_and_container_relationships_without_secrets() -> None:
+    endpoints = [{"Id": 3, "Name": "Pi Docker", "Type": 2, "ContainerEngine": "docker", "URL": "tcp://pi.lan:9001"}]
+    stacks = [{
+        "Id": 12, "EndpointId": 3, "Name": "monitoring", "Type": 2,
+        "Status": 1, "EntryPoint": "compose.yaml",
+        "Env": [{"name": "TOKEN", "value": "do-not-store"}],
+        "GitConfig": {"Authentication": {"Password": "do-not-store"}},
+    }]
+    containers = [{
+        "Id": "abcdef0123456789",
+        "Names": ["/prometheus"],
+        "Image": "prom/prometheus:latest",
+        "State": "running",
+        "Ports": [{"PrivatePort": 9090, "PublicPort": 9090, "Type": "tcp", "IP": "0.0.0.0"}],
+        "Labels": {
+            "com.docker.compose.project": "monitoring",
+            "com.docker.compose.service": "prometheus",
+            "sensitive.example/token": "do-not-store",
+        },
+        "Mounts": [{"Source": "/secret/path"}],
+    }]
+    devices, links, stack_count, container_count = build_inventory(
+        "Pi 4", endpoints, stacks, {3: containers}
+    )
+
+    assert [row["type"] for row in devices] == ["docker_host", "generic", "docker_container"]
+    assert stack_count == 1
+    assert container_count == 1
+    assert links == [
+        ("portainer-pi-4-endpoint-3", "portainer-pi-4-endpoint-3-stack-12"),
+        ("portainer-pi-4-endpoint-3-stack-12", "portainer-pi-4-endpoint-3-container-abcdef0123456789"),
+    ]
+    serialized = repr(devices)
+    assert "do-not-store" not in serialized
+    assert "sensitive.example/token" not in serialized
+    assert "prometheus" in serialized

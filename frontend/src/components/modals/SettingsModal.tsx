@@ -9,7 +9,7 @@ import { GitSyncSettings } from './GitSyncSettings'
 import { AutoSyncSection, SyncOption } from './settings/AutoSyncSection'
 import { useAutoSync } from './settings/useAutoSync'
 import {
-  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC,
+  PROXMOX_SYNC, UNRAID_SYNC, ZIGBEE_SYNC, ZWAVE_SYNC, UNIFI_SYNC, OMADA_SYNC, OPNSENSE_SYNC, TAILSCALE_SYNC, SNMP_SYNC, PORTAINER_SYNC,
   UNIFI_SOURCES, OMADA_SOURCES, OPNSENSE_SOURCES,
 } from './settings/autoSyncSpecs'
 import { IMPORTER } from '@/utils/importers'
@@ -92,6 +92,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const op = useAutoSync(open, OPNSENSE_SYNC)
   const ts = useAutoSync(open, TAILSCALE_SYNC)
   const sn = useAutoSync(open, SNMP_SYNC)
+  const pt = useAutoSync(open, PORTAINER_SYNC)
   const [alignment, setAlignment] = useState<AlignmentSettings>(readAlignmentSettings)
   const [autosave, setAutosave] = useState<AutosaveSettings>(readAutosaveSettings)
   const [hoverHighlight, setHoverHighlight] = useState<HoverHighlightSettings>(readHoverHighlightSettings)
@@ -155,7 +156,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         service_check_interval: serviceInterval,
       })
       // In turn: one failing stops the rest, and the toast reports it.
-      for (const sync of [pm, ur, zb, zw, un, om, op, ts, sn]) await sync.save()
+      for (const sync of [pm, ur, zb, zw, un, om, op, ts, sn, pt]) await sync.save()
       toast.success('Settings saved')
       onClose()
     } catch {
@@ -506,6 +507,19 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               accent={IMPORTER.opnsense.accent}
             />
           </AutoSyncSection>
+
+          <AutoSyncSection
+            importer="portainer"
+            sync={pt}
+            ready={pt.config?.configured ?? false}
+            missing={<>
+              No Portainer instances configured. Set <span className="font-mono">PORTAINER_INSTANCES</span>{' '}
+              as a JSON list in the server .env. API keys stay server-side.
+            </>}
+            toggleLabel="Auto-sync Docker environments, stacks and containers"
+            syncNote="Uses the server-side Portainer API keys; read-only."
+            description="Refreshes the Docker environments, stack metadata and container list. Minimum interval: 5 minutes."
+          />
 
           <AutoSyncSection
             importer="snmp"

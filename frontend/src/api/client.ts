@@ -941,6 +941,40 @@ export const opnsenseApi = importerApi<{
   synced: OpnsenseImportResult
 }>('opnsense')
 
+export interface PortainerInstanceInfo {
+  name: string
+  url: string
+  verify_tls: boolean
+}
+
+export interface PortainerConfigData {
+  configured: boolean
+  instances: PortainerInstanceInfo[]
+  api_keys_configured: boolean
+  sync_enabled: boolean
+  sync_interval: number
+}
+
+export interface PortainerCounts {
+  instances: number
+  environments: number
+  stacks: number
+  containers: number
+}
+
+export interface PortainerTestResult extends ConnectionTestResult {
+  counts: PortainerCounts | null
+}
+
+export const portainerApi = importerApi<{
+  connection: Record<string, never>
+  test: PortainerTestResult
+  config: PortainerConfigData
+  save: object
+  imported: ScanRunResult
+  synced: ScanRunResult
+}>('portainer')
+
 export interface TailscaleFilters {
   include_shared: boolean
   tags: string[]

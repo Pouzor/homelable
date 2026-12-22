@@ -63,7 +63,7 @@ def _is_docker_environment(endpoint: dict[str, Any]) -> bool:
     if engine:
         return engine == "docker"
     # Portainer endpoint types: Docker, Agent, Edge Agent (and async Edge Agent).
-    return _int(endpoint.get("Type")) in {1, 2, 4, 7}
+    return _int(endpoint.get("Type")) in {1, 2, 4}
 
 
 def _container_name(container: dict[str, Any]) -> str:
@@ -121,7 +121,7 @@ def build_inventory(
             "model": engine,
             "properties": [
                 _property("Portainer instance", instance_name),
-                _property("Environment URL", endpoint.get("URL") or ""),
+                _property("Environment name", endpoint_name),
                 _property("Environment type", engine),
             ],
         })
@@ -260,7 +260,13 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                 follow_redirects=False,
             ) as client:
                 raw_endpoints = _rows(
-                    await _get(client, base_url, "/api/endpoints", instance_name=instance.name),
+                    await _get(
+                        client,
+                        base_url,
+                        "/api/endpoints",
+                        params={"excludeSnapshots": "true"},
+                        instance_name=instance.name,
+                    ),
                     "environment list",
                 )
                 connected_instances += 1
