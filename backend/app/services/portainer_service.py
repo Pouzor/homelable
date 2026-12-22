@@ -71,6 +71,38 @@ def _is_docker_environment(endpoint: dict[str, Any]) -> bool:
     return endpoint_type in {1, 2, 4}
 
 
+def _project_endpoint(endpoint: dict[str, Any]) -> dict[str, Any]:
+    """Discard endpoint response fields not needed for an inventory record."""
+    allowed = ("Id", "Name", "Type", "ContainerEngine", "Status")
+    return {key: endpoint[key] for key in allowed if key in endpoint}
+
+
+def _project_stack(stack: dict[str, Any]) -> dict[str, Any]:
+    """Keep only non-secret stack metadata; never retain Env or GitConfig."""
+    allowed = ("Id", "EndpointId", "Name", "Type", "Status", "EntryPoint")
+    return {key: stack[key] for key in allowed if key in stack}
+
+
+def _project_container(container: dict[str, Any]) -> dict[str, Any]:
+    """Keep only selected container-list fields and Compose/Portainer labels."""
+    allowed_labels = (
+        "com.docker.compose.project",
+        "com.docker.compose.service",
+        "com.docker.stack.namespace",
+        "io.portainer.stack.name",
+    )
+    labels = container.get("Labels")
+    safe_labels = (
+        {key: labels[key] for key in allowed_labels if key in labels}
+        if isinstance(labels, dict)
+        else {}
+    )
+    allowed_fields = ("Id", "Names", "Image", "State", "Ports")
+    projected = {key: container[key] for key in allowed_fields if key in container}
+    projected["Labels"] = safe_labels
+    return projected
+
+
 def _container_name(container: dict[str, Any]) -> str:
     names = container.get("Names")
     if isinstance(names, list) and names:
@@ -276,11 +308,15 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                     ),
                     "environment list",
                 )
+                # The endpoint response may contain Edge keys, TLS material or
+                # Azure credentials. Project immediately to the required fields.
+                endpoints = [_project_endpoint(row) for row in raw_endpoints]
+                del raw_endpoints
                 connected_instances += 1
                 usable_endpoints: list[dict[str, Any]] = []
                 stacks_for_endpoints: list[dict[str, Any]] = []
                 containers_by_endpoint: dict[int, list[dict[str, Any]]] = {}
-                for endpoint in raw_endpoints:
+                for endpoint in endpoints:
                     endpoint_id = _int(endpoint.get("Id"))
                     if endpoint_id is None or not _is_docker_environment(endpoint):
                         continue
@@ -290,7 +326,7 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                     # /api/endpoints list. Stack responses can contain Env and GitConfig
                     # secrets; avoid an unfiltered instance-wide stack-list request.
                     try:
-                        endpoint_stacks = _rows(
+                        raw_endpoint_stacks = _rows(
                             await _get(
                                 client,
                                 base_url,
@@ -300,14 +336,16 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                             ),
                             "stack list",
                         )
-                        stacks_for_endpoints.extend(endpoint_stacks)
+                        # Stack responses may include Env and GitConfig secrets.
+                        stacks_for_endpoints.extend(_project_stack(row) for row in raw_endpoint_stacks)
+                        del raw_endpoint_stacks
                     except PortainerApiError as exc:
                         notices.append(
                             f"{instance.name} / {endpoint.get('Name') or endpoint_id}: stacks could not be read ({exc})"
                         )
 
                     try:
-                        rows = _rows(
+                        raw_containers = _rows(
                             await _get(
                                 client,
                                 base_url,
@@ -317,7 +355,10 @@ async def fetch_portainer_inventory(instances: list[PortainerInstance]) -> Porta
                             ),
                             "container list",
                         )
-                        containers_by_endpoint[endpoint_id] = rows
+                        containers_by_endpoint[endpoint_id] = [
+                            _project_container(row) for row in raw_containers
+                        ]
+                        del raw_containers
                     except PortainerApiError as exc:
                         notices.append(f"{instance.name} / {endpoint.get('Name') or endpoint_id}: {exc}")
                         containers_by_endpoint[endpoint_id] = []

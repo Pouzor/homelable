@@ -115,8 +115,9 @@ export function PortainerImportModal({
     >
       <div className="space-y-1">
         <p className="text-xs text-muted-foreground">
-          This importer reads Docker endpoints, stack metadata and the container list through the Portainer API.
-          It does not retrieve compose files, environment variables, secrets or container inspect data.
+          This importer reads Docker endpoint metadata, stack metadata and the container list.
+          Portainer stack responses can contain environment variables and Git settings; Homelable discards those
+          fields immediately and does not store or display them. Compose files and container inspect data are not fetched.
         </p>
       </div>
     </ImportModalShell>
