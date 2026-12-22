@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx
+import json
 import pytest
 
 from app.core.config import PortainerInstance
@@ -26,14 +27,14 @@ def test_portainer_instance_requires_https_origin_without_path_or_userinfo() -> 
 
 def test_only_docker_endpoint_types_are_imported() -> None:
     assert svc._is_docker_environment({"Type": 1})
-    assert _is_docker_environment({"Type": 2})
-    assert _is_docker_environment({"Type": 4})
-    assert not _is_docker_environment({"Type": 3})
-    assert not _is_docker_environment({"Type": 5})
-    assert not _is_docker_environment({"Type": 6})
-    assert not _is_docker_environment({"Type": 7})
-    assert not _is_docker_environment({"Type": 5, "ContainerEngine": "docker"})
-    assert not _is_docker_environment({"Type": 1, "ContainerEngine": "podman"})
+    assert svc._is_docker_environment({"Type": 2})
+    assert svc._is_docker_environment({"Type": 4})
+    assert not svc._is_docker_environment({"Type": 3})
+    assert not svc._is_docker_environment({"Type": 5})
+    assert not svc._is_docker_environment({"Type": 6})
+    assert not svc._is_docker_environment({"Type": 7})
+    assert not svc._is_docker_environment({"Type": 5, "ContainerEngine": "docker"})
+    assert not svc._is_docker_environment({"Type": 1, "ContainerEngine": "podman"})
 
 
 def test_inventory_builds_environment_stack_and_container_relationships_without_secrets() -> None:
@@ -76,10 +77,9 @@ def test_inventory_builds_environment_stack_and_container_relationships_without_
     # A recreated Docker container has a new ID but should refresh the same
     # inventory item when its environment-scoped name remains unchanged.
     recreated = [{**containers[0], "Id": "new-container-id"}]
-    recreated_devices, _, _, _ = build_inventory("Pi 4", endpoints, stacks, {3: recreated})
+    recreated_devices, _, _, _ = svc.build_inventory("Pi 4", endpoints, stacks, {3: recreated})
     assert recreated_devices[2]["ieee_address"] == devices[2]["ieee_address"]
     assert any(p["key"] == "Container ID" and p["value"] == "new-container-id" for p in recreated_devices[2]["properties"])
-
 
 
 async def test_fetch_uses_api_key_and_only_read_only_allowlisted_paths(monkeypatch) -> None:
@@ -95,7 +95,6 @@ async def test_fetch_uses_api_key_and_only_read_only_allowlisted_paths(monkeypat
                 "EdgeKey": "must-not-persist",
             }])
         if request.url.path == "/api/stacks":
-            import json
             filters = json.loads(request.url.params["filters"])
             assert filters == {"EndpointID": 2}
             return httpx.Response(200, json=[{
