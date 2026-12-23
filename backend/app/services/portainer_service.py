@@ -175,7 +175,7 @@ def build_inventory(
             stack_name = str(stack.get("Name") or f"Stack {stack_id}")
             stack_ieee = f"portainer-{prefix}-endpoint-{endpoint_id}-stack-{stack_id}"
             status_value = _int(stack.get("Status"))
-            status = {1: "active", 2: "inactive"}.get(status_value, str(status_value or "unknown"))
+            status = {1: "active", 2: "inactive"}.get(status_value or -1, str(status_value or "unknown"))
             props = [
                 _property("Portainer instance", instance_name),
                 _property("Stack ID", stack_id),
