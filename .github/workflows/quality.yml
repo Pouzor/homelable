@@ -57,7 +57,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
-      - run: ruff check . --diff
+      - run: ruff check .
       - run: mypy app/
       - run: pytest
 
