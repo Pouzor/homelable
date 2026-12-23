@@ -139,7 +139,7 @@ async def import_portainer_to_pending(
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
-):
+) -> ScanRunResponse:
     """Queue an inventory refresh in Scan History; it never changes Portainer."""
     IMPORTER.require_env()
     return await IMPORTER.queue(db, background_tasks, _target(), _import_job())
@@ -150,7 +150,7 @@ async def sync_portainer_now(
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     _: str = Depends(get_current_user),
-):
+) -> ScanRunResponse:
     IMPORTER.require_env()
     return await IMPORTER.queue(db, background_tasks, _target(), _import_job())
 
