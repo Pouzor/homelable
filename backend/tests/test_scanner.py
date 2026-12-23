@@ -645,6 +645,29 @@ async def test_nmap_port_scan_tolerates_single_host_exception():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cidr, scanned", [("10.0.0.0/16", True), ("10.0.0.0/15", False), ("fd00::/64", False)])
+async def test_run_scan_rejects_ranges_larger_than_a_16(mem_db, cidr, scanned):
+    from app.services.scanner import run_scan
+
+    run_id = _make_run_id()
+    async with mem_db() as session:
+        session.add(_make_scan_run(run_id))
+        await session.commit()
+
+    async with mem_db() as session:
+        with patch("app.services.scanner._nmap_scan", return_value=[]) as mock_scan, \
+             patch("app.services.scanner._mdns_discover", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.scanner.broadcast_scan_update", new_callable=AsyncMock):
+            await run_scan([cidr], session, run_id)
+
+    assert mock_scan.called is scanned
+    async with mem_db() as session:
+        run = await session.get(ScanRun, run_id)
+        assert run.status == ("done" if scanned else "error")
+        assert scanned or "too large" in run.error
+
+
+@pytest.mark.asyncio
 async def test_run_scan_adds_nmap_devices_as_pending(mem_db):
     from app.services.scanner import run_scan
 
