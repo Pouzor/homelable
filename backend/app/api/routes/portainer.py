@@ -23,7 +23,11 @@ from app.schemas.portainer import (
 from app.schemas.scan import ScanRunResponse
 from app.services.import_runs import Importer, Job, JobOutcome
 from app.services.inventory_upsert import UpsertSpec, upsert_inventory
-from app.services.portainer_service import PortainerApiError, PortainerInventory, fetch_portainer_inventory
+from app.services.portainer_service import (
+    fetch_portainer_inventory,
+    PortainerApiError,
+    PortainerInventory,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
