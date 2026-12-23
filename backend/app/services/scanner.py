@@ -80,7 +80,7 @@ _FULL_PORTS = "1-65535"
 _DEEP_CHUNK_SIZE = 8192
 
 # A /16. The ping sweep holds every address of a range in memory at once.
-_MAX_RANGE_ADDRESSES = 65536
+MAX_RANGE_ADDRESSES = 65536
 
 
 def _parse_port_spec(spec: str) -> list[tuple[int, int]]:
@@ -739,8 +739,8 @@ async def run_scan(
                 net = ipaddress.ip_network(r, strict=False)
             except ValueError:
                 raise ValueError(f"Invalid CIDR range: {r!r}") from None
-            if net.num_addresses > _MAX_RANGE_ADDRESSES:
-                raise ValueError(f"CIDR range too large (max /16): {r!r}")
+            if net.num_addresses > MAX_RANGE_ADDRESSES:
+                raise ValueError(f"CIDR range too large (max {MAX_RANGE_ADDRESSES} addresses): {r!r}")
 
         # Hidden addresses, fetched once.
         hidden_ips_result = await db.execute(

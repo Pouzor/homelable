@@ -242,6 +242,29 @@ async def test_get_scan_config_includes_deep_scan(client: AsyncClient, headers):
 
 
 @pytest.mark.asyncio
+async def test_update_scan_config_rejects_too_large_range(client: AsyncClient, headers):
+    with patch("app.api.routes.scan.settings") as mock_settings:
+        mock_settings.scanner_ranges = ["192.168.1.0/24"]
+        res = await client.post("/api/v1/scan/config", json={"ranges": ["192.168.50.0/8"]}, headers=headers)
+    assert res.status_code == 422
+    assert "too large" in res.json()["detail"]
+    assert mock_settings.scanner_ranges == ["192.168.1.0/24"]
+    mock_settings.save_overrides.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_scan_config_with_saved_too_large_range(client: AsyncClient, headers):
+    with patch("app.api.routes.scan.settings") as mock_settings:
+        mock_settings.scanner_ranges = ["192.168.50.0/8"]
+        mock_settings.scanner_http_ranges = []
+        mock_settings.scanner_http_probe_enabled = False
+        mock_settings.scanner_http_verify_tls = False
+        res = await client.get("/api/v1/scan/config", headers=headers)
+    assert res.status_code == 200
+    assert res.json()["ranges"] == ["192.168.50.0/8"]
+
+
+@pytest.mark.asyncio
 async def test_update_scan_config_persists_deep_scan(client: AsyncClient, headers):
     saved = {}
 
