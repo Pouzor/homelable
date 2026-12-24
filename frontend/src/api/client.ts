@@ -4,14 +4,20 @@ import { useAuthStore } from '@/stores/authStore'
 import type { AuthMode, AuthUser } from '@/stores/authStore'
 import type { InventoryEntry } from '@/types'
 import type { ImporterKey } from '@/utils/importers'
+import { DEMO } from '@/demo/mode'
+import { demoAdapter } from '@/demo/apiGuard'
+
+// The live demo has no backend: nothing may leave the browser.
+const transport = DEMO ? { adapter: demoAdapter } : {}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
+  ...transport,
 })
 
 // Unauthenticated axios instance — no JWT, no 401 redirect (used for public endpoints)
-const publicApi = axios.create({ baseURL: API_BASE_URL })
+const publicApi = axios.create({ baseURL: API_BASE_URL, ...transport })
 
 api.interceptors.request.use((config) => {
   const { token, csrfToken } = useAuthStore.getState()

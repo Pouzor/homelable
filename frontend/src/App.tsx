@@ -84,6 +84,9 @@ import {
 import { nodeEditEffects } from '@/utils/nodeEditEffects'
 import { openLiveView } from '@/utils/liveViewLink'
 import { SecurityWarningBanner } from '@/components/common/SecurityWarningBanner'
+import { DEMO } from '@/demo/mode'
+import { DemoBanner } from '@/demo/DemoBanner'
+import { showDemoNotice } from '@/demo/store'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -162,6 +165,7 @@ export default function App() {
    *  it is a menu, not a step the user has to come back through. */
   const openImportSource = useCallback((source: ImportSourceKey) => {
     setImportPickerOpen(false)
+    if (DEMO) { showDemoNotice(`import-${source}`); return }
     setOpenImporter(source)
   }, [])
 
@@ -238,8 +242,8 @@ export default function App() {
   useDocsUrlSync({
     view: appView,
     openDocId,
-    ready: isAuthenticated,
-    enabled: !STANDALONE,
+    ready: isAuthenticated || DEMO,
+    enabled: !STANDALONE || DEMO,
     onRestore: restoreDocsUrl,
   })
 
@@ -532,15 +536,16 @@ export default function App() {
             onAddGroupRect={() => setAddGroupRectOpen(true)}
             onAddText={() => setAddTextOpen(true)}
             onAddLegend={handleAddLegend}
-            onScan={() => setScanConfigOpen(true)}
+            onScan={() => (DEMO ? showDemoNotice('scan') : setScanConfigOpen(true))}
             onOpenImports={() => setImportPickerOpen(true)}
             onSave={handleSave}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenHistory={() => setScanHistoryOpen(true)}
+            onOpenHistory={() => (DEMO ? showDemoNotice('scan-history') : setScanHistoryOpen(true))}
             onOpenInventory={openInventoryModal}
           />
           <div className="flex flex-col flex-1 min-w-0">
             {!STANDALONE && <SecurityWarningBanner />}
+            {DEMO && <DemoBanner />}
             {loadError && (
               <div
                 role="alert"
@@ -608,9 +613,9 @@ export default function App() {
                       onEdit={handleEditNode}
                       // Standalone has no Device Inventory to open (ADR-001 style
                       // gate: the whole scan surface is backend-only).
-                      onOpenInventory={STANDALONE ? undefined : (deviceId) => openInventoryModal(deviceId)}
+                      onOpenInventory={STANDALONE && !DEMO ? undefined : (deviceId) => openInventoryModal(deviceId)}
                       onOpenDocumentation={
-                        STANDALONE
+                        STANDALONE && !DEMO
                           ? undefined
                           : (deviceId, label) => void openDocumentationFor(deviceId, label)
                       }
@@ -690,7 +695,7 @@ export default function App() {
           />
         )}
 
-        {!STANDALONE && (
+        {(!STANDALONE || DEMO) && (
           <ImportSourceModal
             open={importPickerOpen}
             onClose={() => setImportPickerOpen(false)}
@@ -875,7 +880,7 @@ export default function App() {
           onClose={() => setSearchOpen(false)}
           onOpenInventory={(deviceId) => openInventoryModal(deviceId)}
           onOpenDocument={
-            STANDALONE
+            STANDALONE && !DEMO
               ? undefined
               : (docId) => {
                   setAppView('documentation')
@@ -928,7 +933,7 @@ export default function App() {
           open={inventoryModalOpen}
           onClose={() => setInventoryModalOpen(false)}
           onOpenDocumentation={
-            STANDALONE
+            STANDALONE && !DEMO
               ? undefined
               : (deviceId, label) => {
                   setInventoryModalOpen(false)
@@ -937,7 +942,7 @@ export default function App() {
           }
           highlightId={inventoryHighlightId}
           initialStatus={inventoryModalStatus}
-          demoDevices={tourInventoryDemo ? DEMO_INVENTORY_DEVICES : undefined}
+          demoDevices={tourInventoryDemo && !DEMO ? DEMO_INVENTORY_DEVICES : undefined}
         />
 
         <ExportModal

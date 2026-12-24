@@ -18,8 +18,11 @@ import type { Design } from '@/types'
 import { toast } from 'sonner'
 import { useLatestRelease } from '@/hooks/useLatestRelease'
 import { useScanRunning } from '@/hooks/useScanRunning'
+import { DEMO } from '@/demo/mode'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
+// The live demo shows the backend features too, and explains them on click.
+const SHOW_BACKEND_FEATURES = !STANDALONE || DEMO
 
 interface SidebarProps {
   onAddNode: () => void
@@ -292,7 +295,7 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
           active={view === 'canvas'}
           onClick={() => setView('canvas')}
         />
-        {!STANDALONE && (
+        {SHOW_BACKEND_FEATURES && (
           <SidebarItem
             icon={BookOpen}
             label="Documentation"
@@ -308,7 +311,7 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
         )}
         {/* The hidden devices are a filter of this same modal, reached from
             inside it — the sidebar carries the one entry point. */}
-        {!STANDALONE && (
+        {SHOW_BACKEND_FEATURES && (
           <SidebarItem
             icon={ScanLine}
             label="Device Inventory"
@@ -316,7 +319,7 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
             onClick={() => onOpenInventory(undefined, 'pending')}
           />
         )}
-        {!STANDALONE && (
+        {SHOW_BACKEND_FEATURES && (
           <SidebarItem
             icon={scanRunning ? Loader2 : Clock}
             iconClassName={scanRunning ? 'animate-spin text-warning' : undefined}
@@ -333,7 +336,7 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
 
       {/* Stats footer — hidden in standalone (no scan / live status to count) */}
       {!collapsed && isRack && <RackStats />}
-      {!collapsed && !isRack && !STANDALONE && (
+      {!collapsed && !isRack && SHOW_BACKEND_FEATURES && (
         <div className="px-3 py-2 border-t border-border text-xs text-muted-foreground space-y-0.5">
           <div className="flex justify-between">
             <span>Total</span>
@@ -362,10 +365,10 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
             {onAddLegend && <SidebarItem icon={List} label="Add Legend" collapsed={collapsed} onClick={onAddLegend} />}
           </>
         )}
-        {!STANDALONE && !isRack && <SidebarItem icon={ScanLine} label="Scan Network" collapsed={collapsed} onClick={handleScan} dataTour="scan-network" />}
+        {SHOW_BACKEND_FEATURES && !isRack && <SidebarItem icon={ScanLine} label="Scan Network" collapsed={collapsed} onClick={handleScan} dataTour="scan-network" />}
         {/* One entry for every import source — the list grows with each new
             integration and four near-identical links crowded the rail. */}
-        {!STANDALONE && !isRack && <SidebarItem icon={Download} label="Import from…" collapsed={collapsed} onClick={onOpenImports} dataTour="imports" />}
+        {SHOW_BACKEND_FEATURES && !isRack && <SidebarItem icon={Download} label="Import from…" collapsed={collapsed} onClick={onOpenImports} dataTour="imports" />}
         <SidebarItem
           icon={Save}
           label={isRack ? 'Save Rack' : 'Save Canvas'}

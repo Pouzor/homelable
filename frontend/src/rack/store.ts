@@ -13,6 +13,8 @@ import { create } from 'zustand'
 import { racksApi, scanApi } from '@/api/client'
 import { generateUUID } from '@/utils/uuid'
 import * as standaloneStorage from '@/utils/standaloneStorage'
+import { DEMO } from '@/demo/mode'
+import { demoRackInventory } from '@/demo/inventoryApi'
 import {
   buildSavePayload,
   toCable,
@@ -321,6 +323,15 @@ function withRackedFlags(inventory: InventoryDevice[], devices: RackDevice[]): I
 }
 
 /**
+ * The inventory of a standalone rack: its own list, or the shared one in the
+ * live demo. Kept out of the `try` that calls it, where the bundler would not
+ * drop the demo from other builds.
+ */
+function standaloneInventory(stored: standaloneStorage.StandaloneRackCanvas | null): InventoryDevice[] {
+  return DEMO ? demoRackInventory(stored) : stored?.inventory ?? []
+}
+
+/**
  * Mirror a mount's front panel onto the inventory entry it stands for.
  *
  * The inventory row owns the rack modelisation (plate, size, colour, ports), so
@@ -385,7 +396,7 @@ export const useRackStore = create<RackState>((set, get) => {
             racks: stored?.racks ?? [],
             devices,
             cables: stored?.cables ?? [],
-            inventory: withRackedFlags(stored?.inventory ?? [], devices),
+            inventory: withRackedFlags(standaloneInventory(stored), devices),
             viewport: stored?.viewport ?? { ...DEFAULT_VIEWPORT },
             loading: false,
             hasUnsavedChanges: false,

@@ -9,6 +9,8 @@ import { GitSyncButton } from '@/components/common/GitSyncButton'
 import { RackToolbarActions } from './RackToolbarActions'
 import { LinkReviewButton } from './LinkReviewButton'
 import type { AutoLayoutMode } from '@/utils/zoneGrouping'
+import { DEMO } from '@/demo/mode'
+import { DemoToolbarButtons } from '@/demo/DemoToolbarButtons'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -113,13 +115,14 @@ export function Toolbar({ onSave, onAutoLayout, onExport, onChangeStyle, onUndo,
       {/* Live view reads backend/localStorage canvas; pointless in standalone
           where the editor already shows the only (localStorage) copy. Rack
           canvases have no live view yet. */}
-      {!STANDALONE && !isRack && (
+      {(!STANDALONE || DEMO) && !isRack && (
         <Button size="sm" variant="ghost" className="gap-1.5 text-muted-foreground hover:text-foreground cursor-pointer hover:bg-secondary" onClick={onViewOnly} title="Open read-only live view of this canvas">
           <Eye size={14} /> View
         </Button>
       )}
       {/* Discovered links read the backend inventory; rack cables are not edges. */}
       {!STANDALONE && !isRack && <LinkReviewButton />}
+      {DEMO && <DemoToolbarButtons isRack={isRack} />}
       <GitSyncButton
         unsaved={hasUnsavedChanges}
         className="text-muted-foreground hover:text-foreground hover:bg-secondary"

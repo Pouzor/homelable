@@ -46,6 +46,32 @@ jobs:
       - run: npm run typecheck
       - run: npm test -- --run
 
+  # The live demo of homelable.net is compiled from this repo and published by the
+  # website. Builds it, and checks that none of it ends up in the other builds.
+  demo:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Build the demo
+        run: npm run build:demo
+      - name: Check the static pages
+        run: test -s dist-demo/index.html && test -s dist-demo/view.html
+      - name: Build the app and the standalone app
+        run: |
+          npx vite build --outDir "$RUNNER_TEMP/app"
+          VITE_STANDALONE=true npx vite build --outDir "$RUNNER_TEMP/standalone"
+      - name: Check that no demo content leaks into them
+        run: node scripts/check-demo-isolation.mjs dist-demo "$RUNNER_TEMP/app" "$RUNNER_TEMP/standalone"
+
   backend:
     runs-on: ubuntu-latest
     defaults:

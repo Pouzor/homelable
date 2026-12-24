@@ -32,6 +32,8 @@ import { computeCollapseInfo, rewireEdgesForCollapse } from '@/utils/collapseFil
 import { liveviewApi } from '@/api/client'
 import * as standaloneStorage from '@/utils/standaloneStorage'
 import type { NodeData, CustomStyleDef } from '@/types'
+import { DEMO } from '@/demo/mode'
+import { showDemoNotice } from '@/demo/store'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -105,6 +107,10 @@ function LiveViewCanvas() {
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node<NodeData>) => {
     const ip = node.data.ip
+    if (DEMO) {
+      if (ip) showDemoNotice('open-device')
+      return
+    }
     if (ip) window.open(`http://${ip}`, '_blank', 'noopener,noreferrer')
   }, [])
 

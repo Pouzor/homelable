@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 
 import { documentsApi } from '@/api/client'
+import { DEMO } from '@/demo/mode'
 import { isOverdue, withTags } from './frontmatter'
 import { isDescendant } from './tree'
 import type {
@@ -28,7 +29,8 @@ import type {
 // `remove` and `move` reach for it from here.
 export { isDescendant }
 
-const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
+// The live demo is standalone too, but serves documents from the browser.
+const STANDALONE = import.meta.env.VITE_STANDALONE === 'true' && !DEMO
 
 const UI_KEY = 'homelable_docs_ui'
 const DRAFT_PREFIX = 'homelable_docdraft:'
@@ -92,7 +94,7 @@ interface UiPrefs {
   treeWidth: number
 }
 
-const DEFAULT_UI: UiPrefs = { groupBy: 'zone', expanded: [], lastDocId: null, treeWidth: 260 }
+const DEFAULT_UI: UiPrefs = { groupBy: DEMO ? 'type' : 'zone', expanded: [], lastDocId: null, treeWidth: 260 }
 
 function readUi(): UiPrefs {
   try {

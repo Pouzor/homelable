@@ -17,6 +17,8 @@ import { demoEdges, demoNodes } from '@/utils/demoData'
 import { getDesignIdFromUrl, setDesignIdInUrl } from '@/utils/designUrl'
 import { outgoingDesignDirty } from '@/utils/designSwitch'
 import * as standaloneStorage from '@/utils/standaloneStorage'
+import { DEMO } from '@/demo/mode'
+import { absorbCanvas } from '@/demo/inventoryApi'
 
 interface Options {
   /** No backend: designs and canvases live in localStorage, and nothing waits on auth. */
@@ -105,6 +107,7 @@ export function useDesignCanvas({ standalone, isAuthenticated }: Options) {
         standaloneStorage.saveCanvas(saveDesignId, {
           nodes, edges, theme_id: activeTheme, custom_style: customStyle, ...(radial ? { radial } : {}),
         })
+        if (DEMO) absorbCanvas(saveDesignId)
       } else {
         const viewport: Record<string, unknown> = { theme_id: activeTheme }
         if (floorMap) viewport.floor_map = floorMap

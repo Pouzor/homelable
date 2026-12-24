@@ -6,6 +6,8 @@ import { Input } from '@/components/ui/input'
 import { DESIGN_ICONS, DEFAULT_DESIGN_ICON, resolveDesignIcon } from '@/utils/designIcons'
 import type { Design, DesignType, FloorMapConfig } from '@/types'
 import { resolveServerPath } from '@/utils/basePath'
+import { DEMO } from '@/demo/mode'
+import { DemoInlineNote } from '@/demo/DemoInlineNote'
 
 /** Canvas kinds offered on create. `electrical` shares the network renderer. */
 const CANVAS_KINDS: { value: DesignType; label: string; hint: string }[] = [
@@ -342,6 +344,7 @@ export function DesignModal({
               )}
             </div>
           )}
+          {DEMO && initial && <DemoInlineNote features={['floor-plan']} />}
         </div>
 
         <DialogFooter>

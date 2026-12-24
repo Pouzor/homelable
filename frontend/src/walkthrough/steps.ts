@@ -150,7 +150,18 @@ export const STEPS: TourStep[] = [
   },
 ]
 
-/** Steps for the current build — backend-only steps are dropped in standalone. */
-export function getSteps(standalone: boolean): TourStep[] {
+/** Backend-only steps the live demo keeps: they point at a button it shows. */
+const DEMO_STEPS = new Set(['scan', 'inventory', 'docs', 'docs-write', 'docs-devices', 'imports'])
+
+/**
+ * Steps for the current build — backend-only steps are dropped in standalone.
+ * The live demo keeps a few, and points at Scan Network without opening it.
+ */
+export function getSteps(standalone: boolean, demo = false): TourStep[] {
+  if (demo) {
+    return STEPS
+      .filter((s) => s.mode !== 'full' || DEMO_STEPS.has(s.id))
+      .map((s) => (s.id === 'scan' ? { ...s, action: undefined } : s))
+  }
   return STEPS.filter((s) => s.mode !== 'full' || !standalone)
 }

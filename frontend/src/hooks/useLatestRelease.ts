@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { DEMO } from '@/demo/mode'
 
 interface ReleaseInfo {
   version: string
@@ -13,7 +14,8 @@ export function useLatestRelease(currentVersion: string) {
   )
 
   useEffect(() => {
-    if (cache !== null) return
+    // The demo is built from a fixed release: "update available" means nothing there.
+    if (DEMO || cache !== null) return
     cache = 'pending'
     fetch('https://api.github.com/repos/Pouzor/homelable/releases/latest', {
       headers: { Accept: 'application/vnd.github+json' },

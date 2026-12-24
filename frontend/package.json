@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:demo": "tsc -b && VITE_STANDALONE=true VITE_DEMO=true VITE_BASE_PATH=/demo/ vite build --outDir dist-demo --emptyOutDir",
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "vitest run",
@@ -23,7 +24,7 @@
     "@radix-ui/react-tooltip": "^1.2.8",
     "@types/js-yaml": "^4.0.9",
     "@xyflow/react": "^12.10.1",
-    "axios": "^1.20.0",
+    "axios": "^1.23.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "dagre": "^0.8.5",

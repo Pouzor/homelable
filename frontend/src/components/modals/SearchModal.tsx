@@ -2,11 +2,13 @@ import { useState, useCallback, useEffect } from 'react'
 import { useReactFlow } from '@xyflow/react'
 import { Search } from 'lucide-react'
 import { useCanvasStore } from '@/stores/canvasStore'
+import { DEMO } from '@/demo/mode'
 import { documentsApi, scanApi } from '@/api/client'
 import type { DocSearchHit } from '@/documentation/types'
 import type { InventoryEntry } from '@/components/modals/InventoryDeviceModal'
 
-const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
+// The live demo is standalone too, but serves documents from the browser.
+const STANDALONE = import.meta.env.VITE_STANDALONE === 'true' && !DEMO
 
 /** Long enough that a stray keystroke does not hit the server. */
 const DOC_SEARCH_DEBOUNCE = 250

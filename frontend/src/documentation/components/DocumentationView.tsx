@@ -3,6 +3,8 @@ import { Archive, BookOpen, ChevronDown, ChevronRight, FilePlus, FolderPlus, Hou
 import { toast } from 'sonner'
 
 import { docsviewApi, scanApi } from '@/api/client'
+import { DEMO } from '@/demo/mode'
+import { showDemoNotice } from '@/demo/store'
 import { GitSyncButton } from '@/components/common/GitSyncButton'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,7 +37,8 @@ import { RegenerateDocModal } from './RegenerateDocModal'
 import { SetHomepageModal } from './SetHomepageModal'
 import { UpdateFromDeviceModal } from './UpdateFromDeviceModal'
 
-const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
+// The live demo is standalone too, but serves documents from the browser.
+const STANDALONE = import.meta.env.VITE_STANDALONE === 'true' && !DEMO
 
 const GROUP_OPTIONS = Object.keys(GROUP_BY_LABELS) as GroupBy[]
 
@@ -324,6 +327,7 @@ export function DocumentationView() {
   // The whole space, zipped server-side: the tree only holds summaries, so the
   // bodies to write are not in the browser yet.
   const handleExportAll = useCallback(async () => {
+    if (DEMO) { showDemoNotice('docs-export'); return }
     setExporting(true)
     try {
       await downloadAllDocs()
