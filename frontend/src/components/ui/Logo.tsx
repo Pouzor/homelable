@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { DEMO } from '@/demo/mode';
 import { selectInterfaceIsLight, useThemeStore } from '@/stores/themeStore';
 
 /**
@@ -39,7 +40,7 @@ export function Logo({ size = 32, showText = true, className = '' }: LogoProps) 
   const c = light ? MARK.light : MARK.dark;
   const glow = c.useGlow ? `url(#${nodeGlow})` : undefined;
 
-  return (
+  const logo = (
     <div className={`flex items-center gap-2 ${className}`}>
       <svg
         width={size}
@@ -119,4 +120,8 @@ export function Logo({ size = 32, showText = true, className = '' }: LogoProps) 
       )}
     </div>
   );
+
+  // The live demo sits under /demo/ on the website: its logo leads back there.
+  if (DEMO) return <a href="/" title="Back to homelable.net" aria-label="Back to homelable.net">{logo}</a>;
+  return logo;
 }

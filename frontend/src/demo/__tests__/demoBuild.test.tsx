@@ -38,6 +38,12 @@ it('the sidebar shows the backend features but no logout, and opens Documentatio
   expect(useUiStore.getState().view).toBe('documentation')
 })
 
+it('the logo leads back to the website', async () => {
+  const { Logo } = await import('@/components/ui/Logo')
+  render(<Logo />)
+  expect(screen.getByRole('link', { name: 'Back to homelable.net' })).toHaveAttribute('href', '/')
+})
+
 it('the toolbar offers View, and explains link review and git sync', async () => {
   const { Toolbar } = await import('@/components/panels/Toolbar')
   const onViewOnly = vi.fn()

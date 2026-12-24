@@ -54,6 +54,11 @@ describe('Logo', () => {
     expect(screen.getByTestId('logo-mark')).toHaveAttribute('aria-hidden', 'true')
   })
 
+  it('is not a link outside the live demo', () => {
+    render(<Logo />)
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
   it('forwards className to the wrapper', () => {
     const { container } = render(<Logo className="my-class" />)
     expect(container.firstElementChild).toHaveClass('my-class')
