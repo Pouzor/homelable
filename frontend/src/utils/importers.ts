@@ -9,7 +9,7 @@ import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, Ethern
 import type { LucideIcon } from 'lucide-react'
 
 export type ImporterKey =
-  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'tailscale' | 'snmp'
+  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'tailscale' | 'snmp' | 'portainer'
 
 export interface Importer {
   /** Also its Scan History `kind`, its API prefix and its Settings key. */
@@ -157,6 +157,21 @@ export const IMPORTERS: readonly Importer[] = [
       description: 'Reads the OPNsense API for the firewall, its DHCP leases and its ARP table.',
       duration: '~3 s',
       imports: ['Firewall', 'Interfaces', 'DHCP clients', 'ARP hosts'],
+    },
+  },
+  {
+    key: 'portainer',
+    name: 'Portainer',
+    product: 'Portainer Business Edition',
+    icon: Server,
+    accent: '#13b8e6',
+    onAccent: '#0d1117',
+    sources: ['portainer'],
+    filterTitle: 'Imported from Portainer — Docker environments, stacks and containers',
+    tile: {
+      description: 'Reads Docker environments, Portainer stacks and container metadata from one or more Portainer servers.',
+      duration: 'A few seconds',
+      imports: ['Environments', 'Stacks', 'Containers'],
     },
   },
   {

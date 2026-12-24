@@ -24,18 +24,18 @@ describe('ImportSourceModal', () => {
 
   it('lists every import source', () => {
     setup()
-    for (const label of ['Zigbee2MQTT', 'Z-Wave JS', 'Proxmox VE', 'Unraid', 'UniFi', 'Omada', 'Tailscale']) {
+    for (const label of ['Zigbee2MQTT', 'Z-Wave JS', 'Proxmox VE', 'Unraid', 'UniFi', 'Omada', 'OPNsense', 'Portainer Business Edition', 'Tailscale', 'SNMP / LLDP']) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }
   })
 
-  it('lays the sources out three across, in full rows', () => {
+  it('lays the sources out four across without leaving a single tile on the last row', () => {
     setup()
-    // Three wide keeps the picker free of scrolling; a lone tile on a last
-    // row is what used to push it past the fold.
-    expect(screen.getByTestId('import-source-grid')).toHaveClass('lg:grid-cols-3')
+    // Ten sources fit in three compact rows at four columns; avoid a lone tile
+    // on a final row, which used to push the picker past the fold.
+    expect(screen.getByTestId('import-source-grid')).toHaveClass('lg:grid-cols-4')
     expect(screen.getAllByRole('button', { name: /^Import from / })).toHaveLength(IMPORTERS.length)
-    expect(IMPORTERS.length % 3).toBe(0)
+    expect(IMPORTERS.length % 4).not.toBe(1)
   })
 
   it('shows the expected duration and the data each source brings in', () => {
@@ -57,9 +57,13 @@ describe('ImportSourceModal', () => {
     ['Zigbee2MQTT', 'zigbee'],
     ['Z-Wave JS', 'zwave'],
     ['Proxmox VE', 'proxmox'],
+    ['Unraid', 'unraid'],
     ['UniFi', 'unifi'],
     ['Omada', 'omada'],
+    ['OPNsense', 'opnsense'],
+    ['Portainer Business Edition', 'portainer'],
     ['Tailscale', 'tailscale'],
+    ['SNMP / LLDP', 'snmp'],
   ])('reports %s as the picked source', (label, key) => {
     const { onPick } = setup()
     fireEvent.click(screen.getByLabelText(`Import from ${label}`))

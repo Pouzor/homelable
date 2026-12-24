@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -8,6 +9,54 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+
+
+class PortainerInstance(BaseModel):
+    """One Portainer server. Credentials are environment-only."""
+
+    name: str
+    url: str
+    api_key: str
+    verify_tls: bool = True
+
+    @field_validator("name", "api_key")
+    @classmethod
+    def _strip_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Portainer instance name and API key must not be blank")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _safe_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+            raise ValueError("Portainer instance names may contain only letters, numbers, dot, underscore and hyphen")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _https_origin_only(cls, value: str) -> str:
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            # Accessing .port also validates malformed port strings.
+            _ = parts.port
+        except ValueError as exc:
+            raise ValueError("PORTAINER_INSTANCES URLs must be valid HTTPS origins") from exc
+        if (
+            parts.scheme.lower() != "https"
+            or not parts.hostname
+            or parts.username
+            or parts.password
+            or parts.query
+            or parts.fragment
+            or parts.path not in ("", "/")
+        ):
+            raise ValueError(
+                "Portainer URL must be an HTTPS origin without credentials, path, query or fragment"
+            )
+        return f"https://{parts.netloc}"
 
 
 class ProxmoxEndpoint(BaseModel):
@@ -80,7 +129,7 @@ APP_VERSION = _read_version()
 # Importers with an auto-sync (`<kind>_sync_enabled` / `<kind>_sync_interval`).
 # Must match core.scheduler.SYNC_IMPORTERS.
 SYNC_KINDS: tuple[str, ...] = (
-    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense",
+    "proxmox", "unraid", "zigbee", "zwave", "unifi", "omada", "tailscale", "snmp", "opnsense", "portainer",
 )
 
 
@@ -225,6 +274,19 @@ class Settings(BaseSettings):
     proxmox_sync_include_network: bool = False
     proxmox_sync_enabled: bool = False
     proxmox_sync_interval: int = 3600  # seconds (floor 300 enforced on write)
+
+    # Portainer (read-only Docker inventory). Keys remain in .env only.
+    portainer_instances: list[PortainerInstance] = []
+    portainer_sync_enabled: bool = False
+    portainer_sync_interval: int = 3600
+
+    @field_validator("portainer_instances")
+    @classmethod
+    def _unique_portainer_names(cls, value: list[PortainerInstance]) -> list[PortainerInstance]:
+        names = [instance.name.casefold() for instance in value]
+        if len(names) != len(set(names)):
+            raise ValueError("PORTAINER_INSTANCES must use unique instance names")
+        return value
 
     # Unraid (Docker containers).
     unraid_api_key: str = ""
