@@ -57,7 +57,7 @@ def _inventory(*containers: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _fetched(*guests: dict, notice: str | None = None) -> tuple[list[dict], list[dict], str | None]:
-    """What fetch_unraid_inventory returns: nodes, edges and the VM notice."""
+    """What fetch_unraid_inventory returns: nodes, edges and the notice."""
     return (*_inventory(*guests), notice)
 
 
@@ -433,3 +433,30 @@ async def test_links_replaced_per_host_only(db_session) -> None:
         (other, "unraid-other-ct-x"),
         (HOST, _ct("plex")["ieee_address"]),
     }
+
+
+@pytest.mark.asyncio
+async def test_container_links_survive_a_sync_with_docker_off(db_session) -> None:
+    await _persist_pending_import(db_session, *_inventory(_ct("plex"), _vm("ubuntu"), _vm("old")))
+
+    nodes, edges = _inventory(_vm("ubuntu"))
+    nodes[0]["containers_read"] = False
+    await _persist_pending_import(db_session, nodes, edges)
+
+    links = (await db_session.execute(select(InventoryDeviceLink))).scalars().all()
+    assert sorted(link.target_ieee for link in links) == [
+        _ct("plex")["ieee_address"],
+        _vm("ubuntu")["ieee_address"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_links_to_removed_containers_go_when_docker_is_on(db_session) -> None:
+    await _persist_pending_import(db_session, *_inventory(_ct("plex"), _ct("old")))
+
+    nodes, edges = _inventory(_ct("plex"))
+    nodes[0]["containers_read"] = True
+    await _persist_pending_import(db_session, nodes, edges)
+
+    links = (await db_session.execute(select(InventoryDeviceLink))).scalars().all()
+    assert [link.target_ieee for link in links] == [_ct("plex")["ieee_address"]]
