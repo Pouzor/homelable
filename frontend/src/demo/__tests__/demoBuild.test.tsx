@@ -38,6 +38,12 @@ it('the sidebar shows the backend features but no logout, and opens Documentatio
   expect(useUiStore.getState().view).toBe('documentation')
 })
 
+it('the logo leads back to the website', async () => {
+  const { Logo } = await import('@/components/ui/Logo')
+  render(<Logo />)
+  expect(screen.getByRole('link', { name: 'Back to homelable.net' })).toHaveAttribute('href', '/')
+})
+
 it('the toolbar offers View, and explains link review and git sync', async () => {
   const { Toolbar } = await import('@/components/panels/Toolbar')
   const onViewOnly = vi.fn()
@@ -116,7 +122,8 @@ it('the inventory places a device on the canvas, linked to its neighbours', asyn
   render(<DeviceInventoryModal open onClose={noop} />)
 
   fireEvent.click(await screen.findByText('docker-01'))
-  fireEvent.click(await screen.findByRole('button', { name: /put in|add to canvas|approve/i }))
+  // By text: a role query walks the whole inventory, which timed out in CI.
+  fireEvent.click(await screen.findByText('Put in current Canvas'))
   await waitFor(() => expect(useCanvasStore.getState().nodes.some((n) => n.data.device_id === 'demo-docker')).toBe(true))
   const node = useCanvasStore.getState().nodes.find((n) => n.data.device_id === 'demo-docker')!
   expect(useCanvasStore.getState().edges.some((e) => e.source === 'net-sw-core' && e.target === node.id)).toBe(true)
