@@ -10,9 +10,11 @@ import { parseFrontmatter, tagsOf } from '@/documentation/frontmatter'
 import type { Doc, DocBacklink, DocCoverage, DocKind, DocRevision, DocSearchResult, DocumentSummary } from '@/documentation/types'
 import { collectWikiLinks, resolveWikiLink } from '@/documentation/wikilinks'
 import type { InventoryEntry } from '@/types'
-import { listDesigns, loadCanvas } from '@/utils/standaloneStorage'
+import { listDesigns } from '@/utils/standaloneStorage'
 import { generateUUID } from '@/utils/uuid'
-import { demoDeviceId, demoInventoryEntries } from '../inventory'
+import { DemoApiError } from '../errors'
+import { demoDeviceId } from '../inventory'
+import { demoDevices } from '../inventoryApi'
 import { demoDeviceContext } from '../seed'
 import { SEED_DOCS } from './content'
 import { nameOf, renderBlock, renderDeviceDocument, renderHomepage, renderLibraryDocument } from './templates'
@@ -23,15 +25,6 @@ const DAY = 86_400_000
 
 type Revision = DocRevision & { body: string }
 interface State { docs: Doc[]; revisions: Revision[] }
-
-/** Rejected by the adapter with the shape axios gives an HTTP error. */
-export class DemoApiError extends Error {
-  readonly response: { status: number; data: { detail: string } }
-  constructor(status: number, detail: string) {
-    super(detail)
-    this.response = { status, data: { detail } }
-  }
-}
 
 const now = () => new Date().toISOString()
 const today = () => now().slice(0, 10)
@@ -103,23 +96,6 @@ function write(state: State): void {
   }
 }
 
-/** The fictional inventory, plus what the visitor saved on the canvases. */
-export function demoDevices(): InventoryEntry[] {
-  const byId = new Map(demoInventoryEntries().map((d) => [d.id, d]))
-  for (const design of listDesigns()) {
-    for (const row of loadCanvas(design.id)?.devices ?? []) {
-      const known = byId.get(row.id)
-      byId.set(row.id, {
-        ...known, ...row,
-        services: row.services ?? known?.services ?? [],
-        // The canvas stamps its rows with the day it was first saved.
-        discovered_at: known?.discovered_at ?? row.discovered_at,
-      })
-    }
-  }
-  return [...byId.values()]
-}
-
 const linkable = () => demoDevices().map((d) => ({ id: d.id, label: nameOf(d) }))
 
 function summary(doc: Doc): DocumentSummary {
@@ -169,6 +145,18 @@ function subtree(docs: Doc[], id: string): Set<string> {
     }
   }
   return ids
+}
+
+/** Devices left the inventory: hand their page to `heir` when it has none, keep the others unattached. */
+export function unlinkDocs(deviceIds: string[], heir?: string): void {
+  const state = read()
+  let free = heir !== undefined && !state.docs.some((d) => d.device_id === heir)
+  for (const doc of state.docs) {
+    if (!doc.device_id || !deviceIds.includes(doc.device_id)) continue
+    doc.device_id = free && heir ? heir : null
+    free = false
+  }
+  write(state)
 }
 
 type Payload = Record<string, unknown>

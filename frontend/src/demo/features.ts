@@ -26,11 +26,6 @@ const FEATURES = {
     description: 'Lists every scan and import, with live progress, duration, devices found and errors. A running scan can be stopped from here.',
     docsHref: DEMO_LINKS.features,
   },
-  inventory: {
-    title: 'Device Inventory',
-    description: 'Holds every device found by a scan or an import. Search and filter them, merge duplicates, then approve the ones you want on a canvas or hide the rest.',
-    docsHref: DEMO_LINKS.features,
-  },
   'docs-export': {
     title: 'Export all',
     description: 'Downloads the whole documentation as a zip of Markdown files, folders included. In this demo, each page can still be downloaded on its own.',

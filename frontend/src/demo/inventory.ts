@@ -18,12 +18,19 @@ export interface DemoDevice {
   services?: ServiceInfo[]
   properties?: NodeProperty[]
   notes?: string
+  /** Inventory lifecycle; `approved`, so already in use, when left out. */
+  lifecycle?: 'pending' | 'hidden'
+  /** Days since it was found. */
+  age?: number
+  /** Nobody named it yet: the scan knows its hostname, or nothing at all. */
+  unnamed?: 'hostname' | 'nothing'
 }
 
 const web = (port: number, service_name: string, category: string): ServiceInfo => ({ port, protocol: 'tcp', service_name, category })
 const fact = (key: string, value: string): NodeProperty => ({ key, value, icon: null, visible: true })
 
-export const DEMO_DEVICES: readonly DemoDevice[] = [
+// Marked pure so that builds without the demo drop it.
+export const DEMO_DEVICES: readonly DemoDevice[] = /* @__PURE__ */ (() => [
   // Network
   { key: 'isp', label: 'Fiber ONT', type: 'isp', ip: '192.168.1.254', status: 'online', check: 'ping' },
   { key: 'fw', label: 'opnsense', type: 'firewall', ip: '192.168.1.1', os: 'OPNsense 26.7', vendor: 'Protectli', source: 'opnsense', status: 'online', check: 'https', services: [web(443, 'OPNsense', 'network')], notes: 'Routes the LAN and the IoT VLAN. WireGuard is on for remote access.' },
@@ -62,9 +69,16 @@ export const DEMO_DEVICES: readonly DemoDevice[] = [
   // In the rack only
   { key: 'patch', label: 'patch-house', type: 'generic', source: 'manual', status: 'unknown' },
   { key: 'pdu', label: 'pdu-main', type: 'generic', source: 'manual', status: 'unknown' },
-  // Not racked yet: left in the rack's tray for the visitor to mount
-  { key: 'spare', label: 'spare-server', type: 'server', ip: '192.168.1.45', vendor: 'Dell', status: 'unknown', check: 'ping' },
-]
+  // Waiting for the visitor in the inventory: to place, mount, merge or hide
+  { key: 'spare', label: 'spare-server', type: 'server', ip: '192.168.1.45', vendor: 'Dell', status: 'unknown', check: 'ping', lifecycle: 'pending', age: 6 },
+  { key: 'nas-ipmi', label: 'nas-ipmi', type: 'generic', ip: '192.168.1.24', vendor: 'Supermicro', status: 'online', services: [web(443, 'Supermicro IPMI', 'management')], lifecycle: 'pending', age: 2, unnamed: 'hostname' },
+  { key: 'phone', label: 'pixel-phone', type: 'mobile', ip: '192.168.1.120', vendor: 'Google', status: 'online', lifecycle: 'pending', age: 1, unnamed: 'hostname' },
+  { key: 'garden', label: 'esp-garden', type: 'iot', ip: '192.168.20.41', vendor: 'Espressif', status: 'online', services: [web(80, 'ESPHome', 'iot')], lifecycle: 'pending', age: 1, unnamed: 'hostname' },
+  { key: 'stranger', label: 'unknown', type: 'generic', ip: '192.168.1.133', status: 'online', lifecycle: 'pending', age: 0, unnamed: 'nothing' },
+  // Hidden on purpose
+  { key: 'guest-phone', label: 'guest-phone', type: 'mobile', ip: '192.168.1.140', status: 'offline', lifecycle: 'hidden', age: 30, unnamed: 'hostname' },
+  { key: 'guest-laptop', label: 'guest-laptop', type: 'laptop', ip: '192.168.1.141', status: 'offline', lifecycle: 'hidden', age: 30, unnamed: 'hostname' },
+])()
 
 export const demoDeviceId = (key: string): string => `demo-${key}`
 // Functions rather than module-level lookups, which would survive tree-shaking.
@@ -78,6 +92,8 @@ export function demoDevice(key: string): DemoDevice {
   return device
 }
 
+export const demoHostname = (d: DemoDevice): string => `${d.label.toLowerCase().replace(/ /g, '-')}.lan`
+
 /** Stable fake MAC, in the locally administered range. */
 export function demoMac(key: string): string {
   const index = DEMO_DEVICES.findIndex((d) => d.key === key)
@@ -85,25 +101,26 @@ export function demoMac(key: string): string {
   return `02:00:5e:${pair(index)}:${pair(index * 7 + 1)}:${pair(index * 13 + 2)}`
 }
 
-/** The inventory as the API would list it, for the Documentation section. */
-export function demoInventoryEntries(): InventoryEntry[] {
+/** The inventory as the API would list it. */
+export function demoInventoryEntries(now: number = Date.now()): InventoryEntry[] {
   return DEMO_DEVICES.map((d) => ({
     id: demoDeviceId(d.key),
-    label: d.label,
-    type: d.type,
+    label: d.unnamed ? null : d.label,
+    type: d.lifecycle ? null : d.type,
     suggested_type: d.type,
     ip: d.ip ?? null,
     mac: d.ip ? demoMac(d.key) : null,
-    hostname: d.ip ? `${d.label}.lan` : null,
+    hostname: d.ip && d.unnamed !== 'nothing' ? demoHostname(d) : null,
     os: d.os ?? null,
     vendor: d.vendor ?? null,
     services: d.services ?? [],
     properties: d.properties ?? [],
     notes: d.notes ?? null,
     check_method: d.check ?? null,
-    status: 'approved',
+    status: d.lifecycle ?? 'approved',
     status_live: d.status,
     discovery_source: d.source ?? 'arp',
-    discovered_at: '2026-03-14T09:00:00Z',
+    discovery_sources: [d.source ?? 'arp'],
+    discovered_at: new Date(now - (d.age ?? 230) * 86_400_000).toISOString(),
   }))
 }

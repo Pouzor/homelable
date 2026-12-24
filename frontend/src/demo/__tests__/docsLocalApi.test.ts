@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Doc, DocBacklink, DocCoverage, DocRevision, DocSearchResult, DocumentSummary } from '@/documentation/types'
 import { collectWikiLinks, resolveWikiLink } from '@/documentation/wikilinks'
-import { loadCanvas, saveCanvas } from '@/utils/standaloneStorage'
-import { demoDevices, handleDocs } from '../docs/localApi'
+import { handleDocs, unlinkDocs } from '../docs/localApi'
 import { SEED_DOCS } from '../docs/content'
 import { DEMO_DEVICES, isDemoDevice } from '../inventory'
 import { DEMO_DESIGN_IDS, seedDemo } from '../seed'
@@ -105,20 +104,15 @@ it('finds text, backlinks, coverage and blocks', () => {
   expect(hits[0].snippet.toLowerCase()).toContain('wireguard')
   const links = handleDocs('GET', '/documents/demo-doc-nas/backlinks') as DocBacklink[]
   expect(links.map((l) => l.doc_id)).toEqual(expect.arrayContaining(['demo-doc-home', 'demo-doc-nasfull']))
-  expect(handleDocs('GET', '/documents/coverage')).toMatchObject({ devices: DEMO_DEVICES.length, documented: 4 } satisfies Partial<DocCoverage>)
+  expect(handleDocs('GET', '/documents/coverage')).toMatchObject({ devices: DEMO_DEVICES.filter((d) => d.lifecycle !== 'hidden').length, documented: 4 } satisfies Partial<DocCoverage>)
   expect(handleDocs('GET', '/documents/blocks', { block: 'hardware', device_id: 'demo-pve1' })).toMatchObject({ markdown: expect.stringContaining('64 GB') })
 })
 
-it('knows the devices and changes the visitor saved on a canvas', () => {
-  const canvas = loadCanvas(DEMO_DESIGN_IDS.network)!
-  const nas = canvas.nodes.find((n) => n.data.device_id === 'demo-nas')!
-  nas.data.label = 'my-nas'
-  canvas.nodes.push({ id: 'mine', type: 'server', position: { x: 0, y: 0 }, data: { label: 'mine', type: 'server', device_id: 'mine', status: 'unknown', services: [] } })
-  saveCanvas(DEMO_DESIGN_IDS.network, canvas)
-  saveCanvas(DEMO_DESIGN_IDS.radial, { nodes: [], edges: [] })
-  const byId = new Map(demoDevices().map((d) => [d.id, d]))
-  expect(byId.get('demo-nas')).toMatchObject({ label: 'my-nas', vendor: 'Supermicro', discovered_at: '2026-03-14T09:00:00Z' })
-  expect(byId.get('mine')?.label).toBe('mine')
+it('keeps the page of a removed device, and hands it over in a merge', () => {
+  unlinkDocs(['demo-nas'], 'demo-ups')
+  expect(get('demo-doc-nas').device_id).toBe('demo-ups')
+  unlinkDocs(['demo-pve1'], 'demo-ups')
+  expect(get('demo-doc-pve1').device_id).toBeNull()
 })
 
 it('still works when the browser refuses to store', () => {

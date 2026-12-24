@@ -1,13 +1,13 @@
 /** The three canvases a visitor of the live demo starts with. */
 import type { Edge, Node } from '@xyflow/react'
-import { getFaceplate } from '@/rack/faceplates'
+import { getFaceplate, suggestFaceplate } from '@/rack/faceplates'
 import { CABLE_COLORS, DEFAULT_RACK_STYLE } from '@/rack/rackDefaults'
-import type { Cable, CableType, Design, EdgeData, EdgeType, InventoryDevice, NodeData, RackDevice } from '@/types'
+import type { Cable, CableType, Design, EdgeData, EdgeType, InventoryDevice, InventoryEntry, NodeData, RackDevice } from '@/types'
 import { applyDagreLayout } from '@/utils/layout'
 import { buildLegendNode, buildTextNode, buildZoneNode } from '@/utils/canvasNodeFactories'
 import type { DeviceContext } from './docs/templates'
 import * as storage from '@/utils/standaloneStorage'
-import { DEMO_DEVICES, demoDevice, demoDeviceId, demoMac } from './inventory'
+import { DEMO_DEVICES, demoDevice, demoDeviceId, demoHostname, demoInventoryEntries, demoMac } from './inventory'
 
 /** Fixed, so the site can link straight to one: `/demo/?design=demo-rack`. */
 export const DEMO_DESIGN_IDS = { network: 'demo-network', radial: 'demo-radial', rack: 'demo-rack' } as const
@@ -61,7 +61,7 @@ function deviceNode(canvas: string, key: string, position: Point, data: Partial<
       device_id: demoDeviceId(key),
       status: device.status,
       services: device.services ?? [],
-      ...(device.ip ? { ip: device.ip, hostname: `${device.label}.lan`, mac: demoMac(key) } : {}),
+      ...(device.ip ? { ip: device.ip, hostname: demoHostname(device), mac: demoMac(key) } : {}),
       ...(device.os ? { os: device.os } : {}),
       ...(device.check ? { check_method: device.check } : {}),
       ...(device.properties ? { properties: device.properties } : {}),
@@ -193,27 +193,31 @@ const UNRACKED: Record<string, string> = { 'sw-lab': 'switch-8', spare: 'server-
 const rackStatus = (status: string): InventoryDevice['status'] =>
   status === 'online' || status === 'offline' ? status : 'unknown'
 
+/** An inventory row as the rack canvas sees it. */
+export function toRackItem(row: InventoryEntry): InventoryDevice {
+  const plate = MOUNTS.find((m) => demoDeviceId(m.key) === row.id)?.plate
+    ?? Object.entries(UNRACKED).find(([key]) => demoDeviceId(key) === row.id)?.[1]
+  const type = row.type ?? row.suggested_type
+  return {
+    id: row.id,
+    label: row.label ?? row.hostname ?? row.ip ?? 'device',
+    type,
+    discoverySource: row.discovery_source ?? null,
+    ip: row.ip, mac: row.mac, hostname: row.hostname, os: row.os,
+    services: row.services.map((s) => ({ port: s.port ?? null, name: s.service_name })),
+    status: rackStatus(row.status_live ?? 'unknown'),
+    nodeId: null,
+    racked: MOUNTS.some((m) => demoDeviceId(m.key) === row.id),
+    suggestedFaceplateId: plate ?? suggestFaceplate(type),
+  }
+}
+
+/** `LINKS`, between inventory rows. */
+export const demoLinks = () => LINKS.map(([from, to, type, extra]) => ({ from: demoDeviceId(from), to: demoDeviceId(to), type, label: extra?.label, vlan_id: extra?.vlan_id }))
+
 export function demoRackCanvas(): storage.StandaloneRackCanvas {
-  const plates = { ...Object.fromEntries(MOUNTS.map((m) => [m.key, m.plate])), ...UNRACKED }
-  const inventoryKeys = Object.keys(plates).filter((key) => DEMO_DEVICES.some((d) => d.key === key))
-  const mounted = new Set(MOUNTS.map((m) => m.key))
-  const inventory: InventoryDevice[] = inventoryKeys.map((key) => {
-    const device = demoDevice(key)
-    return {
-      id: demoDeviceId(key),
-      label: device.label,
-      type: device.type,
-      ip: device.ip ?? null,
-      mac: device.ip ? demoMac(key) : null,
-      hostname: device.ip ? `${device.label}.lan` : null,
-      os: device.os ?? null,
-      services: (device.services ?? []).map((s) => ({ port: s.port ?? null, name: s.service_name })),
-      status: rackStatus(device.status),
-      nodeId: null,
-      racked: mounted.has(key),
-      suggestedFaceplateId: plates[key],
-    }
-  })
+  const keys = [...MOUNTS.map((m) => m.key), ...Object.keys(UNRACKED)]
+  const inventory = demoInventoryEntries().filter((d) => keys.some((key) => demoDeviceId(key) === d.id)).map(toRackItem)
 
   const devices: RackDevice[] = MOUNTS.map((mount) => {
     const plate = getFaceplate(mount.plate)

@@ -151,7 +151,7 @@ export const STEPS: TourStep[] = [
 ]
 
 /** Backend-only steps the live demo keeps: they point at a button it shows. */
-const DEMO_STEPS = new Set(['scan', 'docs', 'docs-write', 'docs-devices', 'imports'])
+const DEMO_STEPS = new Set(['scan', 'inventory', 'docs', 'docs-write', 'docs-devices', 'imports'])
 
 /**
  * Steps for the current build — backend-only steps are dropped in standalone.

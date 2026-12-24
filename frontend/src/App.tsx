@@ -129,7 +129,6 @@ export default function App() {
   const [inventoryModalStatus, setInventoryModalStatus] = useState<'pending' | 'hidden'>('pending')
   const [inventoryHighlightId, setInventoryHighlightId] = useState<string | undefined>(undefined)
   const openInventoryModal = useCallback((deviceId?: string, status: 'pending' | 'hidden' = 'pending') => {
-    if (DEMO) { showDemoNotice('inventory'); return }
     setInventoryHighlightId(undefined)
     setInventoryModalStatus(status)
     setInventoryModalOpen(true)
@@ -934,7 +933,7 @@ export default function App() {
           open={inventoryModalOpen}
           onClose={() => setInventoryModalOpen(false)}
           onOpenDocumentation={
-            STANDALONE
+            STANDALONE && !DEMO
               ? undefined
               : (deviceId, label) => {
                   setInventoryModalOpen(false)
@@ -943,7 +942,7 @@ export default function App() {
           }
           highlightId={inventoryHighlightId}
           initialStatus={inventoryModalStatus}
-          demoDevices={tourInventoryDemo ? DEMO_INVENTORY_DEVICES : undefined}
+          demoDevices={tourInventoryDemo && !DEMO ? DEMO_INVENTORY_DEVICES : undefined}
         />
 
         <ExportModal
