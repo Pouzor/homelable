@@ -1,7 +1,21 @@
+import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios'
+import { demoDevices, handleDocs } from './docs/localApi'
+
+/** What the demo can answer on its own; undefined for everything else. */
+function answer(method: string, path: string, params?: Record<string, unknown>, data?: Record<string, unknown>): unknown {
+  if (method === 'GET' && path === '/scan/pending') return demoDevices()
+  if (method === 'GET' && path === '/scan/config') return { ranges: ['192.168.1.0/24', '192.168.20.0/24'] }
+  return handleDocs(method, path, params, data)
+}
+
 /**
  * Axios adapter of the demo build: there is no backend, so no request may leave
- * the browser. Callers get the same rejection as with an unreachable server.
+ * the browser. The documentation is served locally; any other call is rejected,
+ * as with an unreachable server.
  */
-export function demoAdapter(): Promise<never> {
-  return Promise.reject(new Error('The live demo has no backend'))
+export async function demoAdapter(config: InternalAxiosRequestConfig): Promise<AxiosResponse> {
+  const body: unknown = typeof config.data === 'string' ? JSON.parse(config.data) : undefined
+  const data = answer((config.method ?? 'get').toUpperCase(), config.url ?? '', config.params, body as Record<string, unknown> | undefined)
+  if (data === undefined) throw new Error('The live demo has no backend')
+  return { data, status: 200, statusText: 'OK', headers: {}, config }
 }

@@ -31,9 +31,14 @@ const FEATURES = {
     description: 'Holds every device found by a scan or an import. Search and filter them, merge duplicates, then approve the ones you want on a canvas or hide the rest.',
     docsHref: DEMO_LINKS.features,
   },
-  documentation: {
-    title: 'Documentation',
-    description: 'A Markdown wiki next to your canvases: one page per device, generated from its facts, plus runbooks, templates, links between pages and version history.',
+  'docs-export': {
+    title: 'Export all',
+    description: 'Downloads the whole documentation as a zip of Markdown files, folders included. In this demo, each page can still be downloaded on its own.',
+    docsHref: `${REPO}/docs/documentation.md`,
+  },
+  'docs-upload': {
+    title: 'Images and PDFs',
+    description: 'Drop, paste or pick a file while editing, and it is stored on your server and inserted in the page.',
     docsHref: `${REPO}/docs/documentation.md`,
   },
   'link-review': {

@@ -20,7 +20,7 @@ afterEach(() => {
 const currentNotice = async () => (await import('../store')).useDemoNoticeStore.getState().feature
 const noop = () => {}
 
-it('the sidebar shows the backend features but no logout, and explains Documentation', async () => {
+it('the sidebar shows the backend features but no logout, and opens Documentation', async () => {
   const { Sidebar } = await import('@/components/panels/Sidebar')
   render(
     <Sidebar
@@ -33,9 +33,9 @@ it('the sidebar shows the backend features but no logout, and explains Documenta
   }
   expect(screen.queryByText('Logout')).not.toBeInTheDocument()
   fireEvent.click(screen.getByText('Documentation'))
-  expect(await currentNotice()).toBe('documentation')
+  expect(await currentNotice()).toBeNull()
   const { useUiStore } = await import('@/stores/uiStore')
-  expect(useUiStore.getState().view).toBe('canvas')
+  expect(useUiStore.getState().view).toBe('documentation')
 })
 
 it('the toolbar offers View, and explains link review and git sync', async () => {
@@ -62,8 +62,11 @@ it('the rack toolbar explains Import links', async () => {
   expect(await currentNotice()).toBe('rack-import-links')
 })
 
-it('no API client can send a request', async () => {
-  const { authApi, liveviewApi, scanApi } = await import('@/api/client')
+it('answers the documentation itself and rejects any other request', async () => {
+  const { authApi, documentsApi, liveviewApi, scanApi } = await import('@/api/client')
+  expect((await documentsApi.list()).data.length).toBeGreaterThan(5)
+  await expect(documentsApi.get('nope')).rejects.toMatchObject({ response: { status: 404 } })
+  await expect(documentsApi.export()).rejects.toThrow()
   await expect(scanApi.trigger()).rejects.toThrow('no backend')
   await expect(authApi.config()).rejects.toThrow('no backend')
   await expect(liveviewApi.load('key')).rejects.toThrow('no backend')
@@ -84,7 +87,16 @@ it('the tour keeps the steps it can show, without opening what it cannot run', a
   const byId = new Map(getSteps(true, true).map((s) => [s.id, s]))
   expect(byId.get('scan')?.action).toBeUndefined()
   expect(byId.get('scan')?.anchor).toBeDefined()
+  expect(byId.get('docs-write')?.action).toBe('openDocumentation')
   expect(byId.get('imports')?.action).toBe('openImportPicker')
   expect(byId.has('inventory')).toBe(false)
   expect(byId.get('style')?.action).toBe('openStyle')
+})
+
+it('the documentation store opens the homepage, and a device page from the canvas', async () => {
+  const { useDocsStore } = await import('@/documentation/store')
+  expect(await useDocsStore.getState().openHome()).toBe(true)
+  expect(useDocsStore.getState().openDoc?.title).toBe('Home')
+  expect(await useDocsStore.getState().openForDevice('demo-jellyfin', 'jellyfin')).toBe(true)
+  expect(useDocsStore.getState().openDoc?.body).toContain('| IP | 192.168.1.64 |')
 })

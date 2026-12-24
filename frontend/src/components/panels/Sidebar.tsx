@@ -19,7 +19,6 @@ import { toast } from 'sonner'
 import { useLatestRelease } from '@/hooks/useLatestRelease'
 import { useScanRunning } from '@/hooks/useScanRunning'
 import { DEMO } from '@/demo/mode'
-import { showDemoNotice } from '@/demo/store'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 // The live demo shows the backend features too, and explains them on click.
@@ -303,7 +302,6 @@ export function Sidebar({ onAddNode, onAddGroupRect, onAddText, onAddLegend, onS
             collapsed={collapsed}
             active={view === 'documentation'}
             onClick={() => {
-              if (DEMO) { showDemoNotice('documentation'); return }
               setView('documentation')
               // Lands on the homepage, unless the open document has unsaved edits.
               void useDocsStore.getState().openHome()

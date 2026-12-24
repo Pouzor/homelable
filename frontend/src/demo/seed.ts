@@ -5,6 +5,7 @@ import { CABLE_COLORS, DEFAULT_RACK_STYLE } from '@/rack/rackDefaults'
 import type { Cable, CableType, Design, EdgeData, EdgeType, InventoryDevice, NodeData, RackDevice } from '@/types'
 import { applyDagreLayout } from '@/utils/layout'
 import { buildLegendNode, buildTextNode, buildZoneNode } from '@/utils/canvasNodeFactories'
+import type { DeviceContext } from './docs/templates'
 import * as storage from '@/utils/standaloneStorage'
 import { DEMO_DEVICES, demoDevice, demoDeviceId, demoMac } from './inventory'
 
@@ -12,6 +13,9 @@ import { DEMO_DEVICES, demoDevice, demoDeviceId, demoMac } from './inventory'
 export const DEMO_DESIGN_IDS = { network: 'demo-network', radial: 'demo-radial', rack: 'demo-rack' } as const
 
 type Point = { x: number; y: number }
+
+const IOT_ZONE = 'IoT - VLAN 20'
+const IOT_KEYS = ['tv', 'cam-door', 'cam-garage']
 
 /** Who is plugged into what. A canvas draws the links whose two ends it shows. */
 const LINKS: [from: string, to: string, type: EdgeType, extra?: Partial<EdgeData>][] = [
@@ -99,7 +103,7 @@ export function demoNetworkCanvas(): storage.StandaloneCanvas {
   const at = (x: number, y: number): Point => ({ x, y })
   const iotZone = {
     ...buildZoneNode('net-zone-iot', {
-      label: 'IoT - VLAN 20', description: 'Isolated from the LAN: only Home Assistant may reach it.',
+      label: IOT_ZONE, description: 'Isolated from the LAN: only Home Assistant may reach it.',
       font: 'inter', text_color: '#e6edf3', text_position: 'top-left', text_size: 12, label_position: 'inside',
       border_color: '#a855f7', border_style: 'dashed', border_width: 2, background_color: '#a855f70d', z_order: 1,
     }, at(1180, 580)),
@@ -123,9 +127,11 @@ export function demoNetworkCanvas(): storage.StandaloneCanvas {
     deviceNode('net', 'ai', at(850, 610)),
     deviceNode('net', 'desktop', at(1000, 610)),
     deviceNode('net', 'ap-living', at(1380, 420)),
-    deviceNode('net', 'tv', at(1200, 640)),
-    deviceNode('net', 'cam-door', at(1380, 640)),
-    deviceNode('net', 'cam-garage', at(1560, 640)),
+    ...IOT_KEYS.map((key, i) => ({
+      ...deviceNode('net', key, at(20 + i * 180, 60), { parent_id: iotZone.id }),
+      parentId: iotZone.id,
+      extent: 'parent' as const,
+    })),
     buildLegendNode('net-legend', { title: 'Legend', auto: true, columns: 2 }, at(1300, 0)),
   ]
   return { nodes, edges: linksBetween('net', nodes), theme_id: 'default', custom_style: null }
@@ -243,6 +249,18 @@ export function demoRackCanvas(): storage.StandaloneRackCanvas {
       numbering: 'bottom-up', style: { ...DEFAULT_RACK_STYLE }, position: { x: 120, y: 60 },
     }],
     devices, cables, inventory,
+  }
+}
+
+/** Where a device sits and what it is plugged into, as its document prints it. */
+export function demoDeviceContext(deviceId: string): DeviceContext {
+  const key = DEMO_DEVICES.find((d) => demoDeviceId(d.key) === deviceId)?.key
+  const mount = MOUNTS.find((m) => m.key === key)
+  const top = mount ? mount.u + getFaceplate(mount.plate).uHeight - 1 : 0
+  return {
+    connections: LINKS.flatMap(([from, to]) => (from === key ? [to] : to === key ? [from] : [])).map((k) => demoDevice(k).label),
+    ...(mount ? { rack: `Rack **Main rack**, U${mount.u}${top > mount.u ? `–U${top}` : ''}` } : {}),
+    ...(key && IOT_KEYS.includes(key) ? { zone: IOT_ZONE } : {}),
   }
 }
 

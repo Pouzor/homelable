@@ -243,8 +243,8 @@ export default function App() {
   useDocsUrlSync({
     view: appView,
     openDocId,
-    ready: isAuthenticated,
-    enabled: !STANDALONE,
+    ready: isAuthenticated || DEMO,
+    enabled: !STANDALONE || DEMO,
     onRestore: restoreDocsUrl,
   })
 
@@ -253,7 +253,6 @@ export default function App() {
   // there is none, exactly as picking the device in its tree would.
   const openDocumentationFor = useCallback(
     async (deviceId: string, label: string) => {
-      if (DEMO) { showDemoNotice('documentation'); return }
       setAppView('documentation')
       const ok = await useDocsStore.getState().openForDevice(deviceId, label)
       if (!ok) toast.error('Could not open the documentation for that device')
@@ -882,7 +881,7 @@ export default function App() {
           onClose={() => setSearchOpen(false)}
           onOpenInventory={(deviceId) => openInventoryModal(deviceId)}
           onOpenDocument={
-            STANDALONE
+            STANDALONE && !DEMO
               ? undefined
               : (docId) => {
                   setAppView('documentation')

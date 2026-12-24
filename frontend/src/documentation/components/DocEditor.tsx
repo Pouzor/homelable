@@ -3,6 +3,8 @@ import { Bold, Italic, Link2, List, ListChecks, Save, Table, X } from 'lucide-re
 import { toast } from 'sonner'
 
 import { documentsApi, mediaApi } from '@/api/client'
+import { DEMO } from '@/demo/mode'
+import { showDemoNotice } from '@/demo/store'
 import { caretPoint, placeMenu, type CaretPoint, type Placement } from '@/documentation/caret'
 import { useDocHistory } from '@/documentation/history'
 import { IMAGE_TYPES, LINKED_TYPES, SUPPORTED_LABEL, isSupportedMedia, mediaMarkdown, uploadError } from '@/documentation/media'
@@ -114,6 +116,7 @@ export function DocEditor({
     // file dialog, and the picked file lands at the caret once it is uploaded.
     // One input serves both, narrowed to what the command is for.
     const pick = (types: string[]) => () => {
+      if (DEMO) { showDemoNotice('docs-upload'); return '' }
       const input = fileInput.current
       if (input) {
         input.accept = types.join(',')
@@ -210,6 +213,7 @@ export function DocEditor({
 
   /** Upload `files` and write their markdown at the caret. */
   const uploadFiles = useCallback(async (files: File[]) => {
+    if (DEMO) { showDemoNotice('docs-upload'); return }
     const accepted = files.filter(isSupportedMedia)
     if (accepted.length < files.length) toast.error(`Only ${SUPPORTED_LABEL} can go in a document`)
     if (accepted.length === 0) return
