@@ -244,6 +244,8 @@ def test_no_service_without_a_usable_web_ui() -> None:
 def test_malformed_payload_raises() -> None:
     with pytest.raises(ValueError):
         svc._parse_inventory({"info": None, "docker": {}})
+    with pytest.raises(ValueError):
+        svc._parse_inventory({**_payload([]), "docker": []})
 
 
 def test_unauthenticated_graphql_error_is_auth_error() -> None:
@@ -401,3 +403,42 @@ async def test_host_network_field_error_still_imports(monkeypatch: pytest.Monkey
     assert by_label["plex"]["ip"] is None and by_label["plex"]["ports"] == []
     assert by_label["redis"]["ports"] == ["10.1.1.231:6379"]
     assert len(edges) == 2
+
+
+# #702: with Docker turned off, the API nulls the whole ``docker`` object.
+DOCKER_OFF = {
+    "errors": [{
+        "message": "Docker socket unavailable.",
+        "path": ["docker", "networks"],
+        "extensions": {"code": "INTERNAL_SERVER_ERROR"},
+    }],
+    "data": {**_payload([]), "docker": None},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("vm_response", "types", "vm_notice"),
+    [
+        ({"data": {"vms": {"domains": VMS}}}, ["docker_host", "vm", "vm"], False),
+        (FORBIDDEN, ["docker_host"], True),
+    ],
+)
+async def test_docker_off_still_imports_the_rest(
+    monkeypatch: pytest.MonkeyPatch, vm_response: dict, types: list[str], vm_notice: bool
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=vm_response if "vms" in request.read().decode() else DOCKER_OFF)
+
+    monkeypatch.setattr(
+        svc,
+        "_client",
+        lambda host, port, api_key, verify_tls, use_https: httpx.AsyncClient(
+            base_url=f"http://{host}:{port}", transport=httpx.MockTransport(handler)
+        ),
+    )
+    nodes, edges, notice = await svc.fetch_unraid_inventory("h", 80, "k")
+    assert [n["type"] for n in nodes] == types
+    assert len(edges) == len(types) - 1
+    assert notice is not None and notice.startswith("Containers were not imported")
+    assert ("turned off? VMs were not imported" in notice) is vm_notice
