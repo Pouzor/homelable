@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:demo": "tsc -b && VITE_STANDALONE=true VITE_DEMO=true VITE_BASE_PATH=/demo/ vite build --outDir dist-demo --emptyOutDir",
     "lint": "eslint .",
     "typecheck": "tsc -b",
     "test": "vitest run",

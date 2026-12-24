@@ -15,6 +15,8 @@ import { useRackPalette } from '@/rack/rackTheme'
 import { loadNetworkLinks } from '@/rack/networkLinks'
 import { useDesignStore } from '@/stores/designStore'
 import type { CableVisibility } from '@/types'
+import { DEMO } from '@/demo/mode'
+import { showDemoNotice } from '@/demo/store'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -48,6 +50,7 @@ export function RackToolbarActions() {
   const [importing, setImporting] = useState(false)
 
   async function handleImport() {
+    if (DEMO) { showDemoNotice('rack-import-links'); return }
     setImporting(true)
     try {
       const hints = STANDALONE ? [] : await loadNetworkLinks(designs)
@@ -134,7 +137,7 @@ export function RackToolbarActions() {
         <Tag size={14} /> Labels
       </Button>
 
-      {!STANDALONE && (
+      {(!STANDALONE || DEMO) && (
         <Button
           size="sm"
           variant="ghost"

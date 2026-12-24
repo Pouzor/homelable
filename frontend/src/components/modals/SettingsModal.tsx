@@ -5,6 +5,8 @@ import { settingsApi } from '@/api/client'
 import { useCanvasStore } from '@/stores/canvasStore'
 import { useWalkthroughStore } from '@/stores/walkthroughStore'
 import { toast } from 'sonner'
+import { DEMO } from '@/demo/mode'
+import { DemoInlineNote } from '@/demo/DemoInlineNote'
 import { GitSyncSettings } from './GitSyncSettings'
 import { AutoSyncSection, SyncOption } from './settings/AutoSyncSection'
 import { useAutoSync } from './settings/useAutoSync'
@@ -347,6 +349,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
           <div className={COLUMN} data-settings-column="home">
           {/* Git sync — reads GIT_SYNC_* and runs a push; nothing to save. */}
           {!STANDALONE && <GitSyncSettings />}
+          {DEMO && <div><DemoInlineNote features={['status-checks', 'auto-sync', 'git-sync']} /></div>}
 
           {/* Importer auto-sync. Each renders once its config has loaded. */}
           <AutoSyncSection

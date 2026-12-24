@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { useWalkthroughStore } from '@/stores/walkthroughStore'
 import { useWalkthroughActions } from './actions'
 import { getSteps, type StepPlacement } from './steps'
+import { DEMO } from '@/demo/mode'
 import './walkthrough.css'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
@@ -56,7 +57,7 @@ function dialogCardPosition(rect: DOMRect): { left: number; top: number } {
 export function WalkthroughOverlay() {
   const { isActive, stepIndex, total, setTotal, next, prev, skip } = useWalkthroughStore()
   const actions = useWalkthroughActions()
-  const steps = useMemo(() => getSteps(STANDALONE), [])
+  const steps = useMemo(() => getSteps(STANDALONE, DEMO), [])
   const step = steps[stepIndex]
 
   // anchorRect: the element the step rings (sidebar/toolbar button). dialogRect:

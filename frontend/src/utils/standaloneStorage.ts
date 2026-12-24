@@ -198,7 +198,7 @@ export function listDesigns(): Design[] {
   return readJSON<Design[]>(DESIGNS_KEY) ?? []
 }
 
-function writeDesigns(designs: Design[]): void {
+export function writeDesigns(designs: Design[]): void {
   localStorage.setItem(DESIGNS_KEY, JSON.stringify(designs))
 }
 

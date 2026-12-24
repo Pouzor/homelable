@@ -84,6 +84,9 @@ import {
 import { nodeEditEffects } from '@/utils/nodeEditEffects'
 import { openLiveView } from '@/utils/liveViewLink'
 import { SecurityWarningBanner } from '@/components/common/SecurityWarningBanner'
+import { DEMO } from '@/demo/mode'
+import { DemoBanner } from '@/demo/DemoBanner'
+import { showDemoNotice } from '@/demo/store'
 
 const STANDALONE = import.meta.env.VITE_STANDALONE === 'true'
 
@@ -126,6 +129,7 @@ export default function App() {
   const [inventoryModalStatus, setInventoryModalStatus] = useState<'pending' | 'hidden'>('pending')
   const [inventoryHighlightId, setInventoryHighlightId] = useState<string | undefined>(undefined)
   const openInventoryModal = useCallback((deviceId?: string, status: 'pending' | 'hidden' = 'pending') => {
+    if (DEMO) { showDemoNotice('inventory'); return }
     setInventoryHighlightId(undefined)
     setInventoryModalStatus(status)
     setInventoryModalOpen(true)
@@ -162,6 +166,7 @@ export default function App() {
    *  it is a menu, not a step the user has to come back through. */
   const openImportSource = useCallback((source: ImportSourceKey) => {
     setImportPickerOpen(false)
+    if (DEMO) { showDemoNotice(`import-${source}`); return }
     setOpenImporter(source)
   }, [])
 
@@ -248,6 +253,7 @@ export default function App() {
   // there is none, exactly as picking the device in its tree would.
   const openDocumentationFor = useCallback(
     async (deviceId: string, label: string) => {
+      if (DEMO) { showDemoNotice('documentation'); return }
       setAppView('documentation')
       const ok = await useDocsStore.getState().openForDevice(deviceId, label)
       if (!ok) toast.error('Could not open the documentation for that device')
@@ -532,15 +538,16 @@ export default function App() {
             onAddGroupRect={() => setAddGroupRectOpen(true)}
             onAddText={() => setAddTextOpen(true)}
             onAddLegend={handleAddLegend}
-            onScan={() => setScanConfigOpen(true)}
+            onScan={() => (DEMO ? showDemoNotice('scan') : setScanConfigOpen(true))}
             onOpenImports={() => setImportPickerOpen(true)}
             onSave={handleSave}
             onOpenSettings={() => setSettingsOpen(true)}
-            onOpenHistory={() => setScanHistoryOpen(true)}
+            onOpenHistory={() => (DEMO ? showDemoNotice('scan-history') : setScanHistoryOpen(true))}
             onOpenInventory={openInventoryModal}
           />
           <div className="flex flex-col flex-1 min-w-0">
             {!STANDALONE && <SecurityWarningBanner />}
+            {DEMO && <DemoBanner />}
             {loadError && (
               <div
                 role="alert"
@@ -608,9 +615,9 @@ export default function App() {
                       onEdit={handleEditNode}
                       // Standalone has no Device Inventory to open (ADR-001 style
                       // gate: the whole scan surface is backend-only).
-                      onOpenInventory={STANDALONE ? undefined : (deviceId) => openInventoryModal(deviceId)}
+                      onOpenInventory={STANDALONE && !DEMO ? undefined : (deviceId) => openInventoryModal(deviceId)}
                       onOpenDocumentation={
-                        STANDALONE
+                        STANDALONE && !DEMO
                           ? undefined
                           : (deviceId, label) => void openDocumentationFor(deviceId, label)
                       }
@@ -690,7 +697,7 @@ export default function App() {
           />
         )}
 
-        {!STANDALONE && (
+        {(!STANDALONE || DEMO) && (
           <ImportSourceModal
             open={importPickerOpen}
             onClose={() => setImportPickerOpen(false)}

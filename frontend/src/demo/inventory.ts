@@ -1,0 +1,83 @@
+/**
+ * The fictional homelab of the live demo. One inventory, drawn on the three demo
+ * canvases (`seed.ts`): a device keeps its id, address and services on each.
+ */
+import type { CheckMethod, NodeProperty, NodeStatus, NodeType, ServiceInfo } from '@/types'
+
+export interface DemoDevice {
+  key: string
+  label: string
+  type: NodeType
+  ip?: string
+  os?: string
+  status: NodeStatus
+  check?: CheckMethod
+  services?: ServiceInfo[]
+  properties?: NodeProperty[]
+  notes?: string
+}
+
+const web = (port: number, service_name: string, category: string): ServiceInfo => ({ port, protocol: 'tcp', service_name, category })
+const fact = (key: string, value: string): NodeProperty => ({ key, value, icon: null, visible: true })
+
+export const DEMO_DEVICES: readonly DemoDevice[] = [
+  // Network
+  { key: 'isp', label: 'Fiber ONT', type: 'isp', ip: '192.168.1.254', status: 'online', check: 'ping' },
+  { key: 'fw', label: 'opnsense', type: 'firewall', ip: '192.168.1.1', os: 'OPNsense 26.7', status: 'online', check: 'https', services: [web(443, 'OPNsense', 'network')], notes: 'Routes the LAN and the IoT VLAN. WireGuard is on for remote access.' },
+  { key: 'sw-core', label: 'sw-core-24', type: 'switch', ip: '192.168.1.2', status: 'online', check: 'ping', properties: [fact('Uplink', '10G SFP+')] },
+  { key: 'sw-lab', label: 'sw-lab-8', type: 'switch', ip: '192.168.1.3', status: 'online', check: 'ping' },
+  { key: 'ap-living', label: 'ap-living', type: 'ap', ip: '192.168.1.5', status: 'online', check: 'ping' },
+  { key: 'ap-office', label: 'ap-office', type: 'ap', ip: '192.168.1.6', status: 'online', check: 'ping' },
+  // Compute and storage
+  { key: 'pve1', label: 'pve-01', type: 'proxmox', ip: '192.168.1.10', os: 'Proxmox VE 9', status: 'online', check: 'https', services: [web(8006, 'Proxmox VE', 'hypervisor')], properties: [fact('CPU', '16 cores'), fact('RAM', '64 GB')] },
+  { key: 'pve2', label: 'pve-02', type: 'proxmox', ip: '192.168.1.11', os: 'Proxmox VE 9', status: 'online', check: 'https', services: [web(8006, 'Proxmox VE', 'hypervisor')], properties: [fact('CPU', '8 cores'), fact('RAM', '32 GB')] },
+  { key: 'nas', label: 'nas-truenas', type: 'nas', ip: '192.168.1.20', os: 'TrueNAS SCALE', status: 'online', check: 'https', services: [web(443, 'TrueNAS', 'nas'), web(445, 'SMB', 'nas')], properties: [fact('Pool', '4 x 12 TB RAIDZ1')] },
+  { key: 'docker', label: 'docker-01', type: 'docker_host', ip: '192.168.1.21', os: 'Debian 13', status: 'online', check: 'ssh', services: [web(9443, 'Portainer', 'containers')] },
+  { key: 'ai', label: 'ai-box', type: 'ai_server', ip: '192.168.1.40', os: 'Ubuntu 26.04', status: 'online', check: 'http', services: [web(11434, 'Ollama', 'ai')] },
+  { key: 'dns', label: 'pi-dns', type: 'server', ip: '192.168.1.31', os: 'Raspberry Pi OS', status: 'online', check: 'http', services: [web(80, 'Pi-hole', 'network')] },
+  { key: 'backup', label: 'pi-backup', type: 'server', ip: '192.168.1.32', os: 'Raspberry Pi OS', status: 'offline', check: 'ping', notes: 'Powered on at night only, for the off-site backup.' },
+  { key: 'ups', label: 'ups-rack', type: 'ups', ip: '192.168.1.50', status: 'online', check: 'ping' },
+  // Guests and containers
+  { key: 'ha', label: 'home-assistant', type: 'vm', ip: '192.168.1.60', status: 'online', check: 'http', services: [web(8123, 'Home Assistant', 'automation')] },
+  { key: 'k3s', label: 'k3s-node', type: 'vm', ip: '192.168.1.61', status: 'online', check: 'ssh' },
+  { key: 'vault', label: 'vaultwarden', type: 'lxc', ip: '192.168.1.62', status: 'online', check: 'https', services: [web(443, 'Vaultwarden', 'security')] },
+  { key: 'grafana', label: 'grafana', type: 'lxc', ip: '192.168.1.63', status: 'online', check: 'http', services: [web(3000, 'Grafana', 'monitoring')] },
+  { key: 'jellyfin', label: 'jellyfin', type: 'lxc', ip: '192.168.1.64', status: 'online', check: 'http', services: [web(8096, 'Jellyfin', 'media')] },
+  { key: 'immich', label: 'immich', type: 'docker_container', ip: '192.168.1.21', status: 'online', check: 'http', services: [web(2283, 'Immich', 'media')] },
+  { key: 'paperless', label: 'paperless', type: 'docker_container', ip: '192.168.1.21', status: 'online', check: 'http', services: [web(8000, 'Paperless-ngx', 'documents')] },
+  // Clients
+  { key: 'desktop', label: 'desktop', type: 'computer', ip: '192.168.1.101', status: 'online', check: 'ping' },
+  { key: 'laptop', label: 'laptop', type: 'laptop', ip: '192.168.1.102', status: 'online', check: 'ping' },
+  { key: 'printer', label: 'printer', type: 'printer', ip: '192.168.1.110', status: 'unknown', check: 'none' },
+  // IoT VLAN
+  { key: 'zigbee', label: 'zigbee-hub', type: 'zigbee_coordinator', ip: '192.168.20.10', status: 'online', check: 'tcp' },
+  { key: 'plug', label: 'desk-plug', type: 'zigbee_router', status: 'online' },
+  { key: 'motion', label: 'hall-motion', type: 'zigbee_enddevice', status: 'online' },
+  { key: 'cam-door', label: 'cam-door', type: 'camera', ip: '192.168.20.21', status: 'online', check: 'tcp' },
+  { key: 'cam-garage', label: 'cam-garage', type: 'camera', ip: '192.168.20.22', status: 'online', check: 'tcp' },
+  { key: 'tv', label: 'living-tv', type: 'iot', ip: '192.168.20.30', status: 'online', check: 'ping' },
+  // In the rack only
+  { key: 'patch', label: 'patch-house', type: 'generic', status: 'unknown' },
+  { key: 'pdu', label: 'pdu-main', type: 'generic', status: 'unknown' },
+  // Not racked yet: left in the rack's tray for the visitor to mount
+  { key: 'spare', label: 'spare-server', type: 'server', ip: '192.168.1.45', status: 'unknown', check: 'ping' },
+]
+
+export const demoDeviceId = (key: string): string => `demo-${key}`
+// Functions rather than module-level lookups, which would survive tree-shaking.
+export const isDemoDevice = (id: string): boolean => DEMO_DEVICES.some((d) => demoDeviceId(d.key) === id)
+/** Goes up and down while the demo runs. */
+export const FLAPPING_DEVICE_ID = 'demo-cam-door'
+
+export function demoDevice(key: string): DemoDevice {
+  const device = DEMO_DEVICES.find((d) => d.key === key)
+  if (!device) throw new Error(`Unknown demo device: ${key}`)
+  return device
+}
+
+/** Stable fake MAC, in the locally administered range. */
+export function demoMac(key: string): string {
+  const index = DEMO_DEVICES.findIndex((d) => d.key === key)
+  const pair = (n: number) => (n % 256).toString(16).padStart(2, '0')
+  return `02:00:5e:${pair(index)}:${pair(index * 7 + 1)}:${pair(index * 13 + 2)}`
+}

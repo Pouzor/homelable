@@ -150,7 +150,19 @@ export const STEPS: TourStep[] = [
   },
 ]
 
-/** Steps for the current build — backend-only steps are dropped in standalone. */
-export function getSteps(standalone: boolean): TourStep[] {
+/** Backend-only steps the live demo keeps: they point at a button it shows. */
+const DEMO_STEPS = new Set(['scan', 'docs', 'imports'])
+
+/**
+ * Steps for the current build — backend-only steps are dropped in standalone.
+ * The live demo keeps a few, without opening what it cannot run; the import
+ * picker is a plain menu, so it still opens.
+ */
+export function getSteps(standalone: boolean, demo = false): TourStep[] {
+  if (demo) {
+    return STEPS
+      .filter((s) => s.mode !== 'full' || DEMO_STEPS.has(s.id))
+      .map((s) => (s.mode === 'full' && s.id !== 'imports' ? { ...s, action: undefined } : s))
+  }
   return STEPS.filter((s) => s.mode !== 'full' || !standalone)
 }
