@@ -1,6 +1,6 @@
 /** One rack = one React Flow node. The U grid inside is rendered by hand. */
 import { useCallback, useState } from 'react'
-import { useReactFlow, type NodeProps } from '@xyflow/react'
+import { useReactFlow, ViewportPortal, type NodeProps } from '@xyflow/react'
 import { toast } from 'sonner'
 import { patchedPortIds } from '../cableVisibility'
 import { getFaceplate } from '../faceplates'
@@ -25,7 +25,7 @@ import { useRackStore, type PatchResult } from '../store'
 import { useRackPalette } from '../rackTheme'
 import { resolveDeviceStatus } from '../deviceStatus'
 import { RACK_COLUMNS } from '@/types'
-import { Faceplate } from './Faceplate'
+import { Faceplate, PortTargets } from './Faceplate'
 import { endDrag, getDragPayload, parseDragPayload, startDrag } from './dragPayload'
 
 interface DropPreview {
@@ -323,16 +323,22 @@ export function RackFlowNode({ id }: NodeProps) {
               revealed={revealAll || focused}
               portVisibility={device.portVisibility}
               revealedPortIds={revealedPortIds}
-              interactivePorts={cableMode}
               patchedPorts={patchedPorts}
               draftPortId={isDraftDevice ? cableDraft.portId : null}
-              onPortPointerDown={(portId) => {
-                // A click-then-click patch is closed by the press, a dragged one
-                // by the release — both can be refused, so both report.
-                reportPatch(startCableDrag(device.id, portId))
-              }}
-              onPortPointerUp={(portId) => reportPatch(endCableDrag({ deviceId: device.id, portId }))}
             />
+            {cableMode && (
+              <ViewportPortal>
+                <PortTargets
+                  ports={device.ports}
+                  width={box.width}
+                  height={box.height}
+                  x={rack.position.x + box.x}
+                  y={rack.position.y + box.y}
+                  onPortPointerDown={(portId) => reportPatch(startCableDrag(device.id, portId))}
+                  onPortPointerUp={(portId) => reportPatch(endCableDrag({ deviceId: device.id, portId }))}
+                />
+              </ViewportPortal>
+            )}
           </div>
         )
       })}
