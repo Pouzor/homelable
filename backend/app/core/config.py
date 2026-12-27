@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     secret_key: str  # Required — set SECRET_KEY in .env
+    backend_port: int = 8000
     sqlite_path: str = "./data/homelab.db"
     # Defaults to `uploads/` beside the SQLite DB (see media_dir).
     upload_dir: str = ""

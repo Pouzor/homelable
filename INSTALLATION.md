@@ -91,8 +91,11 @@ then `docker compose up -d`. Caveats:
   inside a VM, so host networking still does not reach your physical LAN. There
   is no MAC-capable Docker setup on those platforms — run the
   [bare-metal install](#bare-metal--no-docker) instead.
-- The backend binds `8000` directly on the host, with no port mapping and no
-  network isolation from other host services.
+- The backend binds `BACKEND_PORT` (default `8000`) directly on the host, with
+  no port mapping and no network isolation from other host services.
+- Set `BACKEND_PORT` in `.env` to change the backend port; the compose files
+  pass it to the frontend and MCP services. `BACKEND_PORT` is now also honored
+  by the Docker image, not only by the bare-metal installer.
 - `frontend` and `mcp` reach the backend at `http://backend:8000` over the
   `homelable` bridge. Once the backend leaves that network the name `backend`
   no longer resolves — nginx refuses to start with
