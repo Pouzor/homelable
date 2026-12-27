@@ -32,10 +32,9 @@ services:
     networks:
       - homelable
     # Backend on network_mode: host (see INSTALLATION.md, "Scanning from Docker")?
-    # `backend` no longer resolves from this network; keep the frontend here and
-    # point nginx at the host instead:
-    # environment:
-    #   BACKEND_UPSTREAM: "host.docker.internal:${BACKEND_PORT:-8000}"
+    # `backend` no longer resolves from this network; keep the frontend here,
+    # set BACKEND_UPSTREAM above to "host.docker.internal:${BACKEND_PORT:-8000}"
+    # and uncomment:
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
 
