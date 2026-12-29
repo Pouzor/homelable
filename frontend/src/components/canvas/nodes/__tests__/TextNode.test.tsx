@@ -3,6 +3,7 @@ import { render, fireEvent } from '@testing-library/react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { TextNode } from '../TextNode'
 import { useCanvasStore } from '@/stores/canvasStore'
+import { useThemeStore } from '@/stores/themeStore'
 import type { NodeData } from '@/types'
 import type { NodeProps, Node } from '@xyflow/react'
 
@@ -63,5 +64,16 @@ describe('TextNode', () => {
     const { getByText } = renderNode({ text_content: 'Edit me' })
     fireEvent.doubleClick(getByText('Edit me'))
     expect(useCanvasStore.getState().editingTextId).toBe('t1')
+  })
+
+  it('uses the canvas style colour when no text colour is set, and the chosen one when it is', () => {
+    useThemeStore.setState({ activeTheme: 'light' })
+    const light = renderNode({ text_content: 'My label' })
+    expect(light.getByText('My label').style.color).toBe('rgb(31, 35, 40)')
+    light.unmount()
+
+    useThemeStore.setState({ activeTheme: 'default' })
+    const chosen = renderNode({ text_content: 'My label', custom_colors: { text_color: '#ff00aa' } })
+    expect(chosen.getByText('My label').style.color).toBe('rgb(255, 0, 170)')
   })
 })

@@ -3,6 +3,8 @@ import type { GroupRectFormData } from '@/components/modals/GroupRectModal'
 import type { TextFormData } from '@/components/modals/TextModal'
 import type { LegendConfig, NodeData } from '@/types'
 import { LEGEND_SIZE } from '@/utils/legend'
+import { themeLabelColor } from '@/utils/nodeColors'
+import { useThemeStore } from '@/stores/themeStore'
 
 type Colors = NonNullable<NodeData['custom_colors']>
 /** Where to put a box of this size: the viewport centre, in the app. */
@@ -13,12 +15,15 @@ export const TEXT_SIZE = { width: 200, height: 60 }
 export const CONTAINER_SIZE = { width: 300, height: 200 }
 
 function zoneColors(data: GroupRectFormData): Colors {
+  // The style's own colour is not a choice: leave it unset so the zone keeps
+  // following the canvas style, and clear one that was stored before (#717).
+  const themeText = themeLabelColor(useThemeStore.getState().activeTheme)
   return {
     border: data.border_color,
     border_style: data.border_style,
     border_width: data.border_width,
     background: data.background_color,
-    text_color: data.text_color,
+    text_color: data.text_color === themeText ? undefined : data.text_color,
     text_position: data.text_position,
     text_size: data.text_size,
     label_position: data.label_position,
@@ -28,12 +33,13 @@ function zoneColors(data: GroupRectFormData): Colors {
 }
 
 function textColors(data: TextFormData): Colors {
+  const themeText = themeLabelColor(useThemeStore.getState().activeTheme)
   return {
     border: data.border_color,
     border_style: data.border_style,
     border_width: data.border_width,
     background: data.background_color,
-    text_color: data.text_color,
+    text_color: data.text_color === themeText ? undefined : data.text_color,
     text_size: data.text_size,
     font: data.font,
   }

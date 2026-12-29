@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { Handle, Position, NodeResizer, type NodeProps, type Node } from '@xyflow/react'
 import { ChevronDown } from 'lucide-react'
 import { useCanvasStore } from '@/stores/canvasStore'
+import { useThemeStore } from '@/stores/themeStore'
 import { getZoneChildren } from '@/utils/collapseFilter'
+import { themeLabelColor } from '@/utils/nodeColors'
 import type { NodeData, TextPosition } from '@/types'
 
 const FONT_FAMILIES: Record<string, string> = {
@@ -37,6 +39,7 @@ const HANDLE_SIDES = [
 ] as const
 
 export function GroupRectNode({ id, data, selected }: NodeProps<Node<NodeData>>) {
+  const activeTheme = useThemeStore((s) => s.activeTheme)
   const setEditingGroupRectId = useCanvasStore((s) => s.setEditingGroupRectId)
   const toggleNodeCollapsed = useCanvasStore((s) => s.toggleNodeCollapsed)
   const nodes = useCanvasStore((s) => s.nodes)
@@ -48,7 +51,7 @@ export function GroupRectNode({ id, data, selected }: NodeProps<Node<NodeData>>)
   const borderStyle = rc.border_style ?? 'solid'
   const borderWidth = rc.border_width ?? 2
   const backgroundColor = rc.background ?? 'rgba(0,212,255,0.05)'
-  const textColor = rc.text_color ?? '#e6edf3'
+  const textColor = rc.text_color ?? themeLabelColor(activeTheme)
   const textSize: number = rc.text_size ?? 12
   const labelPosition: string = rc.label_position ?? 'inside'
   const fontFamily = FONT_FAMILIES[rc.font ?? 'inter'] ?? FONT_FAMILIES.inter

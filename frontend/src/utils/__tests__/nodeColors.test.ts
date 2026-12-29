@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveNodeColors, NODE_DEFAULT_COLORS } from '../nodeColors'
+import { resolveNodeColors, NODE_DEFAULT_COLORS, themeLabelColor } from '../nodeColors'
 import type { NodeData } from '@/types'
 
 function makeData(overrides: Partial<NodeData> = {}): Pick<NodeData, 'type' | 'custom_colors'> {
@@ -65,6 +65,12 @@ describe('resolveNodeColors', () => {
     expect(result.border).toBe('#ff0000')
     // background should come from neon theme, not default
     expect(result.background).not.toBe(NODE_DEFAULT_COLORS.server.background)
+  })
+
+  it('gives a zone or text the label colour of the canvas style', () => {
+    expect(themeLabelColor('default')).toBe('#e6edf3')
+    expect(themeLabelColor('light')).toBe('#1f2328')
+    expect(themeLabelColor('light')).not.toBe(themeLabelColor('default'))
   })
 
   it('groupRect always has transparent background regardless of theme', () => {
