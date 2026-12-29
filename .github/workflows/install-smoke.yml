@@ -1,6 +1,7 @@
 name: Install smoke test
 
-# Runs scripts/install-baremetal.sh for real, in a clean debian:12 container.
+# Runs scripts/install-baremetal.sh and scripts/lxc-mcp-install.sh for real, each
+# in a clean Debian container.
 # ShellCheck reads the script but never executes it, so it cannot catch an
 # unintended `set -euo pipefail` abort — the failure class this job exists for.
 # debian:12 reproduces the two conditions that broke the installer once already:
@@ -16,6 +17,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/install-baremetal.sh'
+      - 'scripts/lxc-mcp-install.sh'
+      - 'mcp/requirements.txt'
       - 'backend/requirements.txt'
       - 'frontend/package.json'
       - 'frontend/package-lock.json'
@@ -24,6 +27,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/install-baremetal.sh'
+      - 'scripts/lxc-mcp-install.sh'
+      - 'mcp/requirements.txt'
       - 'backend/requirements.txt'
       - 'frontend/package.json'
       - 'frontend/package-lock.json'
@@ -156,3 +161,74 @@ jobs:
           after="$(sha256sum backend/.env)"
           test "$before" = "$after" || { echo "second run rewrote backend/.env" >&2; exit 1; }
           grep -q 'keeping existing values' /tmp/run2.log
+
+  # debian:13 is what the community-scripts Proxmox helper creates.
+  mcp:
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Outside the checkout: the runner's workspace is not guaranteed to be
+      # traversable by the service user, which is what this job asserts on.
+      INSTALL_DIR: /opt/homelable
+      MCP_API_KEY: mcp_sk_ci
+      MCP_SERVICE_KEY: svc_ci
+      BACKEND_URL: http://127.0.0.1:8000
+    steps:
+      - name: Install checkout prerequisites
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates >/dev/null
+
+      - uses: actions/checkout@v4
+
+      - name: Copy the tree and stub systemctl
+        run: |
+          set -euo pipefail
+          mkdir -p "$INSTALL_DIR"
+          cp -r mcp scripts "$INSTALL_DIR/"
+          printf '#!/bin/sh\necho "[systemctl stub] $*"\n' > /usr/local/bin/systemctl
+          chmod +x /usr/local/bin/systemctl
+
+      - name: Fresh install, then a re-run that keeps the venv
+        run: |
+          set -euo pipefail
+          bash "$INSTALL_DIR/scripts/lxc-mcp-install.sh"
+          touch "$INSTALL_DIR/mcp/.venv/kept"
+          bash "$INSTALL_DIR/scripts/lxc-mcp-install.sh" | tee /tmp/rerun.log
+          test -e "$INSTALL_DIR/mcp/.venv/kept"
+          ! grep -q 'Rebuilding venv' /tmp/rerun.log
+
+      - name: A uv venv the service user cannot run is rebuilt
+        # What the community-scripts updater leaves behind: no pip, and a Python
+        # under /root, so the unit failed with 203/EXEC.
+        run: |
+          set -euo pipefail
+          export HOME=/root
+          chmod 700 /root
+          python3 -m venv /tmp/uv && /tmp/uv/bin/pip install --quiet uv
+          before="$(sha256sum "$INSTALL_DIR/mcp/.env")"
+          /tmp/uv/bin/uv venv --managed-python --python 3.13 --clear "$INSTALL_DIR/mcp/.venv"
+          [[ "$(readlink -f "$INSTALL_DIR/mcp/.venv/bin/python")" == /root/* ]]
+          bash "$INSTALL_DIR/scripts/lxc-mcp-install.sh" | tee /tmp/rebuild.log
+          grep -q 'Rebuilding venv' /tmp/rebuild.log
+          test "$before" = "$(sha256sum "$INSTALL_DIR/mcp/.env")"
+
+      - name: The server boots as the service user
+        # The unit's own ExecStart, run by hand as its User=.
+        run: |
+          set -euo pipefail
+          cd "$INSTALL_DIR/mcp"
+          runuser -u homelable -- .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8001/health >/dev/null 2>&1; then
+              echo "MCP healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MCP did not answer /health within 30s" >&2
+          exit 1
