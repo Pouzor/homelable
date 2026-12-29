@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { exportToPng, exportToSvg, EXPORT_QUALITY_OPTIONS, EXPORT_BACKGROUND_OPTIONS } from '../export'
+import { exportToPng, exportToSvg, EXPORT_QUALITY_OPTIONS, EXPORT_BACKGROUND_OPTIONS, type ExportOptions } from '../export'
 
 const mockToPng = vi.fn()
 const mockToSvg = vi.fn()
@@ -138,6 +138,68 @@ describe('exportToSvg', () => {
   it('triggers a download', async () => {
     await exportToSvg(el)
     expect(clickSpy).toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  { name: 'exportToPng', mock: mockToPng, run: (el: HTMLElement, o?: ExportOptions) => exportToPng(el, 'high', 'white', o) },
+  { name: 'exportToSvg', mock: mockToSvg, run: (el: HTMLElement, o?: ExportOptions) => exportToSvg(el, 'white', o) },
+])('$name canvas layers', ({ mock, run }) => {
+  let root: HTMLElement
+  let clickSpy: ReturnType<typeof vi.spyOn>
+  const find = (selector: string) => root.querySelector<HTMLElement>(selector)!
+
+  beforeEach(() => {
+    root = document.createElement('div')
+    root.className = 'react-flow'
+    root.innerHTML = `
+      <svg class="react-flow__background" style="background-color: rgb(20, 20, 20)"></svg>
+      <div class="react-flow__viewport">node</div>
+      <div class="react-flow__panel react-flow__controls"></div>
+      <div class="react-flow__panel top left"></div>
+      <div class="react-flow__panel react-flow__attribution"></div>`
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    mock.mockReset()
+    mock.mockResolvedValue('data:image/png;base64,abc')
+  })
+
+  afterEach(() => clickSpy.mockRestore())
+
+  const filterFor = async (options?: ExportOptions) => {
+    await run(root, options)
+    return mock.mock.calls[0][1].filter as (node: Node) => boolean
+  }
+
+  it('paints the grid layer in the export colour during capture, then restores it (#716)', async () => {
+    let during = ''
+    mock.mockImplementation(() => {
+      during = find('.react-flow__background').style.backgroundColor
+      return Promise.resolve('data:image/png;base64,abc')
+    })
+    await run(root)
+    expect(during).toBe('rgb(255, 255, 255)')
+    expect(find('.react-flow__background').style.backgroundColor).toBe('rgb(20, 20, 20)')
+  })
+
+  it('restores the grid layer when the capture fails', async () => {
+    mock.mockRejectedValue(new Error('boom'))
+    await expect(run(root)).rejects.toThrow('boom')
+    expect(find('.react-flow__background').style.backgroundColor).toBe('rgb(20, 20, 20)')
+  })
+
+  it('leaves the grid out only when showGrid is false (#718)', async () => {
+    expect((await filterFor({ showGrid: false }))(find('.react-flow__background'))).toBe(false)
+    mock.mockClear()
+    expect((await filterFor())(find('.react-flow__background'))).toBe(true)
+  })
+
+  it('always leaves the on-screen controls out, but keeps nodes, text and attribution', async () => {
+    const filter = await filterFor({ showGrid: true })
+    expect(filter(find('.react-flow__controls'))).toBe(false)
+    expect(filter(find('.react-flow__panel.top'))).toBe(false)
+    expect(filter(find('.react-flow__attribution'))).toBe(true)
+    expect(filter(find('.react-flow__viewport'))).toBe(true)
+    expect(filter(find('.react-flow__viewport').firstChild!)).toBe(true)
   })
 })
 

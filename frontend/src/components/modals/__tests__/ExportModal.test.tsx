@@ -53,7 +53,7 @@ describe('ExportModal', () => {
     render(<ExportModal open onClose={onClose} getElement={getElement} />)
     fireEvent.click(screen.getByText('Standard').closest('button')!)
     fireEvent.click(screen.getByRole('button', { name: /download/i }))
-    await waitFor(() => expect(mockExportToPng).toHaveBeenCalledWith(el, 'standard', 'dark'))
+    await waitFor(() => expect(mockExportToPng).toHaveBeenCalledWith(el, 'standard', 'dark', { showGrid: true }))
   })
 
   it('renders an SVG option under the quality options', () => {
@@ -66,7 +66,7 @@ describe('ExportModal', () => {
     fireEvent.click(screen.getByText('SVG').closest('button')!)
     expect(screen.getByText('SVG').closest('button')!.className).toContain('border-primary')
     fireEvent.click(screen.getByRole('button', { name: /download/i }))
-    await waitFor(() => expect(mockExportToSvg).toHaveBeenCalledWith(el, 'dark'))
+    await waitFor(() => expect(mockExportToSvg).toHaveBeenCalledWith(el, 'dark', { showGrid: true }))
     expect(mockExportToPng).not.toHaveBeenCalled()
   })
 
@@ -89,7 +89,7 @@ describe('ExportModal', () => {
     render(<ExportModal open onClose={onClose} getElement={getElement} />)
     fireEvent.click(screen.getByText('White').closest('button')!)
     fireEvent.click(screen.getByRole('button', { name: /download/i }))
-    await waitFor(() => expect(mockExportToPng).toHaveBeenCalledWith(el, 'high', 'white'))
+    await waitFor(() => expect(mockExportToPng).toHaveBeenCalledWith(el, 'high', 'white', { showGrid: false }))
   })
 
   it('applies the background choice to SVG export too', async () => {
@@ -97,7 +97,31 @@ describe('ExportModal', () => {
     fireEvent.click(screen.getByText('SVG').closest('button')!)
     fireEvent.click(screen.getByText('White').closest('button')!)
     fireEvent.click(screen.getByRole('button', { name: /download/i }))
-    await waitFor(() => expect(mockExportToSvg).toHaveBeenCalledWith(el, 'white'))
+    await waitFor(() => expect(mockExportToSvg).toHaveBeenCalledWith(el, 'white', { showGrid: false }))
+  })
+
+  it('shows the grid by default on Dark and hides it on White', () => {
+    render(<ExportModal open onClose={onClose} getElement={getElement} />)
+    const grid = screen.getByRole('checkbox', { name: /show grid/i })
+    expect(grid).toBeChecked()
+    fireEvent.click(screen.getByText('White').closest('button')!)
+    expect(grid).not.toBeChecked()
+    fireEvent.click(screen.getByText('Dark').closest('button')!)
+    expect(grid).toBeChecked()
+  })
+
+  it('keeps an explicit grid choice when the background changes', async () => {
+    render(<ExportModal open onClose={onClose} getElement={getElement} />)
+    const grid = screen.getByRole('checkbox', { name: /show grid/i })
+    fireEvent.click(grid)
+    expect(grid).not.toBeChecked()
+    fireEvent.click(screen.getByText('White').closest('button')!)
+    fireEvent.click(grid)
+    fireEvent.click(screen.getByText('Dark').closest('button')!)
+    fireEvent.click(screen.getByText('White').closest('button')!)
+    expect(grid).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: /download/i }))
+    await waitFor(() => expect(mockExportToPng).toHaveBeenCalledWith(el, 'high', 'white', { showGrid: true }))
   })
 
   it('closes after successful export', async () => {
