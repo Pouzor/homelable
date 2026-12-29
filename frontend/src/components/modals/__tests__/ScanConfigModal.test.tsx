@@ -114,6 +114,26 @@ describe('ScanConfigModal', () => {
     })
   })
 
+  it('shows why the backend refused a range, and stays open without scanning', async () => {
+    const detail = "CIDR range too large (max 65536 addresses): '192.168.50.0/8'"
+    vi.mocked(scanApi.saveConfig).mockRejectedValue({ response: { status: 422, data: { detail } } })
+    const onClose = vi.fn()
+    render(<ScanConfigModal open onClose={onClose} onScanNow={vi.fn()} />)
+    await screen.findByDisplayValue('192.168.1.0/24')
+    fireEvent.click(screen.getByRole('button', { name: 'Scan Now' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail))
+    expect(scanApi.trigger).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('shows the network error when the backend never answered', async () => {
+    vi.mocked(scanApi.saveConfig).mockRejectedValue(new Error('Network Error'))
+    render(<ScanConfigModal open onClose={vi.fn()} onScanNow={vi.fn()} />)
+    await screen.findByDisplayValue('192.168.1.0/24')
+    fireEvent.click(screen.getByRole('button', { name: 'Scan Now' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Network Error'))
+  })
+
   // --- Deep scan ---
 
   it('reveals deep-scan fields when the section is toggled', async () => {

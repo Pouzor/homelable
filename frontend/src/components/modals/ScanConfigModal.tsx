@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { scanApi, type DeepScanConfig } from '@/api/client'
+import { apiErrorDetail } from '@/utils/apiError'
 import { toast } from 'sonner'
 
 interface ScanConfigModalProps {
@@ -65,8 +66,8 @@ export function ScanConfigModal({ open, onClose, onScanNow }: ScanConfigModalPro
       })
       onScanNow()
       onClose()
-    } catch {
-      toast.error('Failed to start scan')
+    } catch (err) {
+      toast.error(apiErrorDetail(err, 'Failed to start scan'))
     } finally {
       setSaving(false)
     }

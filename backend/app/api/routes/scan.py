@@ -35,6 +35,7 @@ from app.services.inventory_sync import find_device_for, ip_tokens, merge_proper
 from app.services.mac_utils import normalize_mac
 from app.services.node_dedupe import find_duplicate_node
 from app.services.scanner import (
+    MAX_RANGE_ADDRESSES,
     DeepScanOptions,
     _valid_port_range,
     _valid_port_spec,
@@ -691,6 +692,14 @@ async def get_scan_config(_: str = Depends(get_current_user)) -> ScanConfig:
 
 @router.post("/config", response_model=ScanConfig)
 async def update_scan_config(payload: ScanConfig, _: str = Depends(get_current_user)) -> ScanConfig:
+    # not in ScanConfig, a large range that is already saved would break GET /config
+    for r in payload.ranges:
+        if ipaddress.ip_network(r, strict=False).num_addresses > MAX_RANGE_ADDRESSES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"CIDR range too large (max {MAX_RANGE_ADDRESSES} addresses): {r!r}",
+            )
+
     previous = (
         settings.scanner_ranges,
         settings.scanner_http_ranges,
