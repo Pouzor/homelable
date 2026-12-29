@@ -656,6 +656,69 @@ async def test_remove_from_zone_restores_absolute_positions(mock_backend):
     assert result == {"detached": ["n2"], "skipped": ["n1"]}
 
 
+# Nested zones (#714): outer (300, 100) holds inner, on screen at (350, 150).
+_NESTED_ZONES = [
+    {"id": "outer", "type": "groupRect", "pos_x": 300, "pos_y": 100},
+    {"id": "inner", "type": "groupRect", "pos_x": 50, "pos_y": 50, "parent_id": "outer"},
+    {"id": "far", "type": "groupRect", "pos_x": 1300, "pos_y": 0},
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("target", "extra", "expected"),
+    [
+        pytest.param("inner", [{"id": "a", "type": "server", "pos_x": 390, "pos_y": 210}], (40, 60), id="top-level-to-nested"),
+        pytest.param("far", [{"id": "a", "type": "server", "pos_x": 40, "pos_y": 60, "parent_id": "inner"}], (-910, 210), id="nested-to-other"),
+        pytest.param("inner", [{"id": "a", "type": "server", "pos_x": 90, "pos_y": 110, "parent_id": "outer"}], (40, 60), id="outer-to-inner"),
+        pytest.param("outer", [{"id": "a", "type": "server", "pos_x": 40, "pos_y": 60, "parent_id": "inner"}], (90, 110), id="inner-to-outer"),
+        # A host outside container_mode does not nest its VM: the stored position
+        # is already absolute and the host's own must stay out of the sum.
+        pytest.param("inner", [
+            {"id": "host", "type": "proxmox", "pos_x": 500, "pos_y": 500, "container_mode": False},
+            {"id": "a", "type": "vm", "pos_x": 390, "pos_y": 210, "parent_id": "host"},
+        ], (40, 60), id="from-plain-host"),
+        pytest.param("inner", [
+            {"id": "host", "type": "proxmox", "pos_x": 300, "pos_y": 200, "container_mode": True},
+            {"id": "a", "type": "vm", "pos_x": 90, "pos_y": 10, "parent_id": "host"},
+        ], (40, 60), id="from-container-host"),
+        pytest.param("inner", [
+            {"id": "g", "type": "group", "pos_x": 300, "pos_y": 200},
+            {"id": "a", "type": "server", "pos_x": 90, "pos_y": 10, "parent_id": "g"},
+        ], (40, 60), id="from-group"),
+    ],
+)
+async def test_add_to_zone_keeps_the_node_in_place_when_nested(mock_backend, target, extra, expected):
+    mock_backend.get = AsyncMock(return_value=[*_NESTED_ZONES, *extra])
+    await _dispatch("add_to_zone", {"zone_id": target, "node_ids": ["a"]})
+    mock_backend.patch.assert_called_once_with(
+        "/api/v1/nodes/a", {"parent_id": target, "pos_x": expected[0], "pos_y": expected[1]}
+    )
+
+
+@pytest.mark.anyio
+async def test_remove_from_zone_restores_the_screen_position_of_a_nested_zone(mock_backend):
+    mock_backend.get = AsyncMock(return_value=[
+        *_NESTED_ZONES,
+        {"id": "a", "type": "server", "pos_x": 40, "pos_y": 60, "parent_id": "inner"},
+    ])
+    await _dispatch("remove_from_zone", {"node_ids": ["a"]})
+    mock_backend.patch.assert_called_once_with(
+        "/api/v1/nodes/a", {"parent_id": None, "pos_x": 390, "pos_y": 210}
+    )
+
+
+@pytest.mark.anyio
+async def test_remove_from_zone_survives_a_parent_cycle(mock_backend):
+    mock_backend.get = AsyncMock(return_value=[
+        {"id": "x", "type": "groupRect", "pos_x": 1, "pos_y": 1, "parent_id": "y"},
+        {"id": "y", "type": "groupRect", "pos_x": 2, "pos_y": 2, "parent_id": "x"},
+        {"id": "a", "type": "server", "pos_x": 10, "pos_y": 10, "parent_id": "x"},
+    ])
+    result = await _dispatch("remove_from_zone", {"node_ids": ["a"]})
+    assert result["detached"] == ["a"]
+
+
 def test_zone_tools_are_registered():
     names = {t.name for t in TOOLS}
     assert {"create_zone", "list_zones", "add_to_zone", "remove_from_zone"} <= names
