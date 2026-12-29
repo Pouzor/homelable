@@ -9,6 +9,8 @@ services:
     environment:
       # Override env_file: SQLite path must point inside the container volume
       SQLITE_PATH: /app/data/homelab.db
+      # Port the backend listens on — set BACKEND_PORT in .env to change it
+      UVICORN_PORT: "${BACKEND_PORT:-8000}"
     volumes:
       - backend_data:/app/data
     networks:

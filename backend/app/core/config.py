@@ -91,7 +91,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     secret_key: str  # Required — set SECRET_KEY in .env
-    backend_port: int = 8000
+    # Not read by the app: declared so a BACKEND_PORT line in .env is a known key.
+    # A string, because Kubernetes may inject BACKEND_PORT=tcp://<ip>:<port>.
+    backend_port: str = "8000"
     sqlite_path: str = "./data/homelab.db"
     # Defaults to `uploads/` beside the SQLite DB (see media_dir).
     upload_dir: str = ""
