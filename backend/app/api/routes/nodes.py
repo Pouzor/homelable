@@ -142,9 +142,12 @@ async def list_nodes(
     _: str = Depends(get_current_user),
 ) -> list[Any]:
     query = select(Node)
-    if label:
-        query = query.where(Node.label.ilike(f"%{label}%"))
     nodes = list((await db.execute(query)).scalars().all())
+    if label:
+        # SQLite's lower()/LIKE only folds ASCII and reads `%` and `_` as wildcards,
+        # so `ÆRØ` missed `ærø` and `_` matched every label (#723).
+        folded = label.casefold()
+        nodes = [n for n in nodes if folded in (n.label or "").casefold()]
     devices = await load_devices_for(db, nodes)
     return [hydrated_node(n, devices.get(n.device_id or "")) for n in nodes]
 
