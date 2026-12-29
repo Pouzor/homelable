@@ -401,6 +401,35 @@ def _slim_zone(z: dict, nodes: list[dict]) -> dict:
     }
 
 
+def _nests_in(node: dict, parent: dict) -> bool:
+    """True when `node`'s stored position is relative to `parent`.
+
+    Mirrors the canvas (deserializeApiNode in canvasSerializer.ts): zones, groups
+    and container-mode hosts nest their children. Any other parent_id is only a
+    logical link — a VM on a plain host — and that node's position is absolute.
+    """
+    return (
+        node.get("type") == ZONE_TYPE
+        or parent.get("type") in (ZONE_TYPE, "group")
+        or parent.get("container_mode") is True
+    )
+
+
+def _absolute_position(nodes_by_id: dict[str, dict], node: dict) -> tuple[float, float]:
+    """Where `node` shows on the canvas, whatever it is nested in. Cycle-safe."""
+    x, y = node.get("pos_x") or 0, node.get("pos_y") or 0
+    seen = {node["id"]}
+    current = node
+    while True:
+        parent = nodes_by_id.get(current.get("parent_id") or "")
+        if parent is None or parent["id"] in seen or not _nests_in(current, parent):
+            return x, y
+        x += parent.get("pos_x") or 0
+        y += parent.get("pos_y") or 0
+        seen.add(parent["id"])
+        current = parent
+
+
 def _is_ancestor(nodes_by_id: dict[str, dict], maybe_ancestor_id: str, node_id: str) -> bool:
     """True when `maybe_ancestor_id` sits on `node_id`'s parent chain. Cycle-safe."""
     seen = {node_id}
@@ -536,6 +565,7 @@ async def _dispatch(name: str, args: dict) -> dict:
         zone = by_id.get(zone_id)
         if zone is None or zone.get("type") != ZONE_TYPE:
             raise ValueError(f"add_to_zone: {zone_id} is not a zone")
+        zone_x, zone_y = _absolute_position(by_id, zone)
         moved, skipped = [], []
         for node_id in args["node_ids"]:
             node = by_id.get(node_id)
@@ -552,10 +582,12 @@ async def _dispatch(name: str, args: dict) -> dict:
                 continue
             # The canvas stores a child's position relative to its parent, so
             # rebase or the node jumps by the zone's offset on the next load.
+            # Both sides go through absolute coordinates: either may be nested.
+            x, y = _absolute_position(by_id, node)
             await backend.patch(f"/api/v1/nodes/{safe_id(node_id, field='node id')}", {
                 "parent_id": zone_id,
-                "pos_x": (node.get("pos_x") or 0) - (zone.get("pos_x") or 0),
-                "pos_y": (node.get("pos_y") or 0) - (zone.get("pos_y") or 0),
+                "pos_x": x - zone_x,
+                "pos_y": y - zone_y,
             })
             moved.append(node_id)
         return {"zone_id": zone_id, "moved": moved, "skipped": skipped}
@@ -571,10 +603,11 @@ async def _dispatch(name: str, args: dict) -> dict:
                 skipped.append(node_id)
                 continue
             # Zone-relative → absolute, so the node stays where it looks.
+            x, y = _absolute_position(by_id, node)
             await backend.patch(f"/api/v1/nodes/{safe_id(node_id, field='node id')}", {
                 "parent_id": None,
-                "pos_x": (node.get("pos_x") or 0) + (zone.get("pos_x") or 0),
-                "pos_y": (node.get("pos_y") or 0) + (zone.get("pos_y") or 0),
+                "pos_x": x,
+                "pos_y": y,
             })
             detached.append(node_id)
         return {"detached": detached, "skipped": skipped}

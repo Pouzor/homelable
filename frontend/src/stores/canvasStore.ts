@@ -18,6 +18,7 @@ import { applyOpacity } from '@/utils/colorUtils'
 import { readHideIp, writeHideIp } from '@/utils/ipDisplay'
 import { DEFAULT_RADIAL_VIEW, sameRadialView, type RadialViewSettings } from '@/utils/radialView'
 import { isValidCidr, isZoneSubnetCandidate } from '@/utils/subnet'
+import { absolutePosition } from '@/utils/absolutePosition'
 import {
   changedFactFields,
   factsBaselineOf,
@@ -31,6 +32,16 @@ type Clipboard = { nodes: Node<NodeData>[]; edges: Edge<EdgeData>[] }
 
 /** Resolve a node's effective parent id from either the RF field or domain data. */
 const parentIdOf = (n: Node<NodeData>): string | undefined => n.parentId ?? n.data.parent_id ?? undefined
+
+/**
+ * Resolve positions on screen for one state. Every re-parenting goes through
+ * this: a stored position is relative as soon as the node is nested, and so is
+ * its parent's, so rebasing on a single level moves the node (#714).
+ */
+function absoluteResolver(nodes: Node<NodeData>[]) {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  return (n: Node<NodeData>) => absolutePosition(n, byId)
+}
 
 /**
  * Reorder so every node follows its parent, which is what React Flow needs to
@@ -115,12 +126,15 @@ function nestNodesUnder(
   }
   if (moving.size === 0) return state
 
+  const absolute = absoluteResolver(state.nodes)
+  const origin = absolute(target)
   const nodes = orderParentsFirst(
     state.nodes.map((n) => {
       if (!moving.has(n.id)) return n
       // Absolute → target-relative.
-      const x = n.position.x - target.position.x
-      const y = n.position.y - target.position.y
+      const from = absolute(n)
+      const x = from.x - origin.x
+      const y = from.y - origin.y
       return {
         ...n,
         parentId: targetId,
@@ -677,6 +691,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
         data = { ...incoming }
         delete data.parent_id
       }
+      const absolute = absoluteResolver(state.nodes)
       let nodes = state.nodes.map((n) => {
         if (n.id !== id) return n
         const updated: Node<NodeData> = { ...n, data: { ...n.data, ...data } }
@@ -692,13 +707,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
           const newParentId = data.parent_id ?? undefined
           if (!newParentId && n.parentId) {
             // Detaching from a container: convert position back to absolute canvas coords
-            const parent = state.nodes.find((p) => p.id === n.parentId)
-            if (parent) {
-              updated.position = {
-                x: parent.position.x + n.position.x,
-                y: parent.position.y + n.position.y,
-              }
-            }
+            updated.position = absolute(n)
             updated.parentId = undefined
             updated.extent = undefined
           } else if (newParentId && newParentId !== n.parentId) {
@@ -708,9 +717,11 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
               updated.parentId = newParentId
               updated.extent = parent.data.type === 'groupRect' ? undefined : ('parent' as const)
               // Convert absolute position to parent-relative (keep node visible inside)
+              const from = absolute(n)
+              const origin = absolute(parent)
               updated.position = {
-                x: Math.max(10, n.position.x - parent.position.x),
-                y: Math.max(10, n.position.y - parent.position.y),
+                x: Math.max(10, from.x - origin.x),
+                y: Math.max(10, from.y - origin.y),
               }
             }
           }
@@ -764,6 +775,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       // Deleting a zone deletes the zone, never what it happens to contain:
       // its children are released back to the canvas in absolute coords.
       const released: Node<NodeData>[] = []
+      const absolute = absoluteResolver(state.nodes)
       const collect = (nodeId: string) => {
         idsToRemove.add(nodeId)
         const node = state.nodes.find((n) => n.id === nodeId)
@@ -773,10 +785,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
             ...c,
             parentId: undefined,
             extent: undefined,
-            position: {
-              x: node.position.x + c.position.x,
-              y: node.position.y + c.position.y,
-            },
+            position: absolute(c),
             data: { ...c.data, parent_id: undefined },
           }))
           return
@@ -841,6 +850,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
   setProxmoxContainerMode: (proxmoxId, enabled) =>
     set((state) => {
       const parentNode = state.nodes.find((n) => n.id === proxmoxId)
+      const absolute = absoluteResolver(state.nodes)
       let nodes = state.nodes.map((n) => {
         if (n.id === proxmoxId) {
           const withMode = { ...n, data: { ...n.data, container_mode: enabled } }
@@ -857,13 +867,15 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
           const alreadyNested = n.parentId === proxmoxId && n.extent === 'parent'
           if (enabled && parentNode) {
             if (alreadyNested) return n
+            const from = absolute(n)
+            const origin = absolute(parentNode)
             return {
               ...n,
               parentId: proxmoxId,
               extent: 'parent' as const,
               position: {
-                x: Math.max(10, n.position.x - parentNode.position.x),
-                y: Math.max(10, n.position.y - parentNode.position.y),
+                x: Math.max(10, from.x - origin.x),
+                y: Math.max(10, from.y - origin.y),
               },
             }
           }
@@ -873,10 +885,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
               ...n,
               parentId: undefined,
               extent: undefined,
-              position: {
-                x: parentNode.position.x + n.position.x,
-                y: parentNode.position.y + n.position.y,
-              },
+              position: absolute(n),
             }
           }
           return enabled
@@ -962,14 +971,16 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       if (targets.length === 0) return state
 
       // Bounding box in absolute coordinates
+      const absolute = absoluteResolver(state.nodes)
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
       for (const n of targets) {
         const w = n.width ?? 200
         const h = n.height ?? 80
-        minX = Math.min(minX, n.position.x)
-        minY = Math.min(minY, n.position.y)
-        maxX = Math.max(maxX, n.position.x + w)
-        maxY = Math.max(maxY, n.position.y + h)
+        const { x, y } = absolute(n)
+        minX = Math.min(minX, x)
+        minY = Math.min(minY, y)
+        maxX = Math.max(maxX, x + w)
+        maxY = Math.max(maxY, y + h)
       }
 
       const groupX = minX - PADDING_H
@@ -997,13 +1008,14 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       // Convert children to relative positions and assign parentId
       const updatedNodes = state.nodes.map((n) => {
         if (!nodeIds.includes(n.id)) return n
+        const { x, y } = absolute(n)
         return {
           ...n,
           parentId: groupId,
           extent: 'parent' as const,
           position: {
-            x: n.position.x - groupX,
-            y: n.position.y - groupY,
+            x: x - groupX,
+            y: y - groupY,
           },
           selected: false,
           data: { ...n.data, parent_id: groupId },
@@ -1030,9 +1042,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       const group = state.nodes.find((n) => n.id === groupId)
       if (!group) return state
 
-      const groupAbsX = group.position.x
-      const groupAbsY = group.position.y
-
+      const absolute = absoluteResolver(state.nodes)
       const nodes = state.nodes
         .filter((n) => n.id !== groupId)
         .map((n) => {
@@ -1041,10 +1051,7 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
             ...n,
             parentId: undefined,
             extent: undefined,
-            position: {
-              x: n.position.x + groupAbsX,
-              y: n.position.y + groupAbsY,
-            },
+            position: absolute(n),
             data: { ...n.data, parent_id: undefined },
           }
         })
@@ -1208,16 +1215,14 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
       )
       if (detaching.size === 0) return state
 
+      const absolute = absoluteResolver(state.nodes)
       const nodes = state.nodes.map((n) => {
         if (!detaching.has(n.id)) return n
         return {
           ...n,
           parentId: undefined,
           extent: undefined,
-          position: {
-            x: n.position.x + group.position.x,
-            y: n.position.y + group.position.y,
-          },
+          position: absolute(n),
           data: { ...n.data, parent_id: undefined },
         }
       })

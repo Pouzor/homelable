@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useReactFlow, type Node, type OnNodeDrag } from '@xyflow/react'
+import { absolutePosition } from '@/utils/absolutePosition'
 import { computeSnap, unionBox, type Box, type Guide } from '@/utils/alignment'
 import {
   type AlignmentSettings,
@@ -10,28 +11,6 @@ import {
 import type { NodeData } from '@/types'
 
 type NodeDrag = OnNodeDrag<Node<NodeData>>
-
-// Absolute canvas position of a node: React Flow stores a parented node's
-// position relative to its parent, so we walk the parentId chain and sum.
-// `seen` guards against a corrupted cycle in the hierarchy.
-function absolutePosition(
-  n: Node<NodeData>,
-  byId: Map<string, Node<NodeData>>,
-): { x: number; y: number } {
-  let x = n.position.x
-  let y = n.position.y
-  const seen = new Set<string>([n.id])
-  let parentId = n.parentId
-  while (parentId && !seen.has(parentId)) {
-    seen.add(parentId)
-    const parent = byId.get(parentId)
-    if (!parent) break
-    x += parent.position.x
-    y += parent.position.y
-    parentId = parent.parentId
-  }
-  return { x, y }
-}
 
 // Boxes are expressed in absolute canvas coordinates so a node inside a group
 // or a container_mode node aligns against siblings *and* outside nodes.
