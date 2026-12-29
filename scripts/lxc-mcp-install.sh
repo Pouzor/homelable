@@ -94,6 +94,13 @@ EOF
 fi
 
 VENV="$MCP_DIR/.venv"
+# The community-scripts updater rebuilds this venv with uv, as root: it has no
+# pip, and its interpreter can live under /root, which $SERVICE_USER cannot read
+# (the unit then dies with 203/EXEC). Rebuild any venv that user cannot run.
+if [[ -d "$VENV" ]] && ! (cd / && runuser -u "$SERVICE_USER" -- "$VENV/bin/python" -m pip --version) >/dev/null 2>&1; then
+  log "Rebuilding venv: '$SERVICE_USER' cannot run its Python, or it has no pip"
+  rm -rf "$VENV"
+fi
 if [[ ! -d "$VENV" ]]; then
   log "Creating venv at $VENV"
   python3 -m venv "$VENV"
