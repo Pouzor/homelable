@@ -22,6 +22,9 @@ export function ExportModal({ open, onClose, getElement }: ExportModalProps) {
   const [quality, setQuality] = useState<ExportQuality>('high')
   const [format, setFormat] = useState<ExportFormat>('png')
   const [background, setBackground] = useState<ExportBackground>('dark')
+  // null until the user picks: the grid then follows the background, off for printing.
+  const [gridChoice, setGridChoice] = useState<boolean | null>(null)
+  const showGrid = gridChoice ?? background !== 'white'
   const [exporting, setExporting] = useState(false)
 
   const handleExport = async () => {
@@ -30,9 +33,9 @@ export function ExportModal({ open, onClose, getElement }: ExportModalProps) {
     setExporting(true)
     try {
       if (format === 'svg') {
-        await exportToSvg(el, background)
+        await exportToSvg(el, background, { showGrid })
       } else {
-        await exportToPng(el, quality, background)
+        await exportToPng(el, quality, background, { showGrid })
       }
       onClose()
     } finally {
@@ -104,6 +107,16 @@ export function ExportModal({ open, onClose, getElement }: ExportModalProps) {
             ))}
           </div>
         </div>
+
+        <label className="flex items-center gap-2 pb-2 text-sm text-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showGrid}
+            onChange={(e) => setGridChoice(e.target.checked)}
+            className="accent-primary cursor-pointer"
+          />
+          Show grid
+        </label>
 
         <DialogFooter className="gap-2">
           <Button variant="ghost" onClick={onClose} disabled={exporting}>Cancel</Button>
