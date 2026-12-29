@@ -1,4 +1,4 @@
-# CI override — exposes backend port 8000 and injects credentials.
+# CI override — exposes the backend port (BACKEND_PORT, default 8000) and injects credentials.
 # Usage: docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d backend frontend
 #
 # AUTH_PASSWORD_HASH uses $$ escaping: docker-compose converts $$ → $ before
@@ -7,7 +7,7 @@
 services:
   backend:
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8000}:${BACKEND_PORT:-8000}"
     environment:
       AUTH_USERNAME: admin
       # bcrypt hash of "admin" — $$ is docker-compose escape for literal $

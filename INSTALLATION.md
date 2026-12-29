@@ -91,25 +91,28 @@ then `docker compose up -d`. Caveats:
   inside a VM, so host networking still does not reach your physical LAN. There
   is no MAC-capable Docker setup on those platforms — run the
   [bare-metal install](#bare-metal--no-docker) instead.
-- The backend binds `8000` directly on the host, with no port mapping and no
-  network isolation from other host services.
-- `frontend` and `mcp` reach the backend at `http://backend:8000` over the
-  `homelable` bridge. Once the backend leaves that network the name `backend`
+- The backend binds `BACKEND_PORT` (default `8000`) directly on the host, with
+  no port mapping and no network isolation from other host services.
+- If `8000` is already taken, set `BACKEND_PORT` in `.env`: the compose files
+  pass it to the backend, frontend and MCP services. Outside Compose
+  (`docker run`), set `UVICORN_PORT` on the backend container instead.
+- `frontend` and `mcp` reach the backend at `http://backend:<BACKEND_PORT>` over
+  the `homelable` bridge. Once the backend leaves that network the name `backend`
   no longer resolves — nginx refuses to start with
   `host not found in upstream "backend"` and the frontend restart-loops. Keep
   both services on the bridge and point them at the host instead; the compose
-  files carry these lines commented out under each service:
+  files describe these edits in the comments under each service:
 
   ```yaml
     frontend:
       environment:
-        BACKEND_UPSTREAM: "host.docker.internal:8000"
+        BACKEND_UPSTREAM: "host.docker.internal:${BACKEND_PORT:-8000}"
       extra_hosts:
         - "host.docker.internal:host-gateway"
 
     mcp:
       environment:
-        BACKEND_URL: "http://host.docker.internal:8000"
+        BACKEND_URL: "http://host.docker.internal:${BACKEND_PORT:-8000}"
       extra_hosts:
         - "host.docker.internal:host-gateway"
   ```
@@ -118,7 +121,7 @@ then `docker compose up -d`. Caveats:
   nginx proxies `/api`, `/ws`, `/docs`, `/redoc` and `/openapi.json` to; it is
   read at container start, so the prebuilt image honours it. The UI stays on
   port `3000`. A host firewall that drops traffic from Docker subnets to the
-  host (some `ufw` setups) must allow port `8000` from them.
+  host (some `ufw` setups) must allow the backend port from them.
 
 The alternative, if you would rather keep the backend isolated, is a **macvlan**
 network, which gives the container its own MAC and IP on your physical LAN.

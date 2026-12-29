@@ -8,6 +8,22 @@ from httpx import AsyncClient
 from app.core.config import Settings
 
 
+def test_backend_port_defaults_and_reads_env_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("BACKEND_PORT", raising=False)
+    env_file = tmp_path / ".env"
+    assert Settings(secret_key="x", _env_file=None).backend_port == "8000"
+
+    env_file.write_text("BACKEND_PORT=8010\n")
+    settings = Settings(secret_key="x", _env_file=env_file)
+    assert settings.backend_port == "8010"
+
+
+def test_backend_port_tolerates_kubernetes_service_link(monkeypatch):
+    """A Service named `backend` makes Kubernetes inject BACKEND_PORT as a URL."""
+    monkeypatch.setenv("BACKEND_PORT", "tcp://10.0.0.5:8000")
+    assert Settings(secret_key="x", _env_file=None).backend_port == "tcp://10.0.0.5:8000"
+
+
 @pytest.mark.asyncio
 async def test_get_settings_requires_auth(client: AsyncClient):
     res = await client.get("/api/v1/settings")

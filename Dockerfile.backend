@@ -15,6 +15,11 @@ COPY VERSION /app/VERSION
 # Create data directory (volume mount point)
 RUN mkdir -p /app/data
 
+# uvicorn reads its port from UVICORN_PORT; the compose files set it from the user's
+# BACKEND_PORT. Do not read BACKEND_PORT here: Kubernetes injects
+# BACKEND_PORT=tcp://<ip>:<port> into every pod next to a Service named `backend`.
+ENV UVICORN_PORT=8000
+
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0"]

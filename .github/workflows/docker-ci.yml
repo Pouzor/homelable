@@ -148,6 +148,26 @@ jobs:
           docker logs frontend-readonly
           exit 1
 
+      # ── Smoke: a Kubernetes service link does not change the backend port ─────
+      # A Service named `backend` injects BACKEND_PORT=tcp://<ip>:<port> into the
+      # pod. The image must ignore it and keep listening on 8000.
+      - name: Smoke — BACKEND_PORT injected by Kubernetes is ignored
+        run: |
+          IMAGE=$(docker inspect --format '{{.Image}}' \
+            "$(docker compose -f docker-compose.yml -f docker-compose.ci.yml ps -q backend)")
+          docker run -d --name backend-k8s-link \
+            -e SECRET_KEY=ci-only-secret-key-not-for-production \
+            -e BACKEND_PORT=tcp://10.0.0.5:8000 \
+            -p 8002:8000 "$IMAGE"
+          for i in $(seq 1 30); do
+            STATUS=$(curl -so /dev/null -w "%{http_code}" http://localhost:8002/api/v1/health || true)
+            [ "$STATUS" = "200" ] && exit 0
+            sleep 1
+          done
+          echo "Backend with a Kubernetes BACKEND_PORT returned $STATUS" >&2
+          docker logs backend-k8s-link
+          exit 1
+
       # ── Tier 3: integration tests against the live stack ──────────────────────
       - uses: actions/setup-python@v5
         with:
@@ -165,6 +185,24 @@ jobs:
           cd backend
           pytest tests/test_integration.py -v
 
+      # ── Smoke: BACKEND_PORT moves the backend and everything that targets it ──
+      # Last, because it recreates the stack: --wait needs the healthcheck to follow
+      # the port, and the proxied call needs the frontend upstream to follow it.
+      - name: Smoke — BACKEND_PORT changes the backend port
+        env:
+          BACKEND_PORT: "8010"
+        run: |
+          COMPOSE="docker compose -f docker-compose.yml -f docker-compose.ci.yml"
+          $COMPOSE up -d --wait --wait-timeout 90 backend frontend
+          $COMPOSE exec -T backend curl -sf http://localhost:8010/api/v1/health
+          for i in $(seq 1 15); do
+            STATUS=$(curl -so /dev/null -w "%{http_code}" http://localhost:3000/api/v1/health || true)
+            [ "$STATUS" = "200" ] && exit 0
+            sleep 1
+          done
+          echo "Proxied health with BACKEND_PORT=8010 returned $STATUS" >&2
+          exit 1
+
       # ── Teardown ──────────────────────────────────────────────────────────────
       - name: Dump logs on failure
         if: failure()
@@ -173,5 +211,5 @@ jobs:
       - name: Stop stack
         if: always()
         run: |
-          docker rm -f frontend-upstream frontend-custom-rw frontend-custom-ro frontend-readonly 2>/dev/null || true
+          docker rm -f frontend-upstream frontend-custom-rw frontend-custom-ro frontend-readonly backend-k8s-link 2>/dev/null || true
           docker compose -f docker-compose.yml -f docker-compose.ci.yml down -v

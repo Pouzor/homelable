@@ -7,6 +7,8 @@ services:
     environment:
       SQLITE_PATH: /app/data/homelab.db
       CORS_ORIGINS: '["http://localhost:3000"]'
+      # Port the backend listens on — set BACKEND_PORT in .env to change it
+      UVICORN_PORT: "${BACKEND_PORT:-8000}"
     volumes:
       - backend_data:/app/data
     networks:
@@ -27,13 +29,14 @@ services:
       - "3000:80"
     depends_on:
       - backend
+    environment:
+      BACKEND_UPSTREAM: "backend:${BACKEND_PORT:-8000}"
     networks:
       - homelable
     # Backend on network_mode: host (see INSTALLATION.md, "Scanning from Docker")?
-    # `backend` no longer resolves from this network; keep the frontend here and
-    # point nginx at the host instead:
-    # environment:
-    #   BACKEND_UPSTREAM: "host.docker.internal:8000"
+    # `backend` no longer resolves from this network; keep the frontend here,
+    # set BACKEND_UPSTREAM above to "host.docker.internal:${BACKEND_PORT:-8000}"
+    # and uncomment:
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
 
@@ -45,12 +48,12 @@ services:
     env_file:
       - .env
     environment:
-      BACKEND_URL: "http://backend:8000"
+      BACKEND_URL: "http://backend:${BACKEND_PORT:-8000}"
     depends_on:
       - backend
     networks:
       - homelable
-    # Backend on network_mode: host? Use BACKEND_URL "http://host.docker.internal:8000"
+    # Backend on network_mode: host? Use BACKEND_URL "http://host.docker.internal:${BACKEND_PORT:-8000}"
     # above, and uncomment:
     # extra_hosts:
     #   - "host.docker.internal:host-gateway"
