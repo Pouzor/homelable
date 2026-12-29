@@ -63,7 +63,8 @@ class UnraidImportResponse(BaseModel):
     nodes: list[UnraidNodeOut]
     edges: list[UnraidEdgeOut]
     device_count: int
-    # Why VMs were left out (e.g. the key has no VM access); None when they weren't.
+    # Why containers or VMs were left out (e.g. Docker is off, or the key has no VM
+    # access); None when they weren't.
     notice: str | None = None
 
 

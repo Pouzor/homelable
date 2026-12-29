@@ -63,6 +63,10 @@ _VERSION_QUERY = "query { info { os { hostname } versions { core { unraid } } } 
 # with the VM manager off, must not cost the user the containers.
 _VM_QUERY = "query { vms { domains { id name state } } }"
 
+_NO_CONTAINERS_NOTICE = (
+    "Containers were not imported: the server did not return its container list. Is Docker turned off?"
+)
+
 # libvirt states in which the guest is up. IDLE is a running guest blocked on I/O.
 _VM_ONLINE_STATES = {"RUNNING", "IDLE"}
 
@@ -380,6 +384,9 @@ def _parse_inventory(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     info = data.get("info")
     docker = data.get("docker")
+    if docker is None:
+        # Docker is turned off: the API answers the rest of the query.
+        docker = {}
     if not isinstance(info, dict) or not isinstance(docker, dict):
         raise ValueError("Malformed Unraid API response")
     host_key = _host_key(info)
@@ -401,6 +408,8 @@ def _parse_inventory(
     }
 
     host = _host_node(info, host_ieee)
+    # False when the API gave no container list, which is not the same as an empty one.
+    host["containers_read"] = isinstance(docker.get("containers"), list)
     if web_ui:
         host["services"] = [web_ui]
     nodes = [host]
@@ -471,7 +480,7 @@ async def fetch_unraid_inventory(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
     """Fetch the Unraid host, its containers and VMs: (nodes, edges, notice).
 
-    ``notice`` says why VMs were left out, when they were; None otherwise.
+    ``notice`` says why containers or VMs were left out, when they were; None otherwise.
 
     Raises:
         ConnectionError: transport/TLS/auth failures (sanitized message).
@@ -480,13 +489,16 @@ async def fetch_unraid_inventory(
     try:
         async with _client(host, port, api_key, verify_tls, use_https) as client:
             data = await _query(client, _INVENTORY_QUERY)
-            vms, notice = await _fetch_vms(client)
+            vms, vm_notice = await _fetch_vms(client)
     except UnraidAuthError:
         raise
     except httpx.HTTPError as exc:
         raise ConnectionError(_sanitize_unraid_error(exc)) from exc
     nodes, edges = _parse_inventory(data, vms, _server_web_ui(host, port, use_https))
-    return nodes, edges, notice
+    notices = [] if nodes[0]["containers_read"] else [_NO_CONTAINERS_NOTICE]
+    if vm_notice:
+        notices.append(vm_notice)
+    return nodes, edges, " ".join(notices) or None
 
 
 async def test_unraid_connection(

@@ -33,6 +33,6 @@ export interface UnraidImportResponse {
   nodes: UnraidNode[]
   edges: UnraidEdge[]
   device_count: number
-  /** Why VMs were left out (e.g. the API key has no VM access). */
+  /** Why containers or VMs were left out (e.g. Docker is off, or the API key has no VM access). */
   notice?: string | null
 }

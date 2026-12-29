@@ -380,15 +380,20 @@ async def _replace_links(
     """Replace this host's host->container links with the fresh set.
 
     Scoped to the imported host so a second Unraid server keeps its own links.
+    Links to containers stay when the server gave no container list (Docker off).
     """
-    hosts = [n["ieee_address"] for n in nodes_raw if n.get("type") == "docker_host"]
-    if hosts:
-        await db.execute(
-            sa_delete(InventoryDeviceLink).where(
-                InventoryDeviceLink.discovery_source == _UNRAID_SOURCE,
-                InventoryDeviceLink.source_ieee.in_(hosts),
-            )
+    for n in nodes_raw:
+        if n.get("type") != "docker_host":
+            continue
+        host_ieee = n["ieee_address"]
+        stale = sa_delete(InventoryDeviceLink).where(
+            InventoryDeviceLink.discovery_source == _UNRAID_SOURCE,
+            InventoryDeviceLink.source_ieee == host_ieee,
         )
+        if not n.get("containers_read", True):
+            prefix = f"unraid-{host_ieee.removeprefix('unraid-host-')}-ct-"
+            stale = stale.where(~InventoryDeviceLink.target_ieee.startswith(prefix, autoescape=True))
+        await db.execute(stale)
     recorded = 0
     seen: set[tuple[str, str]] = set()
     for e in edges_raw:

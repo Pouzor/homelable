@@ -34,7 +34,9 @@ Containers managed by Unraid's own Docker page and containers started by a
 Docker Compose plugin are both listed by the API and imported the same way.
 
 If the API key cannot read VMs, the containers still import and the dialog
-(or the Scan History entry) says why VMs were left out.
+(or the Scan History entry) says why VMs were left out. The same goes the other
+way when Docker is turned off on the server: the server and its VMs import, and
+containers imported earlier keep their links.
 
 ---
 
