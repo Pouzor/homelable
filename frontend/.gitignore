@@ -12,6 +12,8 @@ dist
 dist-ssr
 dist-demo
 coverage
+test-results
+playwright-report
 *.local
 
 # Editor directories and files
