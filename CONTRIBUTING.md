@@ -204,6 +204,21 @@ Test files live in `__tests__/` next to their module, named `*.test.ts(x)`.
 
 **What to test:** Zustand store actions, utility functions, non-trivial component logic.
 
+### Browser tests (Playwright)
+
+```bash
+cd frontend
+npx playwright install chromium   # once, and after a Playwright upgrade
+npm run test:e2e                  # headless
+npm run test:e2e:ui               # step through each test in a window
+```
+
+They run the standalone build (no backend) in Chromium, and in CI on every pull request — not in the pre-commit hook. When one fails in CI, download the `playwright-report` artifact and open it with `npx playwright show-report <folder>`.
+
+Test files live in `frontend/e2e/`, named `*.e2e.ts`, with shared seeding and drag helpers in `helpers.ts`.
+
+**What to test:** what jsdom cannot — drag & drop, layout, overlapping elements, save and reload. Anything a Vitest test can cover belongs there instead.
+
 ### Backend
 
 ```bash
