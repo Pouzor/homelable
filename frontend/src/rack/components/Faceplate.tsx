@@ -178,8 +178,6 @@ interface Props {
    * mode: a cable must never end on an invisible socket.
    */
   revealedPortIds?: Set<string>
-  /** Ports take the pointer (patch mode). */
-  interactivePorts?: boolean
   /**
    * Multiplies the socket artwork.
    *
@@ -191,9 +189,6 @@ interface Props {
   /** Port id -> colour of the cable plugged into it. */
   patchedPorts?: Map<string, string>
   draftPortId?: string | null
-  /** Press arms the port; release over another one closes the patch. */
-  onPortPointerDown?: (portId: string) => void
-  onPortPointerUp?: (portId: string) => void
 }
 
 export const Faceplate = memo(function Faceplate({
@@ -210,12 +205,9 @@ export const Faceplate = memo(function Faceplate({
   revealed,
   portVisibility,
   revealedPortIds,
-  interactivePorts,
   portScale,
   patchedPorts,
   draftPortId,
-  onPortPointerDown,
-  onPortPointerUp,
 }: Props) {
   const template = getFaceplate(faceplateId)
   const palette = useRackPalette()
@@ -228,7 +220,7 @@ export const Faceplate = memo(function Faceplate({
   // template's own rule — patch-facing gear on, everything else on focus.
   const plateAlwaysShows =
     portVisibility === 'always' || (portVisibility !== 'hover' && !!template.alwaysShowPorts)
-  const showPorts = plateAlwaysShows || revealed || interactivePorts
+  const showPorts = plateAlwaysShows || revealed
 
   const labelX = template.labelBox.x * width
   const labelW = template.labelBox.w * width
@@ -302,32 +294,8 @@ export const Faceplate = memo(function Faceplate({
             <g
               key={port.id}
               transform={`translate(${cx} ${cy})`}
-              style={{
-                cursor: interactivePorts ? 'crosshair' : undefined,
-                pointerEvents: interactivePorts ? 'auto' : 'none',
-              }}
-              onPointerDown={
-                interactivePorts
-                  ? (e) => {
-                      // Keep the press off the plate: it would start an HTML5
-                      // drag of the mount instead of a cable.
-                      e.stopPropagation()
-                      e.preventDefault()
-                      onPortPointerDown?.(port.id)
-                    }
-                  : undefined
-              }
-              onPointerUp={
-                interactivePorts
-                  ? (e) => {
-                      e.stopPropagation()
-                      onPortPointerUp?.(port.id)
-                    }
-                  : undefined
-              }
+              style={{ pointerEvents: 'none' }}
             >
-              {/* Grab area: a 6px socket is too small to aim a cable at. */}
-              {interactivePorts && <circle r={Math.max(w, h) * 0.85} fill="transparent" />}
               {port.type === 'rj45' ? (
                 <path
                   d={rj45Path(w, h)}
@@ -362,6 +330,59 @@ export const Faceplate = memo(function Faceplate({
             </g>
           )
         })}
+    </svg>
+  )
+})
+
+interface PortTargetsProps {
+  ports: Port[]
+  width: number
+  height: number
+  x: number
+  y: number
+  onPortPointerDown: (portId: string) => void
+  onPortPointerUp: (portId: string) => void
+}
+
+/**
+ * The artwork stays on the plate, but in patch mode the grab areas must sit
+ * above CableLayer (z-index 5). Otherwise an existing cable's wide hit stroke
+ * or annotation can swallow a press on a neighbouring, even unpatched, port.
+ */
+export const PortTargets = memo(function PortTargets({
+  ports, width, height, x, y, onPortPointerDown, onPortPointerUp,
+}: PortTargetsProps) {
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      style={{ position: 'absolute', left: x, top: y, zIndex: 6, pointerEvents: 'none' }}
+    >
+      {ports.map((port) => {
+        const { w, h } = portShapeSize(port.type)
+        return (
+          <circle
+            key={port.id}
+            cx={port.x * width}
+            cy={port.y * height}
+            r={Math.max(w, h) * 0.85}
+            fill="transparent"
+            style={{ pointerEvents: 'all', cursor: 'crosshair' }}
+            onPointerDown={(e) => {
+              e.stopPropagation()
+              e.preventDefault()
+              onPortPointerDown(port.id)
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation()
+              onPortPointerUp(port.id)
+            }}
+          >
+            <title>{`${port.label} · ${port.type}`}</title>
+          </circle>
+        )
+      })}
     </svg>
   )
 })

@@ -3,8 +3,10 @@
  * its LED from the Device Inventory's live `node_status`.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, act } from '@testing-library/react'
 import { RackFlowNode } from '../components/RackFlowNode'
+import { CableLayer } from '../components/CableLayer'
+import { portPosition } from '../layout'
 import { useRackStore } from '../store'
 import { rackPalette } from '../rackTheme'
 import { useThemeStore } from '@/stores/themeStore'
@@ -14,7 +16,12 @@ import { toast } from 'sonner'
 
 vi.mock('@xyflow/react', async () => {
   const { mockReactFlow } = await import('@/test/mocks')
-  return mockReactFlow({ useReactFlow: () => ({ getZoom: () => 1 }) })
+  const React = await import('react')
+  return mockReactFlow({
+    useReactFlow: () => ({ getZoom: () => 1, screenToFlowPosition: (p: unknown) => p }),
+    ViewportPortal: ({ children }: { children?: React.ReactNode }) =>
+      React.createElement('div', { 'data-testid': 'viewport-portal' }, children),
+  })
 })
 
 vi.mock('sonner', async () => (await import('@/test/mocks')).mockSonner())
@@ -108,10 +115,11 @@ describe('RackFlowNode patching', () => {
     return { a: found[0], b: found[found.length - 1] }
   }
 
-  /** The port's group, found through the <title> the plate gives it. */
+  /** The port target in patch mode, otherwise its artwork on the plate. */
   function portGroup(label: string, portLabel: string, portType: string) {
     const plate = screen.getByTitle(new RegExp(`^${label} ·`))
-    const title = Array.from(plate.querySelectorAll('title')).find(
+    const target = plate.querySelector('[data-testid="viewport-portal"]') ?? plate
+    const title = Array.from(target.querySelectorAll('title')).find(
       (t) => t.textContent === `${portLabel} · ${portType}`,
     )
     if (!title) throw new Error(`no port ${portLabel} on ${label}`)
@@ -124,6 +132,46 @@ describe('RackFlowNode patching', () => {
     fireEvent.pointerDown(portGroup(a.device.label, a.port.label, a.port.type))
     expect(store().cableDraft).toBeNull()
     expect(store().cableDrag).toBeNull()
+  })
+
+  it('places the dense switch targets above existing cable hits only in patch mode', () => {
+    const rack = store().racks[0]
+    const sw = store().devices.find((d) => d.id === 'dev-sw24')!
+    const ports = getFaceplate('switch-48').ports.map((p, i) => ({ ...p, id: `dense-${i}` }))
+    const dense = { ...sw, faceplateId: 'switch-48', ports }
+    useRackStore.setState({
+      devices: store().devices.map((d) => d.id === sw.id ? dense : d),
+      cables: [],
+    })
+    // Keep a real visible cable on port 1; neighbouring port targets must take precedence.
+    const id = store().addCable(
+      { deviceId: dense.id, portId: ports[0].id },
+      { deviceId: 'dev-patch', portId: store().devices.find((d) => d.id === 'dev-patch')!.ports[2].id },
+    )
+    expect(id).toBeTruthy()
+    store().setCableVisibility('always')
+    render(<><RackFlowNode {...({ id: rack.id } as NodeProps)} /><CableLayer /></>)
+    const plate = screen.getByTitle(new RegExp(`^${dense.label} ·`))
+    expect(plate.querySelector('[data-testid="viewport-portal"]')).toBeNull()
+
+    act(() => store().toggleCableMode())
+    const targets = plate.querySelector<SVGSVGElement>('[data-testid="viewport-portal"] svg')!
+    expect(targets).not.toBeNull()
+    const cableSvg = screen.getAllByTestId(/^cable-hit-/)[0].closest('svg')!
+    expect(Number(targets.style.zIndex)).toBeGreaterThan(Number(cableSvg.style.zIndex))
+    expect(targets.style.pointerEvents).toBe('none')
+    const circles = Array.from(targets.querySelectorAll('circle'))
+    expect(circles).toHaveLength(ports.length)
+    const target = circles[3]
+    const expected = portPosition(rack, dense, ports[3])
+    expect(parseFloat(targets.style.left) + Number(target.getAttribute('cx'))).toBeCloseTo(expected.x)
+    expect(parseFloat(targets.style.top) + Number(target.getAttribute('cy'))).toBeCloseTo(expected.y)
+    expect(target.style.pointerEvents).toBe('all')
+    fireEvent.pointerDown(target)
+    expect(store().cableDraft).toEqual({ deviceId: dense.id, portId: ports[3].id })
+    act(() => store().toggleCableMode())
+    expect(plate.querySelector('[data-testid="viewport-portal"]')).toBeNull()
+    expect(store().cableDraft).toBeNull()
   })
 
   it('patches a cable dragged from one port to another', () => {
