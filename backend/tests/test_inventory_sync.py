@@ -19,6 +19,7 @@ from app.services.inventory_sync import (
     find_device_for,
     hydrated_node,
     link_facts,
+    merge_facts_into_device,
     merge_properties,
     merge_services,
     normalize_view_key,
@@ -279,6 +280,40 @@ class TestMergeRules:
         assert out[0]["icon"] == "brand:pihole"
 
 
+class TestMergeLiveStatus:
+    def test_none_checker_status_can_be_updated_repeatedly(self):
+        device = InventoryDevice(check_method="none", status_live="online")
+        for status in ("offline", "online"):
+            merge_facts_into_device(device, {"status": status}, overwrite_scalars=True, replace_lists=False)
+            assert device.status_live == status
+
+    @pytest.mark.parametrize("check_method", ["ping", None, ""])
+    def test_other_check_methods_keep_known_status(self, check_method):
+        device = InventoryDevice(check_method=check_method, status_live="online")
+        merge_facts_into_device(device, {"status": "offline"}, overwrite_scalars=True, replace_lists=False)
+        assert device.status_live == "online"
+
+    def test_gap_fill_keeps_known_status_without_checker(self):
+        device = InventoryDevice(check_method="none", status_live="online")
+        merge_facts_into_device(device, {"status": "offline"}, overwrite_scalars=False, replace_lists=False)
+        assert device.status_live == "online"
+
+    @pytest.mark.parametrize(
+        ("initial_method", "incoming_method", "expected_status"),
+        [("ping", "none", "offline"), (None, "none", "offline"), ("none", "ping", "online")],
+    )
+    def test_status_uses_check_method_from_same_update(self, initial_method, incoming_method, expected_status):
+        device = InventoryDevice(check_method=initial_method, status_live="online")
+        merge_facts_into_device(
+            device,
+            {"check_method": incoming_method, "status": "offline"},
+            overwrite_scalars=True,
+            replace_lists=False,
+        )
+        assert device.check_method == incoming_method
+        assert device.status_live == expected_status
+
+
 class TestChangedFacts:
     """What a save is allowed to write: its edit, not its whole snapshot."""
 
@@ -329,11 +364,12 @@ class TestChangedFacts:
         # Replace semantics need the full list, and the untouched one stays out.
         assert changed_facts(device, facts) == {"properties": []}
 
-    def test_live_status_only_fills_a_row_never_checked(self):
+    @pytest.mark.parametrize("check_method", ["ping", "none"])
+    def test_live_status_only_fills_a_row_never_checked(self, check_method):
         unknown = InventoryDevice(id="d-1", status_live="unknown")
         assert changed_facts(unknown, {"status": "online"}) == {"status": "online"}
-        checked = InventoryDevice(id="d-2", status_live="offline")
-        # The status checker owns reachability; a stale canvas must not reset it.
+        checked = InventoryDevice(id="d-2", check_method=check_method, status_live="offline")
+        # A stale canvas must not reset known status, even without a checker.
         assert changed_facts(checked, {"status": "online"}) == {}
 
 

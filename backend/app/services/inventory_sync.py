@@ -526,13 +526,18 @@ def merge_facts_into_device(
     else:
         device.services = merge_services(device.services, facts.get("services"))
 
-    # Live status: keep the freshest observation rather than the last writer.
+    # Checker-owned status belongs to the checker / freshest observation.
+    # A "none" device has no checker, so an explicit update is its only writer.
+    # Canvas snapshots cannot overwrite a known status: changed_facts filters it out.
     last_seen, status, last_scan = facts.get("last_seen"), facts.get("status"), facts.get("last_scan")
     if last_seen and (device.last_seen is None or last_seen > device.last_seen):
         device.last_seen = last_seen
         device.status_live = status or device.status_live
         device.response_time_ms = facts.get("response_time_ms")
-    elif device.status_live in (None, "", "unknown") and status:
+    elif status and (
+        device.status_live in (None, "", "unknown")
+        or (overwrite_scalars and device.check_method == "none")
+    ):
         device.status_live = status
     if last_scan and (device.last_scan is None or last_scan > device.last_scan):
         device.last_scan = last_scan

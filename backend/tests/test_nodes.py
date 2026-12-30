@@ -40,6 +40,23 @@ async def test_update_node(client: AsyncClient, headers: dict):
     assert res.json()["ip"] == "10.0.0.1"
 
 
+@pytest.mark.parametrize("check_method", ["none", "ping"])
+async def test_update_node_status_respects_checker(client: AsyncClient, headers: dict, check_method: str):
+    create = await client.post(
+        "/api/v1/nodes",
+        json={"type": "server", "label": "Server", "check_method": check_method, "status": "online"},
+        headers=headers,
+    )
+    assert create.status_code == 201
+    assert create.json()["status"] == "online"
+    node_id = create.json()["id"]
+
+    for status in ("offline", "online"):
+        res = await client.patch(f"/api/v1/nodes/{node_id}", json={"status": status}, headers=headers)
+        assert res.status_code == 200
+        assert res.json()["status"] == (status if check_method == "none" else "online")
+
+
 async def test_delete_node(client: AsyncClient, headers: dict):
     create = await client.post("/api/v1/nodes", json={"type": "switch", "label": "Switch", "status": "unknown"}, headers=headers)
     node_id = create.json()["id"]
