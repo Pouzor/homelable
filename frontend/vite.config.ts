@@ -15,6 +15,10 @@ const appVersion = fs.readFileSync(path.resolve(__dirname, '../VERSION'), 'utf-8
 const rawBase = (process.env.VITE_BASE_PATH ?? '').trim()
 const base = !rawBase || rawBase === '/' ? '/' : `/${rawBase}/`.replace(/\/{2,}/g, '/')
 
+// The backend behind /api and /ws. Overridden by the browser tests, which must never
+// reach the one a developer keeps on :8000.
+const apiTarget = process.env.API_PROXY_TARGET || 'http://localhost:8000'
+
 export default defineConfig({
   base,
   define: {
@@ -44,13 +48,13 @@ export default defineConfig({
     // calls /<base>/api/v1, and the prefix is stripped before hitting uvicorn.
     proxy: {
       [`${base}api`]: {
-        target: 'http://localhost:8000',
+        target: apiTarget,
         changeOrigin: true,
         ws: true,
         rewrite: (p: string) => p.replace(base, '/'),
       },
       [`${base}ws`]: {
-        target: 'ws://localhost:8000',
+        target: apiTarget.replace(/^http/, 'ws'),
         ws: true,
         rewrite: (p: string) => p.replace(base, '/'),
       },

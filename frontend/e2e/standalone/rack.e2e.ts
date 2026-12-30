@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boxOf, centerOf, drag, mount, openRack, port, rack, save, switchMount } from './helpers'
+import { boxOf, centerOf, drag, mount, openRack, port, rack, save, switchMount } from '../helpers'
 
 test('a device is mounted in a rack, then dragged to another slot', async ({ page }) => {
   await openRack(page, { racks: [rack('Bay 1')] })

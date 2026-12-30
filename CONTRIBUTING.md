@@ -211,11 +211,17 @@ cd frontend
 npx playwright install chromium   # once, and after a Playwright upgrade
 npm run test:e2e                  # headless
 npm run test:e2e:ui               # step through each test in a window
+npm run test:e2e -- --project=standalone   # no backend needed
 ```
 
-They run the standalone build (no backend) in Chromium, and in CI on every pull request — not in the pre-commit hook. When one fails in CI, download the `playwright-report` artifact and open it with `npx playwright show-report <folder>`.
+Two projects run in Chromium:
 
-Test files live in `frontend/e2e/`, named `*.e2e.ts`, with shared seeding and drag helpers in `helpers.ts`.
+- `standalone` (`e2e/standalone/`): no backend, each test has its own browser storage
+- `full` (`e2e/full/`): a real backend started from `backend/.venv` on an empty database, recreated on every run. It never reads your `.env` or your data. Tests share that database, so give what they create its own names
+
+They also run in CI on every pull request — not in the pre-commit hook. When one fails in CI, download the `playwright-report` artifact and open it with `npx playwright show-report <folder>`.
+
+Test files are named `*.e2e.ts`. Shared locators and drag helpers are in `e2e/helpers.ts`, the signed-in page and API fixtures in `e2e/full/fixtures.ts`.
 
 **What to test:** what jsdom cannot — drag & drop, layout, overlapping elements, save and reload. Anything a Vitest test can cover belongs there instead.
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { boxOf, centerOf, drag, handle, nodeByLabel, openCanvas, save, serverNode, zoneNode } from './helpers'
+import { boxOf, centerOf, drag, handle, nodeByLabel, openCanvas, save, serverNode, zoneNode } from '../helpers'
 
 test('a node added from the sidebar survives a save and a reload', async ({ page }) => {
   await openCanvas(page)

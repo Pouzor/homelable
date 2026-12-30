@@ -46,8 +46,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test -- --run
 
-  # Browser tests of the standalone build (no backend): drag & drop, zones, cabling —
-  # what jsdom has no layout engine to check.
+  # Browser tests, on the standalone build and against a real backend: drag & drop,
+  # zones, cabling, login, persistence — what jsdom cannot check.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -61,7 +61,13 @@ jobs:
           node-version: '20'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
       - run: npm ci
+      - run: pip install -r ../backend/requirements.txt
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:e2e
       # Holds the trace of each failed test: DOM, console and screenshots, step by step.
