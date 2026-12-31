@@ -390,6 +390,28 @@ async def test_list_nodes_filters_by_label_case_insensitive(client: AsyncClient,
     assert [n["label"] for n in res.json()] == ["Proxmox"]
 
 
+async def test_list_nodes_label_matches_folded_letters_and_literal_wildcards(client: AsyncClient, headers: dict):
+    """Case-insensitive for every letter, and `_` / `%` are matched literally (#723)."""
+    for label in ("nas-ærø-91d3", "Printer Ærø 91d3", "Café Zoë 91d3"):
+        res = await client.post("/api/v1/nodes", json={"type": "generic", "label": label, "status": "unknown"}, headers=headers)
+        assert res.status_code == 201
+
+    cases = [
+        ("ærø", ["nas-ærø-91d3", "Printer Ærø 91d3"]),
+        ("ÆRØ", ["nas-ærø-91d3", "Printer Ærø 91d3"]),
+        ("NAS-ÆRØ", ["nas-ærø-91d3"]),
+        ("ZOË", ["Café Zoë 91d3"]),
+        ("zoë", ["Café Zoë 91d3"]),
+        ("NAS", ["nas-ærø-91d3"]),
+        ("caf_", []),
+        ("%91d3", []),
+    ]
+    for query, expected in cases:
+        res = await client.get("/api/v1/nodes", params={"label": query}, headers=headers)
+        assert res.status_code == 200
+        assert sorted(n["label"] for n in res.json()) == sorted(expected), query
+
+
 async def test_list_nodes_filters_by_label_no_match(client: AsyncClient, headers: dict):
     await client.post("/api/v1/nodes", json={"type": "server", "label": "Proxmox", "status": "unknown"}, headers=headers)
     res = await client.get("/api/v1/nodes?label=nonexistent", headers=headers)
