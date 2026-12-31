@@ -553,11 +553,19 @@ export const useCanvasStore = create<CanvasState>((rawSet, get) => {
           selected: true,
           parentId: newParentId,
           extent: newParentId ? ('parent' as const) : undefined,
-          // A paste is a new device, not a second view of the copied one: kept,
-          // the inventory link made every copy share one row, so the last
-          // rename overwrote them all on save (#622). One with an ip or mac
-          // still re-joins its row server-side, by identity.
-          data: { ...n.data, parent_id: newParentId, device_id: undefined },
+          // A paste is a new device, not a second view of the copied one: the
+          // inventory link made every copy share one row, so the last rename
+          // overwrote them all on save (#622). The server also re-joins a new
+          // node to an existing row by identity (ip, mac, ieee_address), so
+          // clear those too or every copy still collapses onto one device (#729).
+          data: {
+            ...n.data,
+            parent_id: newParentId,
+            device_id: undefined,
+            ip: undefined,
+            mac: undefined,
+            ieee_address: undefined,
+          },
         }
       })
 
