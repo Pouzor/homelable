@@ -147,10 +147,40 @@ describe('canvasStore — clipboard', () => {
     const { nodes } = useCanvasStore.getState()
     const pasted = nodes.find((n) => n.id !== 'a')!
     expect(pasted.data.device_id).toBeUndefined()
-    // The rest of the copied device is kept, and the original keeps its link.
+    expect(pasted.data.ip).toBeUndefined()
+    // The copied device keeps its non-identity facts, and the original keeps its link and address.
     expect(pasted.data.label).toBe('Immich')
-    expect(pasted.data.ip).toBe('10.0.0.5')
     expect(nodes.find((n) => n.id === 'a')!.data.device_id).toBe('dev-1')
+    expect(nodes.find((n) => n.id === 'a')!.data.ip).toBe('10.0.0.5')
+  })
+
+  it('pasteNodes clears device identity so copies do not rejoin the original inventory row (#729)', () => {
+    const original = makeNode('a', {
+      label: 'Immich',
+      device_id: 'dev-1',
+      hostname: 'immich',
+      ip: '10.0.0.5',
+      mac: 'AA:BB:CC:DD:EE:FF',
+      ieee_address: '0x00124b001234abcd',
+      services: [{ port: 443, protocol: 'tcp', service_name: 'web' }],
+    })
+    useCanvasStore.setState({ nodes: [original], edges: [], clipboard: { nodes: [original], edges: [] } })
+    useCanvasStore.getState().pasteNodes()
+    const { nodes } = useCanvasStore.getState()
+    const pasted = nodes.find((n) => n.id !== 'a')!
+    expect(pasted.data.device_id).toBeUndefined()
+    expect(pasted.data.ip).toBeUndefined()
+    expect(pasted.data.mac).toBeUndefined()
+    expect(pasted.data.ieee_address).toBeUndefined()
+    // Non-identity facts still travel with the copy.
+    expect(pasted.data.label).toBe('Immich')
+    expect(pasted.data.hostname).toBe('immich')
+    expect(pasted.data.services).toEqual([{ port: 443, protocol: 'tcp', service_name: 'web' }])
+    // The original keeps its identity and inventory link.
+    const kept = nodes.find((n) => n.id === 'a')!
+    expect(kept.data.device_id).toBe('dev-1')
+    expect(kept.data.ip).toBe('10.0.0.5')
+    expect(kept.data.mac).toBe('AA:BB:CC:DD:EE:FF')
   })
 
   it('pasteNodes does nothing when clipboard is empty', () => {
