@@ -7,6 +7,8 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { TextPosition } from '@/types'
 import { hexToRgba, rgbaToHex8 } from '@/utils/colorUtils'
+import { themeLabelColor } from '@/utils/nodeColors'
+import { useThemeStore } from '@/stores/themeStore'
 import { isValidCidr } from '@/utils/subnet'
 import styles from './GroupRectModal.module.css'
 
@@ -125,7 +127,8 @@ export function GroupRectModal({
   countSubnetMatches,
   importOnSubmit = false,
 }: GroupRectModalProps) {
-  const [form, setForm] = useState<GroupRectFormData>({ ...DEFAULT_FORM, ...initial })
+  const activeTheme = useThemeStore((s) => s.activeTheme)
+  const [form, setForm] = useState<GroupRectFormData>({ ...DEFAULT_FORM, text_color: themeLabelColor(activeTheme), ...initial })
   const [subnet, setSubnet] = useState('')
 
   const cidrValid = isValidCidr(subnet)

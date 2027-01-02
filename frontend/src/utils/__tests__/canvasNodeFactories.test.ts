@@ -34,6 +34,18 @@ describe('canvasNodeFactories', () => {
     expect(update).toMatchObject({ label: 'DMZ', description: 'public side' })
   })
 
+  it('does not store a text colour that matches the canvas style (#717)', () => {
+    const styled = { ...ZONE, text_color: '#e6edf3' }
+    expect(buildZoneNode('z1', styled, { x: 0, y: 0 }).data.custom_colors?.text_color).toBeUndefined()
+    expect(zoneUpdate(styled, { text_color: '#aabbcc' }).custom_colors?.text_color).toBeUndefined()
+    expect(buildZoneNode('z2', ZONE, { x: 0, y: 0 }).data.custom_colors?.text_color).toBe('#fff')
+
+    const styledText = { ...TEXT, text_color: '#e6edf3' }
+    expect(buildTextNode('t1', styledText, { x: 0, y: 0 }).data.custom_colors?.text_color).toBeUndefined()
+    expect(textUpdate(styledText, {}).custom_colors?.text_color).toBeUndefined()
+    expect(textUpdate(TEXT, {}).custom_colors?.text_color).toBe('#fff')
+  })
+
   it('stores a text in label and clears a legacy text_content on update', () => {
     const text = buildTextNode('t1', TEXT, { x: 0, y: 0 })
     expect(text).toMatchObject({ type: 'text', width: 200, height: 60, data: { label: 'Rack A', type: 'text' } })

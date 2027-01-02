@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { GroupRectNode } from '../nodes/GroupRectNode'
+import { useThemeStore } from '@/stores/themeStore'
 import type { NodeData } from '@/types'
 import type { Node } from '@xyflow/react'
 
@@ -73,5 +74,15 @@ describe('GroupRectNode — label', () => {
   it('renders no label when label is empty', () => {
     renderZone({ label: '' })
     expect(screen.queryByText('DMZ')).toBeNull()
+  })
+
+  it('uses the canvas style colour when no text colour is set, and the chosen one when it is', () => {
+    useThemeStore.setState({ activeTheme: 'light' })
+    renderZone({ label: 'DMZ' })
+    expect(screen.getByText('DMZ').style.color).toBe('rgb(31, 35, 40)')
+
+    useThemeStore.setState({ activeTheme: 'default' })
+    renderZone({ label: 'DMZ', custom_colors: { text_color: '#ff00aa' } })
+    expect(screen.getAllByText('DMZ').at(-1)!.style.color).toBe('rgb(255, 0, 170)')
   })
 })

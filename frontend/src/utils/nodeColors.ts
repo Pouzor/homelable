@@ -7,6 +7,11 @@ export interface NodeColors {
   icon: string
 }
 
+/** The label colour of a canvas style, for a zone or text with no colour of its own (#717). */
+export function themeLabelColor(themeId: ThemeId = 'default'): string {
+  return (THEMES[themeId] ?? THEMES.default).colors.nodeLabelColor
+}
+
 // Derived from the default theme — kept for backward compatibility and tests
 export const NODE_DEFAULT_COLORS: Record<NodeType, NodeColors> = Object.fromEntries(
   (Object.entries(THEMES.default.colors.nodeAccents) as [NodeType, { border: string; icon: string }][]).map(

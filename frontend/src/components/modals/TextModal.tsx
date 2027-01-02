@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { hexToRgba, rgbaToHex8 } from '@/utils/colorUtils'
+import { themeLabelColor } from '@/utils/nodeColors'
+import { useThemeStore } from '@/stores/themeStore'
 
 export type TextBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double' | 'none'
 
@@ -72,7 +74,8 @@ interface TextModalProps {
 }
 
 export function TextModal({ open, onClose, onSubmit, onDelete, initial, title = 'Add Text' }: TextModalProps) {
-  const [form, setForm] = useState<TextFormData>({ ...DEFAULT_FORM, ...initial })
+  const activeTheme = useThemeStore((s) => s.activeTheme)
+  const [form, setForm] = useState<TextFormData>({ ...DEFAULT_FORM, text_color: themeLabelColor(activeTheme), ...initial })
 
   const set = <K extends keyof TextFormData>(key: K, value: TextFormData[K]) =>
     setForm((f) => ({ ...f, [key]: value }))

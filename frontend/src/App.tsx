@@ -78,6 +78,7 @@ import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts'
 import {
   buildAddedNode, buildLegendNode, legendUpdate, buildTextNode, buildZoneNode, textUpdate, zoneUpdate, zoneZIndex, TEXT_SIZE, ZONE_SIZE,
 } from '@/utils/canvasNodeFactories'
+import { themeLabelColor } from '@/utils/nodeColors'
 import {
   applyImportPlan, planProxmoxImport, planUnraidImport, planZigbeeImport, planZwaveImport,
 } from '@/utils/importPlacement'
@@ -797,7 +798,7 @@ export default function App() {
               // as a fallback so a canvas loaded before the fix still shows it.
               description: n.data.description ?? n.data.notes ?? '',
               font: rc.font ?? 'inter',
-              text_color: rc.text_color ?? '#e6edf3',
+              text_color: rc.text_color ?? themeLabelColor(useThemeStore.getState().activeTheme),
               text_position: rc.text_position ?? 'top-left',
               border_color: rc.border ?? '#00d4ff',
               border_style: rc.border_style ?? 'solid',
@@ -831,7 +832,7 @@ export default function App() {
             return {
               text: n.data.text_content ?? n.data.label ?? '',
               font: rc.font ?? 'inter',
-              text_color: rc.text_color ?? '#e6edf3',
+              text_color: rc.text_color ?? themeLabelColor(useThemeStore.getState().activeTheme),
               text_size: rc.text_size ?? 14,
               border_color: rc.border ?? '#30363d',
               border_style: (rc.border_style ?? 'none') as TextFormData['border_style'],

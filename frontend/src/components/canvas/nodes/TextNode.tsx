@@ -1,5 +1,7 @@
 import { NodeResizer, type NodeProps, type Node } from '@xyflow/react'
 import { useCanvasStore } from '@/stores/canvasStore'
+import { useThemeStore } from '@/stores/themeStore'
+import { themeLabelColor } from '@/utils/nodeColors'
 import type { NodeData } from '@/types'
 
 const FONT_FAMILIES: Record<string, string> = {
@@ -10,6 +12,7 @@ const FONT_FAMILIES: Record<string, string> = {
 }
 
 export function TextNode({ id, data, selected }: NodeProps<Node<NodeData>>) {
+  const activeTheme = useThemeStore((s) => s.activeTheme)
   const setEditingTextId = useCanvasStore((s) => s.setEditingTextId)
 
   const rc = data.custom_colors ?? {}
@@ -17,7 +20,7 @@ export function TextNode({ id, data, selected }: NodeProps<Node<NodeData>>) {
   const borderStyle = rc.border_style ?? 'none'
   const borderWidth = rc.border_width ?? 1
   const backgroundColor = rc.background ?? 'transparent'
-  const textColor = rc.text_color ?? '#e6edf3'
+  const textColor = rc.text_color ?? themeLabelColor(activeTheme)
   const textSize: number = rc.text_size ?? 14
   const fontFamily = FONT_FAMILIES[rc.font ?? 'inter'] ?? FONT_FAMILIES.inter
 
