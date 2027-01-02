@@ -164,6 +164,7 @@ export const NODE_TYPE_DEFAULT_ICONS: Record<NodeType, LucideIcon> = {
   firewall:         Flame,
   switch:           Network,
   server:           Server,
+  xcpng:            Layers,
   proxmox:          Layers,
   vm:               Box,
   lxc:              Container,

@@ -1,7 +1,7 @@
 import {
   IspNode, RouterNode, FirewallNode, SwitchNode, ServerNode, VmNode, LxcNode,
   NasNode, KvmNode, AiServerNode, IotNode, ApNode, CameraNode, PrinterNode, ComputerNode, LaptopNode,
-  MobileNode, CplNode, DockerHostNode, DockerContainerNode, GenericNode,
+  MobileNode, CplNode, DockerHostNode, DockerContainerNode, XcpngNode, GenericNode,
   ZigbeeCoordinatorNode, ZigbeeRouterNode, ZigbeeEndDeviceNode,
   ZwaveCoordinatorNode, ZwaveRouterNode, ZwaveEndDeviceNode,
   GridNode, UpsNode, BatteryNode, GeneratorNode, SolarPanelNode, InverterNode,
@@ -21,6 +21,7 @@ export const nodeTypes = {
   switch: SwitchNode,
   server: ServerNode,
   proxmox: ProxmoxGroupNode,
+  xcpng: XcpngNode,
   vm: VmNode,
   lxc: LxcNode,
   nas: NasNode,
