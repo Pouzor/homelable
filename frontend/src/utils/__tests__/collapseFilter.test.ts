@@ -7,6 +7,7 @@ import {
   getZoneChildren,
   computeCollapseInfo,
 } from '../collapseFilter'
+import { deserializeApiCanvas, type ApiEdge, type ApiNode } from '../canvasSerializer'
 import type { EdgeData, NodeData } from '@/types'
 
 interface MkOpts {
@@ -133,6 +134,35 @@ describe('getZoneSpatialChildren', () => {
     const n = mkNode('n', { type: 'server' })
     expect(getZoneSpatialChildren(zone, [zone, n])).toEqual(['n'])
   })
+
+  it('evaluates a nested zone bbox in absolute coordinates and never captures its ancestors', () => {
+    // outer sits at (-400, -300) with center (100, 100).
+    // inner is parented to outer at relative (40, 40) with size 300x200:
+    //   relative bbox: [40..340] x [40..240] (falsely covers outer's center and unrelatedAtOrigin)
+    //   absolute bbox: [-360..-60] x [-260..-60] (covers floatingInsideInner only)
+    const outer = mkNode('outer', { position: { x: -400, y: -300 }, width: 1000, height: 800, type: 'groupRect' })
+    const inner = mkNode('inner', { parentId: 'outer', position: { x: 40, y: 40 }, width: 300, height: 200, type: 'groupRect' })
+    const unrelatedAtOrigin = mkNode('unrelated', { position: { x: 80, y: 80 }, width: 100, height: 60, type: 'server' })
+    const floatingInsideInner = mkNode('floating', { position: { x: -260, y: -200 }, width: 100, height: 60, type: 'server' })
+    expect(
+      getZoneSpatialChildren(inner, [outer, inner, unrelatedAtOrigin, floatingInsideInner]),
+    ).toEqual(['floating'])
+  })
+
+  it('never captures an ancestor zone even when the nested zone covers the ancestor centre in absolute coords', () => {
+    // outer: [0..800] x [0..600], centre (400, 300)
+    // inner: parented to outer at (250, 200), size 300x200 -> abs [250..550] x [200..400] (contains (400, 300))
+    const outer = mkNode('outer', { position: { x: 0, y: 0 }, width: 800, height: 600, type: 'groupRect' })
+    const inner = mkNode('inner', { parentId: 'outer', position: { x: 250, y: 200 }, width: 300, height: 200, type: 'groupRect' })
+    expect(getZoneSpatialChildren(inner, [outer, inner])).toEqual([])
+  })
+
+  it('never captures a larger enclosing unparented zone whose centre lies inside an inner zone', () => {
+    const outer = mkNode('outer', { position: { x: 0, y: 0 }, width: 800, height: 600, type: 'groupRect' })
+    const inner = mkNode('inner', { position: { x: 250, y: 200 }, width: 300, height: 200, type: 'groupRect' })
+    const leaf = mkNode('leaf', { position: { x: 300, y: 250 }, width: 100, height: 60, type: 'server' })
+    expect(getZoneSpatialChildren(inner, [outer, inner, leaf])).toEqual(['leaf'])
+  })
 })
 
 describe('getZoneChildren', () => {
@@ -195,6 +225,62 @@ describe('computeCollapseInfo — spatial collapse via groupRect zones', () => {
     const free = mkNode('free', { position: { x: 2000, y: 2000 }, type: 'server' })
     const info = computeCollapseInfo([a, b, free])
     expect(info.visibleIds.has('free')).toBe(true)
+  })
+
+  it('collapsing a nested groupRect zone hides only its own contents, keeping outer zone and itself visible', () => {
+    // Exact #615 geometry: nested groupRect whose relative bbox overlaps outer's absolute centre
+    const outer = mkNode('outer', { position: { x: -400, y: -300 }, width: 1000, height: 800, type: 'groupRect' })
+    const inner = mkNode('inner', {
+      parentId: 'outer',
+      collapsed: true,
+      position: { x: 40, y: 40 },
+      width: 300,
+      height: 200,
+      type: 'groupRect',
+    })
+    const innerDevice = mkNode('inner-dev', { parentId: 'inner', position: { x: 20, y: 40 }, type: 'server' })
+    const outerSibling = mkNode('outer-sib', { parentId: 'outer', position: { x: 500, y: 40 }, type: 'server' })
+    const unrelated = mkNode('unrelated', { position: { x: 80, y: 80 }, width: 100, height: 60, type: 'server' })
+
+    const info = computeCollapseInfo([outer, inner, innerDevice, outerSibling, unrelated])
+    expect(info.visibleIds).toEqual(new Set(['outer', 'inner', 'outer-sib', 'unrelated']))
+    expect(info.hiddenBy.get('inner-dev')).toBe('inner')
+    expect(info.hiddenBy.has('outer')).toBe(false)
+    expect(info.hiddenBy.has('inner')).toBe(false)
+    expect(getZoneChildren(inner, [outer, inner, innerDevice, outerSibling, unrelated])).toEqual(['inner-dev'])
+  })
+
+  it('collapsing a deeply nested groupRect zone centered over its grandparent keeps all ancestors visible', () => {
+    const grand = mkNode('grand', { position: { x: 0, y: 0 }, width: 1000, height: 800, type: 'groupRect' })
+    const parent = mkNode('parent', { parentId: 'grand', position: { x: 100, y: 100 }, width: 800, height: 600, type: 'groupRect' })
+    const inner = mkNode('inner', {
+      parentId: 'parent',
+      collapsed: true,
+      position: { x: 250, y: 200 },
+      width: 300,
+      height: 200,
+      type: 'groupRect',
+    })
+    const leaf = mkNode('leaf', { parentId: 'inner', position: { x: 20, y: 20 }, type: 'server' })
+    const info = computeCollapseInfo([grand, parent, inner, leaf])
+    expect(info.visibleIds).toEqual(new Set(['grand', 'parent', 'inner']))
+    expect(info.hiddenBy.get('leaf')).toBe('inner')
+  })
+
+  it('collapsing an unparented inner groupRect centered inside an outer groupRect keeps outer visible', () => {
+    const outer = mkNode('outer', { position: { x: 0, y: 0 }, width: 800, height: 600, type: 'groupRect' })
+    const inner = mkNode('inner', {
+      collapsed: true,
+      position: { x: 250, y: 200 },
+      width: 300,
+      height: 200,
+      type: 'groupRect',
+    })
+    const leaf = mkNode('leaf', { position: { x: 300, y: 250 }, width: 100, height: 60, type: 'server' })
+    const outerDev = mkNode('outer-dev', { parentId: 'outer', position: { x: 30, y: 30 }, type: 'server' })
+    const info = computeCollapseInfo([outer, inner, leaf, outerDev])
+    expect(info.visibleIds).toEqual(new Set(['outer', 'inner', 'outer-dev']))
+    expect(info.hiddenBy.get('leaf')).toBe('inner')
   })
 })
 
@@ -295,5 +381,64 @@ describe('rewireEdgesForCollapse', () => {
 
   it('returns an empty array for empty input', () => {
     expect(rewireEdgesForCollapse([], [], new Set(), new Map())).toEqual([])
+  })
+
+  it('preserves outer zone and rewires edges to collapsed nested zone after API deserialization', () => {
+    const apiNodes: ApiNode[] = [
+      {
+        id: 'outer',
+        type: 'groupRect',
+        label: 'Outer Zone',
+        pos_x: -400,
+        pos_y: -300,
+        width: 1000,
+        height: 800,
+        status: 'unknown',
+        services: [],
+        custom_colors: { collapsed: false },
+      },
+      {
+        id: 'inner',
+        type: 'groupRect',
+        label: 'Inner Zone',
+        parent_id: 'outer',
+        pos_x: 40,
+        pos_y: 40,
+        width: 300,
+        height: 200,
+        status: 'unknown',
+        services: [],
+        custom_colors: { collapsed: true },
+      },
+      {
+        id: 'inner-dev',
+        type: 'server',
+        label: 'Inner Server',
+        parent_id: 'inner',
+        pos_x: 20,
+        pos_y: 40,
+        status: 'online',
+        services: [],
+      },
+      {
+        id: 'outside',
+        type: 'router',
+        label: 'Core Router',
+        pos_x: 80,
+        pos_y: 80,
+        status: 'online',
+        services: [],
+      },
+    ]
+    const apiEdges: ApiEdge[] = [
+      { id: 'e1', source: 'outside', target: 'inner-dev', type: 'ethernet' },
+    ]
+    const { nodes, edges } = deserializeApiCanvas(apiNodes, apiEdges)
+    const info = computeCollapseInfo(nodes)
+    expect(info.visibleIds).toEqual(new Set(['outer', 'inner', 'outside']))
+    const rewired = rewireEdgesForCollapse(edges, nodes, info.visibleIds, info.hiddenBy)
+    expect(rewired).toHaveLength(1)
+    expect(rewired[0].source).toBe('outside')
+    expect(rewired[0].target).toBe('inner')
   })
 })
