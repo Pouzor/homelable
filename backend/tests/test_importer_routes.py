@@ -105,6 +105,14 @@ CASES = [
         {"opnsense_import_arp_clients": True},
     ),
     Case(
+        "pfsense",
+        {"pfsense_url": "https://fw.lan", "pfsense_api_key": "pf-s3cret"},
+        "fw.lan",
+        ("pf-s3cret",),
+        {"modes": {"infrastructure": True, "dhcp_clients": True, "arp_clients": True}},
+        {"pfsense_import_arp_clients": True},
+    ),
+    Case(
         "snmp",
         {"snmp_hosts": ["sw1.lan"], "snmp_version": "2c", "snmp_community": "snmp-s3cret"},
         "sw1.lan",

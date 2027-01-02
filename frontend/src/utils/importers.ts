@@ -9,7 +9,7 @@ import { Network, RadioTower, Server, HardDrive, Wifi, Router, Waypoints, Ethern
 import type { LucideIcon } from 'lucide-react'
 
 export type ImporterKey =
-  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'tailscale' | 'snmp'
+  | 'zigbee' | 'zwave' | 'proxmox' | 'unraid' | 'unifi' | 'omada' | 'opnsense' | 'pfsense' | 'tailscale' | 'snmp'
 
 export interface Importer {
   /** Also its Scan History `kind`, its API prefix and its Settings key. */
@@ -155,6 +155,23 @@ export const IMPORTERS: readonly Importer[] = [
     tile: {
       brandSlug: 'opnsense',
       description: 'Reads the OPNsense API for the firewall, its DHCP leases and its ARP table.',
+      duration: '~3 s',
+      imports: ['Firewall', 'Interfaces', 'DHCP clients', 'ARP hosts'],
+    },
+  },
+  {
+    key: 'pfsense',
+    name: 'pfSense',
+    product: 'pfSense',
+    icon: BrickWallShield,
+    accent: '#2f6fd1',
+    onAccent: '#ffffff',
+    // The firewall and what it sees share one bucket.
+    sources: ['pfsense', 'pfsense-client'],
+    filterTitle: 'Imported from a pfSense firewall — the firewall and its DHCP / ARP clients',
+    tile: {
+      brandSlug: 'pfsense',
+      description: 'Reads the pfSense REST API for the firewall, its DHCP leases and its ARP table.',
       duration: '~3 s',
       imports: ['Firewall', 'Interfaces', 'DHCP clients', 'ARP hosts'],
     },
