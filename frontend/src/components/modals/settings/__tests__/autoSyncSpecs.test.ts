@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/api/client', () => ({
-  proxmoxApi: {}, unraidApi: {}, zigbeeApi: {}, zwaveApi: {}, unifiApi: {}, omadaApi: {}, tailscaleApi: {}, opnsenseApi: {},
+  proxmoxApi: {}, unraidApi: {}, zigbeeApi: {}, zwaveApi: {}, unifiApi: {}, omadaApi: {}, tailscaleApi: {}, opnsenseApi: {}, portainerApi: {},
   snmpApi: { getConfig: vi.fn(), saveConfig: vi.fn(), syncNow: vi.fn() },
 }))
 

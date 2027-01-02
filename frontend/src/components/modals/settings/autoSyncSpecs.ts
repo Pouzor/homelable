@@ -10,6 +10,7 @@ import {
   opnsenseApi,
   tailscaleApi,
   snmpApi,
+  portainerApi,
   type SnmpImportModes,
   type UnifiImportModes,
   type OmadaImportModes,
@@ -79,6 +80,13 @@ export const TAILSCALE_SYNC = defineAutoSync({
   extra: (c) => ({ include_shared: c.include_shared, tags: c.tags.join(', ') }),
   payload: (e) => ({ include_shared: e.include_shared, tags: e.tags.split(',').map((t) => t.trim()).filter(Boolean) }),
   synced: (r) => `Tailscale sync done — ${r.device_count} device(s), ${r.online_count} online`,
+})
+
+export const PORTAINER_SYNC = defineAutoSync({
+  key: 'portainer', api: portainerApi,
+  initial: {},
+  extra: () => ({}),
+  synced: () => 'Portainer sync started',
 })
 
 export const SNMP_SYNC = defineAutoSync({

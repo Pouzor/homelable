@@ -38,6 +38,12 @@ vi.mock('@/api/client', () => ({
     saveConfig: vi.fn(),
     syncNow: vi.fn(),
   },
+  // The Portainer importer is not configured in this test suite.
+  portainerApi: {
+    getConfig: vi.fn(() => Promise.reject(new Error('not configured'))),
+    saveConfig: vi.fn(),
+    syncNow: vi.fn(),
+  },
   // Not configured unless a test opts in, so its section stays hidden.
   tailscaleApi: {
     getConfig: vi.fn(() => Promise.reject(new Error('not configured'))),
